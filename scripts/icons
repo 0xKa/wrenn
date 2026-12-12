@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Renders the app icon from assets/icons/wrenn.svg to PNGs in assets/icons/png/. See docs/icon.md.
+# Usage: scripts/icons   (needs ImageMagick 7 built with librsvg: `magick -list format | grep RSVG`)
+set -euo pipefail
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$root/assets/icons"
+
+src="wrenn.svg"
+sizes=(16 22 24 32 48 64 128 256 512 1024)
+
+mkdir -p png
+for n in "${sizes[@]}"; do
+  # The SVG is 128 px at librsvg's 96 dpi, so this density renders it straight at the target size
+  # instead of scaling a large render down. Date chunks are dropped so re-runs give identical files.
+  magick -background none -density "$(awk "BEGIN { print 96 * $n / 128 }")" "$src" \
+    -depth 8 -strip -define png:exclude-chunks=date,time "png/wrenn-${n}.png"
+  echo "assets/icons/png/wrenn-${n}.png"
+done

@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <title>Wrenn</title>
+  <defs>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="2.5" stdDeviation="1.25" flood-color="#000" flood-opacity="0.32"/>
+    </filter>
+  </defs>
+  <g filter="url(#shadow)" stroke="#000" stroke-opacity="0.06" stroke-width="0.83" stroke-linejoin="round">
+    <polygon points="24.19,64 55.35,46 24.19,28" fill="#FAF8F3"/>
+    <polygon points="24.19,28 55.35,10 55.35,46" fill="#DAD4C8"/>
+    <polygon points="55.35,82 55.35,46 86.5,64" fill="#FFFFFF"/>
+    <polygon points="55.35,82 86.5,64 86.5,100" fill="#FAF8F3"/>
+    <polygon points="55.35,82 86.5,100 55.35,118" fill="#DAD4C8"/>
+    <polygon points="55.35,82 55.35,118 24.19,100" fill="#C4BDB0"/>
+    <polygon points="55.35,82 24.19,100 24.19,64" fill="#DAD4C8"/>
+    <polygon points="55.35,82 24.19,64 55.35,46" fill="#ECE7DE"/>
+    <polygon points="55.35,46 86.5,64 86.5,28" fill="#FFFFFF"/>
+    <polygon points="86.5,37.69 103.81,46 86.5,54.31" fill="#EE9A4D" stroke="none"/>
+    <circle cx="76.12" cy="43.23" r="4.15" fill="#2E2A26" stroke="none"/>
+  </g>
+</svg>
