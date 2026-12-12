@@ -1,12 +1,12 @@
 //! App state, cached filtering/sorting, play queue integration, background workers, and player
 //! command/event wiring.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use rune::{FileDialogOptions, Image, ImageCache, PointerPress, TextEdit, Tx, Waker};
+use rune::{FileDialogOptions, Image, ImageCache, ImageLimits, PointerPress, TextEdit, Tx, Waker};
 use rune_kit::{SortDir, SortableState, TableState};
 use wrenn_audio::{Player, PlayerEvent};
 use wrenn_core::{
@@ -26,8 +26,15 @@ use crate::worker::{
     PreparedLibrary, spawn_backend,
 };
 
-/// Maximum number of decoded cover images retained in memory at once.
-const COVER_BUDGET: usize = 240;
+/// Maximum number of cover image handles retained in memory at once (~4 album-grid viewports).
+const COVER_BUDGET: usize = 64;
+
+/// Decode/upload policy for cover thumbnails: cap at 256 px, skip extra mipmaps (tiles decode
+/// directly to display pixel size), and release CPU pixel buffers once uploaded to the GPU.
+const COVER_LIMITS: ImageLimits = ImageLimits::new()
+    .with_max_side(256)
+    .with_mips(false)
+    .with_gpu_only(true);
 
 /// Debounce window before persisting playback state changes to SQLite.
 const PERSIST_DEBOUNCE_SECS: f64 = 0.5;
@@ -268,10 +275,11 @@ pub struct State {
     next_local_playlist_id: i64,
     pub toast: Option<ToastNotice>,
 
-    // Cover image decoding cache (lazy, bounded FIFO)
+    // Cover image decoding cache (lazy, bounded LRU, display-size scaled & GPU-only)
+    pub ui_scale: Cell<f32>,
     pub cache: Option<ImageCache>,
-    covers: RefCell<HashMap<CoverId, Image>>,
-    cover_order: RefCell<Vec<CoverId>>,
+    covers: RefCell<HashMap<(CoverId, u16), (Image, u64)>>,
+    cover_tick: Cell<u64>,
 }
 
 impl Default for State {
@@ -374,9 +382,10 @@ impl State {
             next_pl_uid: 1,
             next_local_playlist_id: 1,
             toast: None,
+            ui_scale: Cell::new(1.0),
             cache: None,
             covers: RefCell::new(HashMap::new()),
-            cover_order: RefCell::new(Vec::new()),
+            cover_tick: Cell::new(0),
         }
     }
 
@@ -634,12 +643,15 @@ impl State {
     }
 
     /// Restores persisted queue, position, volume, mute, shuffle, and repeat settings, loading
-    /// the saved track paused at its saved position.
+    /// the saved track paused at its saved position. Does not initialize `libmpv` until a track is
+    /// actually loaded or playback starts.
     pub fn restore_playback(&mut self, pb: PersistedPlayback) {
         self.volume = pb.volume.min(100);
         self.muted = pb.muted;
-        self.pending.push(PlayerCommand::SetVolume(self.volume));
-        self.pending.push(PlayerCommand::SetMuted(self.muted));
+        if self.player.is_some() {
+            self.pending.push(PlayerCommand::SetVolume(self.volume));
+            self.pending.push(PlayerCommand::SetMuted(self.muted));
+        }
 
         self.queue.set_repeat(pb.repeat);
         self.queue.set_shuffle(pb.shuffle);
@@ -1801,11 +1813,27 @@ impl State {
 
     /// Flushes queued [`PlayerCommand`]s into the attached [`Player`] backend.
     ///
-    /// If `player` is not initialized yet (and hasn't failed), commands stay buffered in
-    /// `self.pending` until `PlayerReady` arrives.
+    /// If `player` is not initialized yet (and hasn't failed), spawns `wrenn-audio-init` lazily
+    /// when a playback command arrives and keeps commands buffered until `PlayerReady` arrives.
     pub fn flush_player_commands(&mut self) {
         if self.player_failed {
             self.pending.clear();
+            return;
+        }
+        if self.player.is_none() {
+            if !self.pending.is_empty()
+                && let Some(backend) = self.backend.as_mut()
+            {
+                let needs_audio = self.pending.iter().any(|cmd| {
+                    matches!(
+                        cmd,
+                        PlayerCommand::Load { .. } | PlayerCommand::Play | PlayerCommand::Seek(_)
+                    )
+                });
+                if needs_audio {
+                    backend.ensure_audio_started(self.volume);
+                }
+            }
             return;
         }
         let Some(player) = self.player.as_ref() else {
@@ -2068,6 +2096,10 @@ impl State {
                     changed = true;
                 }
                 BgEvent::PlayerReady(player) => {
+                    player.set_volume(self.volume);
+                    if self.muted {
+                        player.set_muted(true);
+                    }
                     self.set_player(player);
                 }
                 BgEvent::PlayerInitFailed(err) => {
@@ -2252,7 +2284,11 @@ impl State {
             }
         }
 
-        // 3. Flush queued playback commands to the audio backend.
+        // 3. Flush queued playback commands to the audio backend, and start deferred OS media
+        // controls registration once the first frame has settled (`poll` runs after frame 1).
+        if let Some(backend) = self.backend.as_mut() {
+            backend.ensure_media_controls_started();
+        }
         self.flush_player_commands();
 
         // 4. Debounced playback state persistence (only arms a one-shot timer while dirty).
@@ -2327,25 +2363,49 @@ impl State {
 
     // ---- Cover image cache -----------------------------------------------------------------
 
-    /// Lazily loads a cover thumbnail (`covers_dir/<hash>.jpg`) through Rune's `ImageCache`.
-    /// Returns `None` when no file is available so the cover component falls back to a gradient.
+    /// Releases cached off-screen cover handles when the window rests or under memory pressure.
+    /// Elements still mounted on screen keep their own `Pixels` alive and `ImageCache` reuses them
+    /// in O(1) without re-decoding on the next frame.
+    pub fn trim_cover_cache(&mut self) {
+        self.covers.borrow_mut().clear();
+    }
+
+    /// Lazily loads a cover thumbnail (`covers_dir/<hash>.jpg`) scaled to the displayed device
+    /// pixel size (`<= 256 px`, no extra mipmaps, CPU pixels released after GPU upload) with
+    /// bounded LRU eviction. Returns `None` when no file is available so the cover component falls
+    /// back to a gradient.
     pub fn cover_image(&self, cover_id: Option<&CoverId>, size: f32) -> Option<Image> {
         let cover_id = cover_id?;
         let dir = self.covers_dir.as_ref()?;
         let cache = self.cache.as_ref()?;
-        if let Some(img) = self.covers.borrow().get(cover_id) {
-            return Some(img.clone());
+
+        let scale = self.ui_scale.get().clamp(1.0, 4.0);
+        let bucket_px = ((size * scale).ceil() as u32).clamp(32, 256) as u16;
+        let key = (cover_id.clone(), bucket_px);
+        let tick = self.cover_tick.get().wrapping_add(1);
+        self.cover_tick.set(tick);
+
+        {
+            let mut covers = self.covers.borrow_mut();
+            if let Some((img, last_used)) = covers.get_mut(&key) {
+                *last_used = tick;
+                return Some(img.clone());
+            }
         }
+
         let path = dir.join(format!("{}.jpg", cover_id.as_str()));
-        let img = cache.file(&path, size, 2.0);
+        let img = cache.file_scaled_with_limits(&path, f32::from(bucket_px), 1.0, COVER_LIMITS);
+
         let mut covers = self.covers.borrow_mut();
-        let mut order = self.cover_order.borrow_mut();
-        covers.insert(cover_id.clone(), img.clone());
-        order.push(cover_id.clone());
-        if order.len() > COVER_BUDGET {
-            let old = order.remove(0);
-            covers.remove(&old);
+        if covers.len() >= COVER_BUDGET
+            && let Some(oldest_key) = covers
+                .iter()
+                .min_by_key(|(_, (_, used))| *used)
+                .map(|(k, _)| k.clone())
+        {
+            covers.remove(&oldest_key);
         }
+        covers.insert(key, (img.clone(), tick));
         Some(img)
     }
 }

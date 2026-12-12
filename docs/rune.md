@@ -136,6 +136,16 @@ entry in the same commit.
   `r##"..."##` raw string delimiters for SVG constants with `#` hex attributes. *Confirmed at
   `384de28`.*
 
+### Images and memory
+
+- **`ImageCache::file(path, size, scale)` ignores `size` and `scale` for raster images (JPEG/PNG).**
+  Only `.svg`/`.svgz` use the size argument on `file()`; raster formats decode at full source
+  resolution and generate a full mip chain (+33% RAM) while retaining CPU pixels forever. For
+  thumbnails and album covers, use `ImageCache::file_scaled_with_limits` with the actual display
+  pixel size (`cx.env().scale`) and `ImageLimits::new().with_max_side(256).with_mips(false).with_gpu_only(true)`
+  so tiles decode to their exact displayed size and release CPU pixels after GPU upload.
+  *Confirmed at `384de28`.*
+
 ### Colors and theming
 
 - **`Color::srgb(u32)` is not `const`** (it converts to linear), so theme tokens are functions or
@@ -175,8 +185,10 @@ approach. Add a pattern when it first appears in the code.
 - **Icons (`crates/wrenn/src/icons.rs`):** sharp-origami `24×24` static `rune::Icon` constants
   plus `Icon::svg` for the multi-color isometric paper wren mark.
 - **Covers (`crates/wrenn/src/ui/cover.rs`):** lazy decoding from `covers_dir/<hash>.jpg` via
-  `ImageCache` with a 240-entry FIFO cache, falling back to deterministic 135° `El::linear_gradient`
-  placeholders derived from `AlbumId`.
+  `ImageCache::file_scaled_with_limits` (`max_side = 256`, `mips = false`, `gpu_only = true`,
+  scaled to `size * cx.env().scale`) with a 64-entry LRU cache trimmed in `App::on_rest` and
+  `App::on_memory_warning`, falling back to deterministic 135° `El::linear_gradient` placeholders
+  derived from `AlbumId`.
 - **Virtualized views:** `rune_kit::Table` for track lists, `El::virtual_rows` for Artists and
   Playlists, `El::virtual_grid` for the Albums cover grid, and `rune_kit::SortableList` with
   `virtual_rows` for both the reorderable Queue sheet and Playlist detail view (using

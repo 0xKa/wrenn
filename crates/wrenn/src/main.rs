@@ -10,6 +10,7 @@ mod ui;
 mod worker;
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use rune::{App, AppSpec, ImageCache, Key, KeyEvent, PointerPress, TextEdit, Tx};
 use wrenn_core::{AlbumId, PlaylistId, Repeat};
@@ -85,6 +86,10 @@ fn main() {
         eprintln!("wrenn: failed to set app icon: {err}");
     }
 
+    let log_startup = std::env::var_os("WRENN_STARTUP_LOG").is_some_and(|v| v != "0");
+    let first_drawn = AtomicBool::new(false);
+    let first_presented = AtomicBool::new(false);
+
     App::new_with(app_spec(), move || {
         if let Some(dir) = explicit_data_dir {
             let audio = if headless {
@@ -110,6 +115,26 @@ fn main() {
         }
     })
     .on_key_capture(on_key)
+    .on_rest(|s, _| {
+        s.trim_cover_cache();
+        false
+    })
+    .on_memory_warning(|s, _| {
+        s.trim_cover_cache();
+        false
+    })
+    .on_frame_drawn(move |_| {
+        if log_startup && !first_drawn.swap(true, Ordering::Relaxed) {
+            let ms = rune::process_age().map_or(0.0, |d| d.as_secs_f64() * 1000.0);
+            eprintln!("WRENN_FIRST_FRAME_MS={ms:.1}");
+        }
+    })
+    .on_frame_presented(move |_| {
+        if log_startup && !first_presented.swap(true, Ordering::Relaxed) {
+            let ms = rune::process_age().map_or(0.0, |d| d.as_secs_f64() * 1000.0);
+            eprintln!("WRENN_FIRST_PRESENTED_MS={ms:.1}");
+        }
+    })
     .on_quit(|s, _| s.flush_on_quit())
     .run();
 }
@@ -938,10 +963,14 @@ mod tests {
             media_controls: false,
         }));
 
-        // Wait for library load, initial scan, and lazy MpvPlayer initialization.
+        // Wait for library load and initial scan; libmpv stays uninitialized until first playback.
         wait_until(&mut rt, Duration::from_secs(5), |s| {
-            !s.loading && s.tracks.len() == 2 && s.player.is_some() && s.scan_progress.is_none()
+            !s.loading && s.tracks.len() == 2 && s.scan_progress.is_none()
         });
+        assert!(
+            rt.state.player.is_none(),
+            "MpvPlayer should initialize lazily on first playback demand"
+        );
 
         let wav = rt
             .state
@@ -954,9 +983,9 @@ mod tests {
         rt.state.replace_queue(vec![wav], 0);
         rt.frame(0.1);
 
-        // Wait for real libmpv (ao=null) to play the ~300 ms WAV fixture and emit Ended.
+        // Wait for lazy libmpv (ao=null) init + playback of the ~300 ms WAV fixture to Ended.
         wait_until(&mut rt, Duration::from_secs(5), |s| {
-            !s.playing && s.duration_ms > 0
+            s.player.is_some() && !s.playing && s.duration_ms > 0
         });
         assert_eq!(rt.state.current_track, Some(wav));
 

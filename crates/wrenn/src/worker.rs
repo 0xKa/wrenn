@@ -248,34 +248,33 @@ pub struct BackendConfig {
     pub media_controls: bool,
 }
 
-/// Live handles held by `State` once `AppSpec::setup` has spawned the background threads.
+/// Live handles held by `State` once `AppSpec::setup` has started the library worker.
+///
+/// `wrenn-audio-init` (libmpv) is started lazily on first playback demand, and `wrenn-media-init`
+/// (MPRIS) is deferred until after the first frame (`App::on_ready`), so startup frame 1 never
+/// competes with audio or D-Bus initialization.
 pub struct BackendHandles {
     pub bg_rx: Receiver<BgEvent>,
     pub lib_tx: Sender<LibraryCommand>,
     pub db_path: PathBuf,
+    bg_tx: Sender<BgEvent>,
+    waker: Waker,
+    audio_mode: AudioBackendMode,
+    audio_started: bool,
+    media_controls: bool,
+    media_started: bool,
 }
 
-/// Spawns the `wrenn-library` loader/scanner thread and, unless disabled, lazily initializes
-/// `MpvPlayer` on a background thread so the first frame never blocks on SQLite or libmpv.
-pub fn spawn_backend(config: BackendConfig, waker: Waker) -> BackendHandles {
-    let (bg_tx, bg_rx) = mpsc::channel();
-    let (lib_tx, lib_rx) = mpsc::channel();
-
-    // 1. Background library loader & incremental scanner thread.
-    let lib_bg_tx = bg_tx.clone();
-    let lib_waker = waker.clone();
-    let lib_paths = config.paths.clone();
-    let _ = thread::Builder::new()
-        .name("wrenn-library".to_owned())
-        .spawn(move || {
-            run_library_worker(lib_paths, lib_rx, lib_bg_tx, lib_waker);
-        });
-
-    // 2. Lazy audio player initialization off the UI thread.
-    if config.audio != AudioBackendMode::Disabled {
-        let audio_bg_tx = bg_tx.clone();
-        let audio_waker = waker.clone();
-        let audio_output = match config.audio {
+impl BackendHandles {
+    /// Lazily spawns `wrenn-audio-init` (libmpv) off the UI thread on first playback demand.
+    pub fn ensure_audio_started(&mut self, initial_volume: u8) {
+        if self.audio_started || self.audio_mode == AudioBackendMode::Disabled {
+            return;
+        }
+        self.audio_started = true;
+        let audio_bg_tx = self.bg_tx.clone();
+        let audio_waker = self.waker.clone();
+        let audio_output = match self.audio_mode {
             AudioBackendMode::System => None,
             AudioBackendMode::Null => Some("null".to_owned()),
             AudioBackendMode::Disabled => unreachable!(),
@@ -287,6 +286,7 @@ pub fn spawn_backend(config: BackendConfig, waker: Waker) -> BackendHandles {
                 let event_waker = audio_waker.clone();
                 let mpv_cfg = MpvConfig {
                     audio_output,
+                    initial_volume: initial_volume.min(100),
                     ..MpvConfig::default()
                 };
                 match MpvPlayer::new(
@@ -308,11 +308,15 @@ pub fn spawn_backend(config: BackendConfig, waker: Waker) -> BackendHandles {
             });
     }
 
-    // 3. Lazy OS media controls registration (MPRIS on Linux) off the UI thread.
-    // Failure is logged and non-fatal (for example when no D-Bus session bus is running).
-    if config.media_controls {
-        let media_bg_tx = bg_tx;
-        let media_waker = waker;
+    /// Lazily spawns `wrenn-media-init` (MPRIS / OS media controls) off the UI thread after
+    /// the first frame has been drawn.
+    pub fn ensure_media_controls_started(&mut self) {
+        if self.media_started || !self.media_controls {
+            return;
+        }
+        self.media_started = true;
+        let media_bg_tx = self.bg_tx.clone();
+        let media_waker = self.waker.clone();
         let _ = thread::Builder::new()
             .name("wrenn-media-init".to_owned())
             .spawn(move || {
@@ -335,11 +339,34 @@ pub fn spawn_backend(config: BackendConfig, waker: Waker) -> BackendHandles {
                 }
             });
     }
+}
+
+/// Spawns the `wrenn-library` loader/scanner thread immediately off the UI thread while keeping
+/// audio (`libmpv`) and OS media controls (`MPRIS`) deferred until needed / after frame 1.
+pub fn spawn_backend(config: BackendConfig, waker: Waker) -> BackendHandles {
+    let (bg_tx, bg_rx) = mpsc::channel();
+    let (lib_tx, lib_rx) = mpsc::channel();
+
+    // 1. Background library loader & incremental scanner thread.
+    let lib_bg_tx = bg_tx.clone();
+    let lib_waker = waker.clone();
+    let lib_paths = config.paths.clone();
+    let _ = thread::Builder::new()
+        .name("wrenn-library".to_owned())
+        .spawn(move || {
+            run_library_worker(lib_paths, lib_rx, lib_bg_tx, lib_waker);
+        });
 
     BackendHandles {
         bg_rx,
         lib_tx,
         db_path: config.paths.db_path,
+        bg_tx,
+        waker,
+        audio_mode: config.audio,
+        audio_started: false,
+        media_controls: config.media_controls,
+        media_started: false,
     }
 }
 

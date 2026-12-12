@@ -46,13 +46,14 @@ threads) communicate over `std::sync::mpsc` channels and Rune's `Waker`:
   `PlaylistImported`, `PlaylistExported`, `LibraryError`) invokes Rune's `Waker` so the UI wakes on
   demand.
 - **The player thread (`wrenn-mpv` in `crates/wrenn-audio`)** is initialized lazily off the UI
-  thread (`wrenn-audio-init` sends `BgEvent::PlayerReady` or `BgEvent::PlayerInitFailed`), owns the
+  thread on first playback demand (`wrenn-audio-init` starts only when a track is loaded, restored,
+  or played, sending `BgEvent::PlayerReady` or `BgEvent::PlayerInitFailed`), owns the
   shared `Arc<Mpv>` handle, blocks in `wait_event(-1.0)` when idle (woken by `user-data/wrenn-wake`
   property writes when commands arrive), and delivers `PlayerEvent`s wrapped in `BgEvent::Player`
   plus `waker()` directly to the UI. Dropping `MpvPlayer` sends `Shutdown`, issues `quit`, and joins
   the thread cleanly.
 - **The media controls service thread (in `crates/wrenn-platform`)** is initialized lazily off the
-  UI thread (`wrenn-media-init` sends `BgEvent::MediaControlsReady`; failure, such as no D-Bus
+  UI thread after frame 1 (`wrenn-media-init` sends `BgEvent::MediaControlsReady`; failure, such as no D-Bus
   session bus, is logged and non-fatal). It registers `org.mpris.MediaPlayer2.wrenn` via `souvlaki`
   (`use_zbus`), pushes track metadata (with `file://` cover art URLs), playback status, seek/anchor
   positions, and volume, and delivers incoming `ControlEvent`s wrapped in `BgEvent::MediaControl`

@@ -52,6 +52,7 @@ impl LayoutMode {
 
 /// Root view function passed to `AppSpec`.
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
+    s.ui_scale.set(cx.env().scale);
     let dark = s.is_dark(cx.system_dark());
     let t = theme::tokens(dark);
     let k = theme::kit(dark);
