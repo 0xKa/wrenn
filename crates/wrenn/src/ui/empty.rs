@@ -6,7 +6,7 @@ use crate::icons;
 use crate::state::{ScanStatus, State, format_count};
 use crate::theme::{self, Tokens};
 
-pub fn view(s: &State, t: &Tokens) -> El {
+pub fn view(s: &State, t: &Tokens, win_w: f32) -> El {
     // While the initial SQLite load is still in flight on startup, keep the desk quiet instead of
     // flashing the onboarding empty state for a single frame.
     if s.loading {
@@ -14,8 +14,15 @@ pub fn view(s: &State, t: &Tokens) -> El {
     }
 
     if let Some(prog) = s.scan_progress {
-        return scanning_empty(prog, t);
+        return scanning_empty(prog, t, win_w);
     }
+
+    let card_w = 420.0_f32.min((win_w - 32.0).max(280.0));
+    let (pad_x, pad_y) = if win_w < 460.0 {
+        (24.0, 28.0)
+    } else {
+        (36.0, 40.0)
+    };
 
     let cta = row()
         .key("add-folder")
@@ -40,9 +47,9 @@ pub fn view(s: &State, t: &Tokens) -> El {
     let card = theme::paper_sheet(
         col()
             .key("empty-sheet")
-            .w(420.0)
-            .px(36.0)
-            .py(40.0)
+            .w(card_w)
+            .px(pad_x)
+            .py(pad_y)
             .gap(14.0)
             .center_y()
             .child(icon(&icons::WREN, 72.0))
@@ -50,7 +57,10 @@ pub fn view(s: &State, t: &Tokens) -> El {
                 text("Your music library is empty")
                     .key("empty-title")
                     .font(theme::VIEW_TITLE)
-                    .color(t.ink),
+                    .color(t.ink)
+                    .w_full()
+                    .wrap()
+                    .align(rune::Align::Center),
             )
             .child(
                 text("Choose a folder on disk to index your local tracks, albums, and playlists.")
@@ -73,7 +83,7 @@ pub fn view(s: &State, t: &Tokens) -> El {
         .child(card)
 }
 
-fn scanning_empty(prog: ScanStatus, t: &Tokens) -> El {
+fn scanning_empty(prog: ScanStatus, t: &Tokens, win_w: f32) -> El {
     let subtitle = if prog.total > 0 {
         format!(
             "Indexed {} of {} audio files…",
@@ -84,19 +94,29 @@ fn scanning_empty(prog: ScanStatus, t: &Tokens) -> El {
         "Looking for audio files in your music folders…".to_owned()
     };
 
+    let card_w = 420.0_f32.min((win_w - 32.0).max(280.0));
+    let (pad_x, pad_y) = if win_w < 460.0 {
+        (24.0, 28.0)
+    } else {
+        (36.0, 40.0)
+    };
+
     let card = theme::paper_sheet(
         col()
             .key("empty-scanning-sheet")
-            .w(420.0)
-            .px(36.0)
-            .py(40.0)
+            .w(card_w)
+            .px(pad_x)
+            .py(pad_y)
             .gap(12.0)
             .center_y()
             .child(icon(&icons::WREN, 72.0))
             .child(
                 text("Scanning your music")
                     .font(theme::VIEW_TITLE)
-                    .color(t.ink),
+                    .color(t.ink)
+                    .w_full()
+                    .wrap()
+                    .align(rune::Align::Center),
             )
             .child(
                 text(subtitle)

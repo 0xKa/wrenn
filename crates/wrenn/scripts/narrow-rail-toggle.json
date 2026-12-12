@@ -1,0 +1,6 @@
+{
+  "events": [
+    { "t": 0.04, "type": "key", "name": "e", "cmd": true },
+    { "t": 0.30, "type": "mark", "name": "expanded" }
+  ]
+}

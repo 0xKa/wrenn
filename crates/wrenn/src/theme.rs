@@ -30,19 +30,30 @@ pub const ROW_HEIGHT: f32 = 32.0;
 
 // Typography scale from `docs/design.md`.
 pub const WORDMARK: TextStyle = TextStyle::new(16.0, 700.0).tracking(-0.32);
+pub const WORDMARK_SM: TextStyle = TextStyle::new(14.5, 700.0).tracking(-0.29);
 pub const NP_TITLE: TextStyle = TextStyle::new(19.0, 700.0).tracking(-0.38).lh(22.8);
+pub const NP_TITLE_NARROW: TextStyle = TextStyle::new(16.0, 700.0).tracking(-0.32).lh(19.2);
+pub const NP_TITLE_SMALL: TextStyle = TextStyle::new(17.0, 700.0).tracking(-0.34).lh(20.4);
 pub const VIEW_TITLE: TextStyle = TextStyle::new(18.0, 700.0).tracking(-0.36).lh(22.0);
 pub const TAB: TextStyle = TextStyle::new(13.0, 500.0);
 pub const TAB_ACTIVE: TextStyle = TextStyle::new(13.0, 700.0);
+pub const TAB_SM: TextStyle = TextStyle::new(12.0, 500.0);
+pub const TAB_SM_ACTIVE: TextStyle = TextStyle::new(12.0, 700.0);
 pub const BODY: TextStyle = TextStyle::new(13.0, 400.0);
 pub const BODY_MEDIUM: TextStyle = TextStyle::new(13.0, 500.0);
 pub const BODY_SEMIBOLD: TextStyle = TextStyle::new(13.0, 600.0);
 pub const BODY_BOLD: TextStyle = TextStyle::new(13.0, 700.0);
 pub const HEADER_LABEL: TextStyle = TextStyle::new(11.0, 600.0).tracking(0.55);
+pub const HEADER_LABEL_SM: TextStyle = TextStyle::new(10.5, 600.0).tracking(0.52);
+pub const MICRO_HEADER: TextStyle = TextStyle::new(10.0, 600.0).tracking(0.5);
 pub const SECONDARY: TextStyle = TextStyle::new(12.0, 400.0);
 pub const SECONDARY_SM: TextStyle = TextStyle::new(11.5, 400.0);
+pub const MICRO_BOLD: TextStyle = TextStyle::new(11.5, 700.0);
+pub const MICRO: TextStyle = TextStyle::new(10.5, 400.0);
 pub const MONO: TextStyle = TextStyle::new(12.0, 400.0).mono().features("'tnum' 1");
 pub const MONO_SM: TextStyle = TextStyle::new(11.5, 400.0).mono().features("'tnum' 1");
+pub const MONO_XS: TextStyle = TextStyle::new(10.5, 400.0).mono().features("'tnum' 1");
+pub const MONO_TINY: TextStyle = TextStyle::new(10.0, 400.0).mono().features("'tnum' 1");
 
 /// Semantic color and elevation tokens for one appearance (Graphite dark or Neutral light).
 #[derive(Clone, Copy, Debug)]
@@ -170,9 +181,14 @@ pub fn tokens(dark: bool) -> Tokens {
 
 /// Applies Wrenn's paper-sheet surface, radius, dark-mode top edge, and layered drop shadows.
 pub fn paper_sheet(el: El, t: &Tokens) -> El {
+    paper_sheet_corners(el, t, [SHEET_RADIUS; 4])
+}
+
+/// Applies Wrenn's paper-sheet surface with explicit per-corner radii (e.g. flush peeking strips).
+pub fn paper_sheet_corners(el: El, t: &Tokens, corners: [f32; 4]) -> El {
     let mut e = el
         .fill(t.paper)
-        .radius(SHEET_RADIUS)
+        .corners(corners)
         .box_shadow(t.shadow_contact)
         .box_shadow(t.shadow_ambient);
     if t.dark {
@@ -237,5 +253,7 @@ pub fn kit(dark: bool) -> Kit {
     k.ty.text_small_medium = BODY_MEDIUM;
     k.ty.small = HEADER_LABEL;
     k.ty.mono = MONO;
+    // Pitfall: Kit::popover_escape defaults to false; enable so Escape dismisses popovers.
+    k.popover_escape = true;
     k
 }

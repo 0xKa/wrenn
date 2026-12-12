@@ -10,7 +10,11 @@ while [[ $# -gt 0 ]]; do
   if [[ "$1" == "--" ]]; then shift; extra=("$@"); break; fi
   scenes+=("$1"); shift
 done
-nice -n 19 cargo build -q -p wrenn
+has_size=0
+for arg in "${extra[@]}"; do
+  if [[ "$arg" == "--size" ]]; then has_size=1; break; fi
+done
+nice -n 19 cargo build -q -p wrenn -j 4
 bin="target/debug/wrenn"
 if [[ ${#scenes[@]} -eq 0 ]]; then
   mapfile -t scenes < <("$bin" --list-scenes)
@@ -19,6 +23,13 @@ out="tmp/snaps"
 mkdir -p "$out"
 for scene in "${scenes[@]}"; do
   [[ -z "$scene" ]] && continue
-  "$bin" --snap "$out/$scene.png" --scene "$scene" --settle --scale 1 "${extra[@]}"
+  size_args=()
+  if [[ "$has_size" -eq 0 ]]; then
+    case "$scene" in
+      narrow|narrow-*) size_args=(--size 900x600) ;;
+      small|small-*) size_args=(--size 420x620) ;;
+    esac
+  fi
+  "$bin" --snap "$out/$scene.png" --scene "$scene" --settle --scale 1 "${size_args[@]}" "${extra[@]}"
   echo "$out/$scene.png"
 done

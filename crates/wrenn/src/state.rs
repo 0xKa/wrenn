@@ -167,6 +167,12 @@ pub struct State {
     // Chrome, overlays & theme state
     /// Optional theme override for scenes or manual toggles; `None` follows `cx.system_dark()`.
     pub dark_override: Option<bool>,
+    /// User's expanded/tucked choice for the narrow-window (680–1080 px) right rail.
+    /// Defaults to `false` (tucked 88 px peeking strips).
+    pub narrow_rail_expanded: bool,
+    /// Active bottom-sheet mode in small windows (< 680 px): `true` shows the `Up next` queue tab,
+    /// `false` shows the current library `view`. Preserves `view` when resizing back to wider modes.
+    pub small_show_queue: bool,
     pub menu: Option<PointerPress>,
     pub menu_track: Option<TrackId>,
     pub toast: Option<ToastNotice>,
@@ -249,6 +255,8 @@ impl State {
             persist_due_at: None,
             last_window_title: "Wrenn".to_owned(),
             dark_override: None,
+            narrow_rail_expanded: false,
+            small_show_queue: true,
             menu: None,
             menu_track: None,
             toast: None,
@@ -582,8 +590,14 @@ impl State {
         });
     }
 
+    /// Toggles the narrow-window push-docked right rail between tucked (88 px) and expanded (264 px).
+    pub fn toggle_narrow_rail(&mut self) {
+        self.narrow_rail_expanded = !self.narrow_rail_expanded;
+    }
+
     /// Switches to `view`, clears table selection and open context menu, and refreshes cached rows.
     pub fn set_view(&mut self, view: View) {
+        self.small_show_queue = false;
         if self.view != view {
             self.view = view;
             self.table.clear_selection();

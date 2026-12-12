@@ -11,7 +11,7 @@ use crate::theme::{self, Tokens};
 
 const TILE: f32 = 176.0;
 
-pub fn grid(s: &State, t: &Tokens) -> El {
+pub fn grid(s: &State, t: &Tokens, avail_w: f32) -> El {
     if s.visible_albums.is_empty() {
         return col()
             .key("albums-empty")
@@ -26,27 +26,38 @@ pub fn grid(s: &State, t: &Tokens) -> El {
             );
     }
 
+    let compact = avail_w < 440.0;
+    let pad = if compact { 14.0 } else { 24.0 };
+    let gap = if compact { 12.0 } else { 22.0 };
+    let tile = if compact {
+        ((avail_w - pad * 2.0 - gap) / 2.0)
+            .floor()
+            .clamp(124.0, TILE)
+    } else {
+        TILE
+    };
+
     let tk = *t;
-    let grid_el = col().key("album-grid").w_full().gap(22.0).virtual_grid(
+    let grid_el = col().key("album-grid").w_full().gap(gap).virtual_grid(
         s.visible_albums.len(),
-        (TILE, TILE + 46.0),
+        (tile, tile + 46.0),
         // Pitfall: virtual-row keys must be globally unique; album titles repeat, so use IDs.
         |s: &State, i| format!("alb{}", s.albums[s.visible_albums[i]].id.0).into(),
         move |s: &State, i| {
             let a = &s.albums[s.visible_albums[i]];
             let aid = a.id;
             col()
-                .w(TILE)
+                .w(tile)
                 .gap(5.0)
                 .cursor(Cursor::Pointer)
                 .on_press(move |s: &mut State| s.set_view(View::Album(aid)))
-                .child(cover(s, Some(aid), a.cover.as_ref(), TILE, 4.0, &tk).hover_brightness(1.06))
+                .child(cover(s, Some(aid), a.cover.as_ref(), tile, 4.0, &tk).hover_brightness(1.06))
                 .child(
                     text(a.title.clone())
                         .font(theme::BODY_MEDIUM)
                         .color(tk.ink)
                         .truncate()
-                        .w(TILE)
+                        .w(tile)
                         .help_when_truncated(a.title.clone()),
                 )
                 .child(
@@ -54,7 +65,7 @@ pub fn grid(s: &State, t: &Tokens) -> El {
                         .font(theme::SECONDARY)
                         .color(tk.muted)
                         .truncate()
-                        .w(TILE),
+                        .w(tile),
                 )
         },
     );
@@ -65,16 +76,10 @@ pub fn grid(s: &State, t: &Tokens) -> El {
         .grow(1.0)
         .min_h(0.0)
         .scroll(ScrollSpec::default())
-        .child(
-            col()
-                .key("albums-pad")
-                .w_full()
-                .padding(24.0)
-                .child(grid_el),
-        )
+        .child(col().key("albums-pad").w_full().padding(pad).child(grid_el))
 }
 
-pub fn album_header(s: &State, album_id: AlbumId, t: &Tokens) -> El {
+pub fn album_header(s: &State, album_id: AlbumId, t: &Tokens, small: bool) -> El {
     let Some(a) = s.album(album_id) else {
         return col().key("album-header-missing");
     };
@@ -95,9 +100,9 @@ pub fn album_header(s: &State, album_id: AlbumId, t: &Tokens) -> El {
     let mut header_row = row()
         .key("album-header")
         .w_full()
-        .px(18.0)
-        .py(16.0)
-        .gap(16.0)
+        .px(if small { 12.0 } else { 18.0 })
+        .py(if small { 10.0 } else { 16.0 })
+        .gap(if small { 10.0 } else { 16.0 })
         .center_y()
         .border_sides([0.0, 0.0, 1.0, 0.0], t.line)
         .child(back_button(
@@ -106,7 +111,14 @@ pub fn album_header(s: &State, album_id: AlbumId, t: &Tokens) -> El {
             View::Albums,
             t,
         ))
-        .child(cover(s, Some(a.id), a.cover.as_ref(), 96.0, 4.0, t))
+        .child(cover(
+            s,
+            Some(a.id),
+            a.cover.as_ref(),
+            if small { 60.0 } else { 96.0 },
+            4.0,
+            t,
+        ))
         .child(
             col()
                 .grow(1.0)

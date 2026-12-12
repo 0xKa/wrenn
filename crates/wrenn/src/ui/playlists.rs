@@ -106,7 +106,15 @@ pub fn list(s: &State, t: &Tokens) -> El {
         )
 }
 
-pub fn detail(s: &State, pid: PlaylistId, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> El {
+pub fn detail(
+    s: &State,
+    pid: PlaylistId,
+    k: &Kit,
+    t: &Tokens,
+    show_album: bool,
+    small: bool,
+    layer: &mut Vec<El>,
+) -> El {
     let entries = s.playlist_entries.get(&pid).map_or(&[][..], Vec::as_slice);
     let playlist_name = s
         .playlist(pid)
@@ -129,9 +137,9 @@ pub fn detail(s: &State, pid: PlaylistId, k: &Kit, t: &Tokens, layer: &mut Vec<E
     let mut header_row = row()
         .key("playlist-header")
         .w_full()
-        .px(18.0)
-        .py(14.0)
-        .gap(14.0)
+        .px(if small { 12.0 } else { 18.0 })
+        .py(if small { 10.0 } else { 14.0 })
+        .gap(if small { 10.0 } else { 14.0 })
         .center_y()
         .border_sides([0.0, 0.0, 1.0, 0.0], t.line)
         .child(back_button(
@@ -141,12 +149,15 @@ pub fn detail(s: &State, pid: PlaylistId, k: &Kit, t: &Tokens, layer: &mut Vec<E
             t,
         ))
         .child(
-            el().size(48.0, 48.0)
-                .radius(4.0)
-                .fill(t.tab)
-                .border(1.0, t.line)
-                .center()
-                .child(icon(&icons::PLAYLIST, 22.0).color(t.muted)),
+            el().size(
+                if small { 38.0 } else { 48.0 },
+                if small { 38.0 } else { 48.0 },
+            )
+            .radius(4.0)
+            .fill(t.tab)
+            .border(1.0, t.line)
+            .center()
+            .child(icon(&icons::PLAYLIST, if small { 18.0 } else { 22.0 }).color(t.muted)),
         )
         .child(
             col()
@@ -162,7 +173,13 @@ pub fn detail(s: &State, pid: PlaylistId, k: &Kit, t: &Tokens, layer: &mut Vec<E
                         .w_full()
                         .help_when_truncated(playlist_name),
                 )
-                .child(text(meta).font(theme::SECONDARY).color(t.muted)),
+                .child(
+                    text(meta)
+                        .font(theme::SECONDARY)
+                        .color(t.muted)
+                        .truncate()
+                        .w_full(),
+                ),
         );
 
     if let Some(tid) = first_playable {
@@ -185,53 +202,16 @@ pub fn detail(s: &State, pid: PlaylistId, k: &Kit, t: &Tokens, layer: &mut Vec<E
         );
     }
 
-    let col_header = row()
-        .key("playlist-col-header")
-        .w_full()
-        .h(30.0)
-        .px(20.0)
-        .gap(12.0)
-        .center_y()
-        .border_sides([0.0, 0.0, 1.0, 0.0], t.line)
-        .child(text("#").font(theme::HEADER_LABEL).color(t.muted).w(32.0))
-        .child(
-            text("TITLE")
-                .font(theme::HEADER_LABEL)
-                .color(t.muted)
-                .w(0.0)
-                .grow(2.0),
-        )
-        .child(
-            text("ARTIST")
-                .font(theme::HEADER_LABEL)
-                .color(t.muted)
-                .w(0.0)
-                .grow(1.3),
-        )
-        .child(
-            text("ALBUM")
-                .font(theme::HEADER_LABEL)
-                .color(t.muted)
-                .w(0.0)
-                .grow(1.3),
-        )
-        .child(
-            text("TIME")
-                .font(theme::HEADER_LABEL)
-                .color(t.muted)
-                .w(56.0)
-                .align(Align::End),
-        );
-
     let tk = *t;
+    let row_h = if small { 42.0 } else { theme::ROW_HEIGHT };
     let entry_rows = col()
         .key("playlist-entry-rows")
         .w_full()
-        .px(8.0)
+        .px(if small { 4.0 } else { 8.0 })
         .growth(GrowthSpec::default())
         .virtual_rows(
             s.visible_playlist_entries.len(),
-            theme::ROW_HEIGHT,
+            row_h,
             move |s: &State, i| format!("ple{}-{}", pid.0, s.visible_playlist_entries[i]).into(),
             move |s: &State, i| {
                 let entry_idx = s.visible_playlist_entries[i];
@@ -239,86 +219,173 @@ pub fn detail(s: &State, pid: PlaylistId, k: &Kit, t: &Tokens, layer: &mut Vec<E
                 let missing = e.is_missing();
                 let is_playing = e.track_id.is_some() && s.current_track == e.track_id;
 
-                let num_cell = if is_playing {
-                    row()
-                        .w(32.0)
-                        .center_y()
-                        .child(icon(&icons::VOLUME, 14.0).color(tk.accent_text))
-                } else {
-                    row().w(32.0).center_y().child(
-                        text((e.position + 1).to_string())
-                            .font(theme::MONO)
-                            .color(if missing {
-                                tk.muted.alpha(0.5)
-                            } else {
-                                tk.muted
-                            }),
-                    )
-                };
-
                 let title_color = if missing { tk.muted.alpha(0.6) } else { tk.ink };
                 let meta_color = if missing { tk.muted.alpha(0.5) } else { tk.ink };
 
-                let mut title_cell = row().w(0.0).grow(2.0).min_w(0.0).gap(8.0).center_y().child(
-                    text(e.title.clone())
-                        .font(if is_playing {
-                            theme::BODY_BOLD
-                        } else {
-                            theme::BODY
-                        })
-                        .color(title_color)
-                        .truncate()
-                        .shrink()
-                        .min_w(0.0)
-                        .help_when_truncated(e.title.clone()),
-                );
-                if missing {
-                    title_cell = title_cell.child(
-                        el().px(5.0)
-                            .py(1.0)
-                            .radius(3.0)
-                            .fill(tk.tab)
-                            .border(1.0, tk.line)
-                            .child(
-                                text("MISSING")
-                                    .font(theme::MONO_SM)
-                                    .color(tk.muted.alpha(0.75)),
-                            ),
-                    );
-                }
-
-                let mut r = row()
-                    .w_full()
-                    .h(theme::ROW_HEIGHT)
-                    .px(12.0)
-                    .gap(12.0)
-                    .center_y()
-                    .corners(if is_playing {
-                        [0.0, 4.0, 4.0, 0.0]
+                let mut r = if small {
+                    let num_cell = if is_playing {
+                        row()
+                            .w(20.0)
+                            .center()
+                            .child(icon(&icons::VOLUME, 13.0).color(tk.accent_text))
                     } else {
-                        [theme::CONTROL_RADIUS; 4]
-                    })
-                    .child(num_cell)
-                    .child(title_cell)
-                    .child(
-                        text(e.artist.clone())
-                            .font(theme::BODY)
-                            .color(meta_color)
+                        row().w(20.0).center().child(
+                            text((e.position + 1).to_string())
+                                .font(theme::MONO_SM)
+                                .color(if missing {
+                                    tk.muted.alpha(0.5)
+                                } else {
+                                    tk.muted
+                                }),
+                        )
+                    };
+                    let mut title_line = row().w_full().min_w(0.0).gap(6.0).center_y().child(
+                        text(e.title.clone())
+                            .font(if is_playing {
+                                theme::BODY_BOLD
+                            } else {
+                                theme::BODY
+                            })
+                            .color(title_color)
                             .truncate()
-                            .w(0.0)
-                            .grow(1.3)
-                            .min_w(0.0),
-                    )
-                    .child(
-                        text(e.album.clone())
-                            .font(theme::BODY)
-                            .color(meta_color)
-                            .truncate()
-                            .w(0.0)
-                            .grow(1.3)
-                            .min_w(0.0),
-                    )
-                    .child(
+                            .shrink()
+                            .min_w(0.0)
+                            .help_when_truncated(e.title.clone()),
+                    );
+                    if missing {
+                        title_line = title_line.child(
+                            el().px(4.0)
+                                .py(1.0)
+                                .radius(3.0)
+                                .fill(tk.tab)
+                                .border(1.0, tk.line)
+                                .child(
+                                    text("MISSING")
+                                        .font(theme::MONO_TINY)
+                                        .color(tk.muted.alpha(0.75)),
+                                ),
+                        );
+                    }
+                    let sub = if e.album.is_empty() {
+                        e.artist.clone()
+                    } else {
+                        format!("{} · {}", e.artist, e.album)
+                    };
+                    row()
+                        .w_full()
+                        .h(row_h)
+                        .px(12.0)
+                        .gap(10.0)
+                        .center_y()
+                        .corners(if is_playing {
+                            [0.0, 4.0, 4.0, 0.0]
+                        } else {
+                            [5.0; 4]
+                        })
+                        .child(num_cell)
+                        .child(
+                            col().grow(1.0).min_w(0.0).gap(1.0).child(title_line).child(
+                                text(sub)
+                                    .font(theme::SECONDARY_SM)
+                                    .color(if missing {
+                                        tk.muted.alpha(0.5)
+                                    } else {
+                                        tk.muted
+                                    })
+                                    .truncate()
+                                    .w_full(),
+                            ),
+                        )
+                        .child(
+                            text(format_duration(e.duration_ms))
+                                .font(theme::MONO_SM)
+                                .color(if missing {
+                                    tk.muted.alpha(0.5)
+                                } else {
+                                    tk.muted
+                                }),
+                        )
+                } else {
+                    let num_cell = if is_playing {
+                        row()
+                            .w(32.0)
+                            .center_y()
+                            .child(icon(&icons::VOLUME, 14.0).color(tk.accent_text))
+                    } else {
+                        row().w(32.0).center_y().child(
+                            text((e.position + 1).to_string()).font(theme::MONO).color(
+                                if missing {
+                                    tk.muted.alpha(0.5)
+                                } else {
+                                    tk.muted
+                                },
+                            ),
+                        )
+                    };
+
+                    let mut title_cell =
+                        row().w(0.0).grow(2.0).min_w(0.0).gap(8.0).center_y().child(
+                            text(e.title.clone())
+                                .font(if is_playing {
+                                    theme::BODY_BOLD
+                                } else {
+                                    theme::BODY
+                                })
+                                .color(title_color)
+                                .truncate()
+                                .shrink()
+                                .min_w(0.0)
+                                .help_when_truncated(e.title.clone()),
+                        );
+                    if missing {
+                        title_cell = title_cell.child(
+                            el().px(5.0)
+                                .py(1.0)
+                                .radius(3.0)
+                                .fill(tk.tab)
+                                .border(1.0, tk.line)
+                                .child(
+                                    text("MISSING")
+                                        .font(theme::MONO_SM)
+                                        .color(tk.muted.alpha(0.75)),
+                                ),
+                        );
+                    }
+
+                    let mut r_wide = row()
+                        .w_full()
+                        .h(theme::ROW_HEIGHT)
+                        .px(12.0)
+                        .gap(12.0)
+                        .center_y()
+                        .corners(if is_playing {
+                            [0.0, 4.0, 4.0, 0.0]
+                        } else {
+                            [theme::CONTROL_RADIUS; 4]
+                        })
+                        .child(num_cell)
+                        .child(title_cell)
+                        .child(
+                            text(e.artist.clone())
+                                .font(theme::BODY)
+                                .color(meta_color)
+                                .truncate()
+                                .w(0.0)
+                                .grow(1.3)
+                                .min_w(0.0),
+                        );
+                    if show_album {
+                        r_wide = r_wide.child(
+                            text(e.album.clone())
+                                .font(theme::BODY)
+                                .color(meta_color)
+                                .truncate()
+                                .w(0.0)
+                                .grow(1.3)
+                                .min_w(0.0),
+                        );
+                    }
+                    r_wide.child(
                         text(format_duration(e.duration_ms))
                             .font(theme::MONO)
                             .color(if missing {
@@ -328,7 +395,8 @@ pub fn detail(s: &State, pid: PlaylistId, k: &Kit, t: &Tokens, layer: &mut Vec<E
                             })
                             .w(56.0)
                             .align(Align::End),
-                    );
+                    )
+                };
 
                 if is_playing {
                     r = r.box_shadow(Shadow {
@@ -364,14 +432,57 @@ pub fn detail(s: &State, pid: PlaylistId, k: &Kit, t: &Tokens, layer: &mut Vec<E
         .scroll(ScrollSpec::default())
         .child(entry_rows);
 
-    let content = col()
+    let mut content = col()
         .key("playlist-detail")
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .child(header_row)
-        .child(col_header)
-        .child(list_body);
+        .child(header_row);
+
+    if !small {
+        let mut col_header = row()
+            .key("playlist-col-header")
+            .w_full()
+            .h(30.0)
+            .px(20.0)
+            .gap(12.0)
+            .center_y()
+            .border_sides([0.0, 0.0, 1.0, 0.0], t.line)
+            .child(text("#").font(theme::HEADER_LABEL).color(t.muted).w(32.0))
+            .child(
+                text("TITLE")
+                    .font(theme::HEADER_LABEL)
+                    .color(t.muted)
+                    .w(0.0)
+                    .grow(2.0),
+            )
+            .child(
+                text("ARTIST")
+                    .font(theme::HEADER_LABEL)
+                    .color(t.muted)
+                    .w(0.0)
+                    .grow(1.3),
+            );
+        if show_album {
+            col_header = col_header.child(
+                text("ALBUM")
+                    .font(theme::HEADER_LABEL)
+                    .color(t.muted)
+                    .w(0.0)
+                    .grow(1.3),
+            );
+        }
+        col_header = col_header.child(
+            text("TIME")
+                .font(theme::HEADER_LABEL)
+                .color(t.muted)
+                .w(56.0)
+                .align(Align::End),
+        );
+        content = content.child(col_header);
+    }
+
+    let content = content.child(list_body);
 
     menu::wrap_with_track_menu(s, k, t, content, layer)
 }

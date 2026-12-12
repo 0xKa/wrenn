@@ -38,15 +38,24 @@ pub const SCENES: &[Scene] = &[
     ("playlist", scene_playlist),
     ("menu", scene_menu),
     ("empty", scene_empty),
+    ("empty-queue", scene_empty_queue),
     ("paused", scene_paused),
     ("folders", scene_folders),
     ("scanning", scene_scanning),
+    ("narrow", scene_narrow),
+    ("narrow-expanded", scene_narrow_expanded),
+    ("narrow-light", scene_narrow_light),
+    ("narrow-expanded-light", scene_narrow_expanded_light),
+    ("small", scene_small),
+    ("small-songs", scene_small_songs),
+    ("small-light", scene_small_light),
+    ("small-songs-light", scene_small_songs_light),
 ];
 
 fn app_spec() -> AppSpec<State> {
     AppSpec::<State> {
         scenes: SCENES,
-        min_size: Some((900.0, 600.0)),
+        min_size: Some((380.0, 560.0)),
         fonts: theme::BUNDLED_FONTS,
         families: theme::FONT_FAMILIES,
         setup: Some(|s, waker| {
@@ -99,6 +108,10 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     match &ev.key {
         Key::Command('f') => {
             tx.focus("search", true);
+            true
+        }
+        Key::Command('e') => {
+            s.toggle_narrow_rail();
             true
         }
         Key::Text(t) if t == "/" && !typing => {
@@ -205,6 +218,11 @@ fn scene_empty(s: &mut State) {
     *s = State::empty();
 }
 
+fn scene_empty_queue(s: &mut State) {
+    *s = State::demo();
+    s.dark_override = Some(true);
+}
+
 fn scene_paused(s: &mut State) {
     setup_showcase_playback(s);
     s.dark_override = Some(true);
@@ -227,6 +245,56 @@ fn scene_scanning(s: &mut State) {
         scanned: 1_234,
         total: 5_000,
     });
+}
+
+fn scene_narrow(s: &mut State) {
+    setup_showcase_playback(s);
+    s.dark_override = Some(true);
+    s.narrow_rail_expanded = false;
+}
+
+fn scene_narrow_expanded(s: &mut State) {
+    setup_showcase_playback(s);
+    s.dark_override = Some(true);
+    s.narrow_rail_expanded = true;
+}
+
+fn scene_narrow_light(s: &mut State) {
+    setup_showcase_playback(s);
+    s.dark_override = Some(false);
+    s.narrow_rail_expanded = false;
+}
+
+fn scene_narrow_expanded_light(s: &mut State) {
+    setup_showcase_playback(s);
+    s.dark_override = Some(false);
+    s.narrow_rail_expanded = true;
+}
+
+fn scene_small(s: &mut State) {
+    setup_showcase_playback(s);
+    s.dark_override = Some(true);
+    s.small_show_queue = true;
+}
+
+fn scene_small_songs(s: &mut State) {
+    setup_showcase_playback(s);
+    s.dark_override = Some(true);
+    s.small_show_queue = false;
+    s.set_view(View::Songs);
+}
+
+fn scene_small_light(s: &mut State) {
+    setup_showcase_playback(s);
+    s.dark_override = Some(false);
+    s.small_show_queue = true;
+}
+
+fn scene_small_songs_light(s: &mut State) {
+    setup_showcase_playback(s);
+    s.dark_override = Some(false);
+    s.small_show_queue = false;
+    s.set_view(View::Songs);
 }
 
 // ---- Headless Runtime Tests ----------------------------------------------------------------
@@ -878,5 +946,182 @@ mod tests {
         assert_eq!(s.queue.items(), queue_before.as_slice());
         assert_eq!(s.queue.current_index(), current_idx_before);
         assert!(s.table.is_selected(&selected_key));
+    }
+
+    #[test]
+    fn responsive_resize_across_breakpoints_preserves_state_and_toggles_columns() {
+        let mut s = State::demo();
+        setup_showcase_playback(&mut s);
+        s.search = TextEdit::new("harbor");
+        s.recompute();
+        let selected_key = s.track_keys[s.visible_tracks[0]].clone();
+        s.table.select(selected_key.clone());
+
+        let mut rt = headless_rt(s);
+
+        // 1. Desktop (1280x800): all 5 columns and volume bar present.
+        assert!(rt.find("header/album").is_some());
+        assert!(rt.find("np-volume-row").is_some());
+        assert!(rt.find("rail-tucked").is_none());
+
+        // 2. Resize to Narrow (900x600): tucked by default, 5 columns kept, state preserved.
+        rt.set_viewport((900.0, 600.0), 1.0);
+        rt.settle_all();
+        rt.frame(0.05);
+        assert!(rt.find("rail-tucked").is_some());
+        assert!(rt.find("now-playing-peek").is_some());
+        assert!(rt.find("header/album").is_some());
+        assert!(rt.find("np-volume-row").is_none());
+        assert_eq!(rt.state.search.text, "harbor");
+        assert!(rt.state.table.is_selected(&selected_key));
+
+        // 3. Expand narrow rail via chevron: 264 px rail, Album column hidden, state preserved.
+        rt.click("rail-toggle");
+        rt.settle_all();
+        rt.frame(0.30);
+        assert!(rt.state.narrow_rail_expanded);
+        assert!(rt.find("rail-expanded").is_some());
+        assert!(rt.find("header/album").is_none());
+        assert_eq!(rt.state.search.text, "harbor");
+        assert!(rt.state.table.is_selected(&selected_key));
+
+        // 4. Resize to Small (420x620): stacked sheets with Up next tab, then switch to Songs.
+        rt.set_viewport((420.0, 620.0), 1.0);
+        rt.settle_all();
+        rt.frame(0.35);
+        assert!(rt.find("tab-queue").is_some());
+        assert!(rt.find("now-playing").is_some());
+        assert!(rt.find("rail-expanded").is_none());
+        assert_eq!(rt.state.search.text, "harbor");
+        assert!(rt.state.table.is_selected(&selected_key));
+
+        rt.click("tab-songs");
+        rt.settle_all();
+        rt.frame(0.40);
+        assert!(rt.find("tracks-compact-rows").is_some());
+        assert!(rt.state.table.is_selected(&selected_key));
+
+        // 5. Resize back to Desktop (1280x800): 5-column desktop restored, state intact.
+        rt.set_viewport((1280.0, 800.0), 1.0);
+        rt.settle_all();
+        rt.frame(0.45);
+        assert!(rt.find("header/album").is_some());
+        assert!(rt.find("np-volume-row").is_some());
+        assert_eq!(rt.state.search.text, "harbor");
+        assert!(rt.state.table.is_selected(&selected_key));
+    }
+
+    #[test]
+    fn ctrl_e_toggles_narrow_rail_tucked_and_expanded() {
+        let mut s = State::demo();
+        setup_showcase_playback(&mut s);
+        let env = Env {
+            system_dark: true,
+            scale: 1.0,
+        };
+        let mut rt = App::new(app_spec())
+            .with_state(s)
+            .on_key_capture(on_key)
+            .headless_runtime((900.0, 600.0), env);
+        rt.frame(0.0);
+
+        assert!(!rt.state.narrow_rail_expanded);
+        assert!(rt.find("rail-tucked").is_some());
+        assert!(rt.find("header/album").is_some());
+
+        rt.key(key(Key::Command('e')));
+        rt.settle_all();
+        rt.frame(0.30);
+        assert!(rt.state.narrow_rail_expanded);
+        assert!(rt.find("rail-expanded").is_some());
+        assert!(rt.find("header/album").is_none());
+
+        rt.key(key(Key::Command('e')));
+        rt.settle_all();
+        rt.frame(0.60);
+        assert!(!rt.state.narrow_rail_expanded);
+        assert!(rt.find("rail-tucked").is_some());
+        assert!(rt.find("header/album").is_some());
+    }
+
+    #[test]
+    fn popovers_and_empty_queue_stay_inside_window_at_380px() {
+        let mut s = State::demo();
+        s.music_folders = vec![PathBuf::from("/home/listener/Music/Library")];
+        let env = Env {
+            system_dark: true,
+            scale: 1.0,
+        };
+        let mut rt = App::new(app_spec())
+            .with_state(s)
+            .on_key_capture(on_key)
+            .headless_runtime((380.0, 560.0), env);
+        rt.frame(0.0);
+
+        // Empty queue hint text must stay inside the 380 px window width.
+        let empty_q = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("queue-empty"))
+            .expect("queue-empty container should mount when queue is empty");
+        assert!(
+            empty_q.rect[0] >= 0.0 && empty_q.rect[0] + empty_q.rect[2] <= 380.0 + 0.5,
+            "queue-empty rect overflowed 380 px window: {:?}",
+            empty_q.rect
+        );
+
+        // Folders popover must stay inside the 380x560 window.
+        rt.click("folders-btn");
+        rt.settle_all();
+        rt.frame(0.2);
+        let pop = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("folders-popover-content"))
+            .expect("folders popover content should be open");
+        assert!(
+            pop.rect[0] >= 0.0 && pop.rect[0] + pop.rect[2] <= 380.0 + 0.5,
+            "folders popover overflowed horizontally at 380 px: {:?}",
+            pop.rect
+        );
+        assert!(
+            pop.rect[1] >= 0.0 && pop.rect[1] + pop.rect[3] <= 560.0 + 0.5,
+            "folders popover overflowed vertically at 560 px: {:?}",
+            pop.rect
+        );
+
+        // Close folders popover, switch to Songs tab, and open context menu near right edge.
+        rt.key(key(Key::Escape));
+        rt.settle_all();
+        rt.frame(0.3);
+        assert!(
+            !rt.state.folders_open,
+            "Escape should close folders popover"
+        );
+        rt.click("tab-songs");
+        rt.settle_all();
+        rt.frame(0.4);
+        assert!(
+            !rt.state.small_show_queue,
+            "tab-songs should switch to Songs"
+        );
+        rt.frame(0.45);
+        let target_key = rt.state.track_keys[rt.state.visible_tracks[0]].clone();
+        let (_x, y) = rt.find(&target_key).expect("first compact song row");
+        rt.secondary_down(340.0, y);
+        rt.secondary_up(340.0, y);
+        rt.settle_all();
+        rt.frame(0.5);
+        assert!(rt.state.menu.is_some());
+        let menu_item = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("ctx-play"))
+            .expect("context menu item should mount");
+        assert!(
+            menu_item.rect[0] >= 0.0 && menu_item.rect[0] + menu_item.rect[2] <= 380.0 + 0.5,
+            "context menu overflowed horizontally at 380 px: {:?}",
+            menu_item.rect
+        );
     }
 }

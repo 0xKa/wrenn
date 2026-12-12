@@ -5,6 +5,11 @@ Wrenn, not how the code changed.
 
 ## Unreleased
 
+- Responsive narrow (680–1080 px) and small (< 680 px, down to 380×560) paper-sheets layouts:
+  push-docked right rail toggling between 88 px peeking strips and a 264 px compact stack via
+  chevron or `Ctrl+E` (animated, hiding the Album column when expanded), stacked top player +
+  tabbed `Up next` / `Songs` / `Albums` / `Playlists` compact two-line lists on small windows,
+  adaptive desk search/scan progress, viewport-clamped popovers, and wrapped empty-queue hint text.
 - Real audio playback via `libmpv` with gapless track transitions (honoring repeat and shuffle),
   error skip-ahead toasts, dynamic window title while playing, and ~0 idle wakeups when paused or
   idle.

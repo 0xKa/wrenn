@@ -9,7 +9,7 @@ use crate::state::State;
 use crate::theme::{self, Tokens};
 
 /// Mounts the music folders popover into `layer` when `s.folders_open` is true.
-pub fn popover(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
+pub fn popover(s: &State, k: &Kit, t: &Tokens, win_w: f32, layer: &mut Vec<El>) {
     let list = if s.music_folders.is_empty() {
         col().key("folders-empty").w_full().py(14.0).px(4.0).child(
             text("No music folders added yet. Choose a folder or drop one onto the window.")
@@ -144,13 +144,14 @@ pub fn popover(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
         .child(list)
         .child(footer);
 
+    let pop_w = 340.0_f32.min((win_w - 24.0).max(240.0));
     Popover::new("folders-popover")
         .anchor_key("folders-btn")
         .title("Music folders")
         .open(s.folders_open)
         .placement(Placement::BottomEnd)
         .gutter(6.0)
-        .width(340.0)
+        .width(pop_w)
         .padding(14.0)
         .surface_fill(t.menu_bg)
         .on_close(|s: &mut State| s.folders_open = false)

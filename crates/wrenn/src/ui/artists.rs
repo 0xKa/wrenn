@@ -117,7 +117,7 @@ pub fn list(s: &State, t: &Tokens) -> El {
         )
 }
 
-pub fn artist_header(s: &State, artist_name: &str, t: &Tokens) -> El {
+pub fn artist_header(s: &State, artist_name: &str, t: &Tokens, small: bool) -> El {
     let info = s.artists.iter().find(|a| a.name == artist_name);
     let track_count = info.map_or(s.visible_tracks.len() as u32, |a| a.track_count);
     let album_count = info.map_or(0, |a| a.album_count);
@@ -127,12 +127,35 @@ pub fn artist_header(s: &State, artist_name: &str, t: &Tokens) -> El {
         if track_count == 1 { "song" } else { "songs" }
     );
 
-    row()
+    let mut title_col = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(2.0)
+        .child(text("ARTIST").font(theme::HEADER_LABEL).color(t.muted))
+        .child(
+            text(artist_name.to_owned())
+                .font(theme::VIEW_TITLE)
+                .color(t.ink)
+                .truncate()
+                .w_full()
+                .help_when_truncated(artist_name.to_owned()),
+        );
+    if small {
+        title_col = title_col.child(
+            text(meta.clone())
+                .font(theme::MONO_SM)
+                .color(t.muted)
+                .truncate()
+                .w_full(),
+        );
+    }
+
+    let mut header = row()
         .key("artist-header")
         .w_full()
-        .px(18.0)
-        .py(14.0)
-        .gap(12.0)
+        .px(if small { 12.0 } else { 18.0 })
+        .py(if small { 10.0 } else { 14.0 })
+        .gap(if small { 10.0 } else { 12.0 })
         .center_y()
         .border_sides([0.0, 0.0, 1.0, 0.0], t.line)
         .child(back_button(
@@ -141,22 +164,12 @@ pub fn artist_header(s: &State, artist_name: &str, t: &Tokens) -> El {
             View::Artists,
             t,
         ))
-        .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(2.0)
-                .child(text("ARTIST").font(theme::HEADER_LABEL).color(t.muted))
-                .child(
-                    text(artist_name.to_owned())
-                        .font(theme::VIEW_TITLE)
-                        .color(t.ink)
-                        .truncate()
-                        .w_full()
-                        .help_when_truncated(artist_name.to_owned()),
-                ),
-        )
-        .child(text(meta).font(theme::MONO_SM).color(t.muted))
+        .child(title_col);
+
+    if !small {
+        header = header.child(text(meta).font(theme::MONO_SM).color(t.muted));
+    }
+    header
 }
 
 /// Shared back chevron button used by Artist, Album, and Playlist drill-down views.

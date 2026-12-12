@@ -116,6 +116,12 @@ pub static CHEV_LEFT: Icon = Icon {
     body: r#"<polyline points="15,5.5 8.5,12 15,18.5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"/>"#,
 };
 
+pub static CHEV_RIGHT: Icon = Icon {
+    name: "chev-right",
+    view: 24.0,
+    body: r#"<polyline points="9,5.5 15.5,12 9,18.5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"/>"#,
+};
+
 #[allow(dead_code)] // Reserved for narrow/small responsive layouts (docs/design.md).
 pub static MORE: Icon = Icon {
     name: "more",

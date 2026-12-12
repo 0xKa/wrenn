@@ -91,8 +91,20 @@ entry in the same commit.
 - **`SortableList::new(id)` prefixes virtual item keys as `{id}-item-{item_id}`.** Headless
   scripts and `Runtime::find` queries must target `{id}-item-{item_id}` (for example
   `queue-item-q2`), not the bare `item_id`. *Confirmed at `384de28`.*
+- **`Kit::popover_escape` defaults to `false`.** `Popover` ignores `Escape` unless
+  `kit.popover_escape = true` is explicitly set when building the `Kit`. *Confirmed at `384de28`.*
+- **`rune_kit::Table` column header keys are `header/<col_id>`** (for example `header/album`), not
+  `<table-key>-col-<col_id>`. Use `rt.find("header/album")` in headless tests when checking column
+  visibility. *Confirmed at `384de28`.*
 
 ### Layout
+
+- **`El::center_y()` sets cross-axis alignment (`AlignItems::CENTER`) and there is no `center_x()`.**
+  On a `row()` it centers vertically; on a `col()` it centers children horizontally.
+  *Confirmed at `384de28`.*
+- **`text(...)` does not wrap by default and can overflow its container.** For multi-line hints or
+  empty-state messages inside bounded sheets, attach `.w_full().wrap()`. For single-line labels,
+  attach `.truncate().w_full()`. *Confirmed at `384de28`.*
 
 - **A `grow(1.0)` row seems to get a zero flex basis**, so it is the first thing to shrink. Give
   rows that must keep their content (such as a title) a non-zero `min_w`. *Confirmed at `384de28`.*
@@ -179,6 +191,15 @@ approach. Add a pattern when it first appears in the code.
 - **App identity & quit flush:** `main()` calls `rune::set_app_id("dev.wrenn.Wrenn")` (provisional)
   before `App::run()` so KDE Plasma groups the window under its Wayland `app_id`, and registers
   `App::on_quit` to synchronously persist playback state and cleanly shut down background workers.
+- **Responsive layouts (`crates/wrenn/src/ui/mod.rs`):** `LayoutMode::from_width(win_w)` derives
+  `Desktop` (≥ 1080 px), `Narrow` (680–1080 px), or `Small` (< 680 px) from `cx.window_size()` on
+  every frame without storing a layout mode (only the user's `narrow_rail_expanded` and
+  `small_show_queue` choices live in `State`). In `Narrow` mode, both `"library-col"` and
+  `"right-col"` keep stable keys and animate width via
+  `El::frame_motion(Curve::tween(0.20, Easing::EASE_OUT))` (plus `El::hold_landing_width()` on the
+  library sheet to avoid per-frame reflow), while tucked/expanded rail contents swap with a short
+  exit fade and `enter_delay(0.06)` to prevent overlapping controls mid-flight. Headless tests drive
+  breakpoint changes with `Runtime::set_viewport((w, h), 1.0)`.
 - **Timers:** one-shot deadlines (debounced persistence, toast expiry) go through `AppSpec::poll`
   plus `tx.wake_after(..)`. Headless runs use the virtual clock, so scripts stay deterministic.
 

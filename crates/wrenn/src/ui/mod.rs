@@ -1,4 +1,5 @@
-//! Root paper-sheets desktop layout: desk header + library sheet | now-playing + queue stack.
+//! Root paper-sheets responsive layout: Desktop (≥ 1080 px), Narrow (680–1080 px push-docked rail),
+//! and Small (< 680 px stacked sheets).
 
 pub mod albums;
 pub mod artists;
@@ -15,11 +16,39 @@ pub mod tracks;
 
 use std::path::PathBuf;
 
-use rune::{Cx, El, Tx, col, row};
+use rune::{Curve, Cx, Easing, El, Transition, Tx, col, row};
 use rune_kit::{Toast, ToastRegion};
 
 use crate::state::State;
 use crate::theme;
+
+/// Breakpoint below which Wrenn switches from Desktop to the Narrow push-docked rail.
+pub const NARROW_MAX_W: f32 = 1080.0;
+/// Breakpoint below which Wrenn switches from Narrow to the Small vertically stacked sheets.
+pub const SMALL_MAX_W: f32 = 680.0;
+
+const RAIL_TUCKED_W: f32 = 88.0;
+const RAIL_EXPANDED_W: f32 = 264.0;
+
+/// Responsive layout tier derived strictly from window width on every frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LayoutMode {
+    Desktop,
+    Narrow,
+    Small,
+}
+
+impl LayoutMode {
+    pub fn from_width(win_w: f32) -> Self {
+        if win_w < SMALL_MAX_W {
+            Self::Small
+        } else if win_w < NARROW_MAX_W {
+            Self::Narrow
+        } else {
+            Self::Desktop
+        }
+    }
+}
 
 /// Root view function passed to `AppSpec`.
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
@@ -27,44 +56,137 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let t = theme::tokens(dark);
     let k = theme::kit(dark);
     let (win_w, win_h) = cx.window_size();
+    let mode = LayoutMode::from_width(win_w);
     let mut layer: Vec<El> = Vec::new();
 
-    // Responsive margins & right-column sizing so both 1280×800 and 1080×700 stay balanced.
-    let outer_x = if win_w < 1160.0 { 24.0 } else { 36.0 };
-    let col_gap = if win_w < 1160.0 { 22.0 } else { 30.0 };
-    let right_w = if win_w < 1160.0 { 312.0 } else { 336.0 };
-    let avail_h = (win_h - desk::HEIGHT - 24.0).max(460.0);
-    let queue_min_h = 192.0;
-    let np_chrome_h = 216.0;
-    let cover_size = (avail_h - queue_min_h - 18.0 - np_chrome_h)
-        .min(right_w - 40.0)
-        .clamp(148.0, 296.0);
-
-    let main_area = if s.tracks.is_empty() {
-        empty::view(s, &t)
-    } else {
-        let right_col = col()
-            .key("right-col")
-            .w(right_w)
-            .h_full()
-            .min_h(0.0)
-            .gap(18.0)
-            .child(now_playing::sheet(s, &t, cover_size))
-            .child(queue::sheet(s, &k, &t));
-
-        row()
-            .key("desk-body")
-            .w_full()
-            .grow(1.0)
-            .min_h(0.0)
-            .px(outer_x)
-            .pb(24.0)
-            .gap(col_gap)
-            .child(library::sheet(s, &k, &t, &mut layer))
-            .child(right_col)
+    let outer_x = match mode {
+        LayoutMode::Desktop => {
+            if win_w < 1160.0 {
+                24.0
+            } else {
+                36.0
+            }
+        }
+        LayoutMode::Narrow => 24.0,
+        LayoutMode::Small => 16.0,
     };
 
-    folders::popover(s, &k, &t, &mut layer);
+    let main_area = if s.tracks.is_empty() {
+        empty::view(s, &t, win_w)
+    } else {
+        match mode {
+            LayoutMode::Desktop => {
+                let col_gap = if win_w < 1160.0 { 22.0 } else { 30.0 };
+                let right_w = if win_w < 1160.0 { 312.0 } else { 336.0 };
+                let avail_h = (win_h - desk::HEIGHT_DESKTOP - 24.0).max(460.0);
+                let queue_min_h = 192.0;
+                let np_chrome_h = 216.0;
+                let cover_size = (avail_h - queue_min_h - 18.0 - np_chrome_h)
+                    .min(right_w - 40.0)
+                    .clamp(148.0, 296.0);
+                let lib_w = (win_w - outer_x * 2.0 - col_gap - right_w).max(320.0);
+
+                let right_col = col()
+                    .key("right-col")
+                    .w(right_w)
+                    .h_full()
+                    .min_h(0.0)
+                    .gap(18.0)
+                    .child(now_playing::sheet(s, &t, cover_size))
+                    .child(queue::sheet(s, &k, &t));
+
+                row()
+                    .key("desk-body")
+                    .w_full()
+                    .grow(1.0)
+                    .min_h(0.0)
+                    .px(outer_x)
+                    .pb(24.0)
+                    .gap(col_gap)
+                    .child(library::sheet(s, &k, &t, mode, true, lib_w, &mut layer))
+                    .child(right_col)
+            }
+            LayoutMode::Narrow => {
+                let expanded = s.narrow_rail_expanded;
+                let rail_w = if expanded {
+                    RAIL_EXPANDED_W
+                } else {
+                    RAIL_TUCKED_W
+                };
+                let right_pad = if expanded { 20.0 } else { 0.0 };
+                let col_gap = 18.0;
+                let lib_w = (win_w - outer_x - right_pad - col_gap - rail_w).max(280.0);
+                let avail_h = (win_h - desk::HEIGHT_NARROW - 20.0).max(380.0);
+                let cover_size = (avail_h - 176.0 - 16.0 - 152.0).clamp(110.0, 168.0);
+
+                let rail_anim = Curve::tween(0.20, Easing::EASE_OUT);
+                let fade_in = Curve::tween(0.14, Easing::EASE_OUT);
+                let fade_out = Curve::tween(0.06, Easing::EASE_IN);
+
+                let rail_content = if expanded {
+                    col()
+                        .key("rail-expanded")
+                        .w_full()
+                        .h_full()
+                        .min_h(0.0)
+                        .gap(16.0)
+                        .transition(Transition::opacity())
+                        .transition_motion(fade_in, fade_out)
+                        .enter_delay(0.06)
+                        .child(now_playing::narrow_expanded(s, &t, cover_size))
+                        .child(queue::narrow_expanded(s, &k, &t))
+                } else {
+                    col()
+                        .key("rail-tucked")
+                        .w_full()
+                        .h_full()
+                        .min_h(0.0)
+                        .gap(16.0)
+                        .transition(Transition::opacity())
+                        .transition_motion(fade_in, fade_out)
+                        .enter_delay(0.06)
+                        .child(now_playing::narrow_tucked(s, &t))
+                        .child(queue::narrow_tucked(s, &t))
+                };
+
+                let right_col = col()
+                    .key("right-col")
+                    .w(rail_w)
+                    .h_full()
+                    .min_h(0.0)
+                    .frame_motion(rail_anim)
+                    .child(rail_content);
+
+                let lib_sheet = library::sheet(s, &k, &t, mode, !expanded, lib_w, &mut layer)
+                    .frame_motion(rail_anim)
+                    .hold_landing_width();
+
+                row()
+                    .key("desk-body")
+                    .w_full()
+                    .grow(1.0)
+                    .min_h(0.0)
+                    .pl(outer_x)
+                    .pr(right_pad)
+                    .pb(20.0)
+                    .gap(col_gap)
+                    .child(lib_sheet)
+                    .child(right_col)
+            }
+            LayoutMode::Small => col()
+                .key("desk-body")
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .px(outer_x)
+                .pb(16.0)
+                .gap(12.0)
+                .child(now_playing::small_sheet(s, &t))
+                .child(library::small_sheet(s, &k, &t, win_w, &mut layer)),
+        }
+    };
+
+    folders::popover(s, &k, &t, win_w, &mut layer);
 
     if let Some(notice) = &s.toast {
         let toast = Toast::new("wrenn-toast", notice.message.clone())
@@ -74,7 +196,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         layer.push(
             ToastRegion::new()
                 .toast(toast)
-                .pin(None, None, Some(outer_x), Some(24.0))
+                .pin(None, None, Some(outer_x), Some(20.0))
                 .build(&k),
         );
     }
@@ -84,7 +206,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .w_full()
         .h_full()
         .fill(t.desk)
-        .child(desk::header(s, &k, &t, outer_x))
+        .child(desk::header(s, &k, &t, mode, outer_x, win_w))
         .child(main_area);
 
     // Pitfall: attach `on_drop_files` to the outer element returned by `rune_kit::root`, not the
