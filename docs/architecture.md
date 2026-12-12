@@ -8,7 +8,7 @@ It targets Linux first (KDE Plasma on Wayland), with macOS and Windows later.
 
 | Crate | Status | Holds | May depend on |
 |---|---|---|---|
-| `crates/wrenn-core` | exists, empty | Library model and SQLite index, folder scanner, queue logic, `.wrenn` playlist format | no UI, no audio, no platform crates |
+| `crates/wrenn-core` | implemented (library, scanner, queue, search) | Library model and SQLite index, incremental folder scanner and cover cache, play queue, in-memory search index, duration formatting (`.wrenn` playlist format still to add) | no UI, no audio, no platform crates |
 | `crates/wrenn` | exists, placeholder window | The Rune app: views, app state, scenes, interaction scripts | `wrenn-core`, Rune, and the crates below once they exist |
 | `crates/wrenn-audio` | planned | A `Player` trait and its libmpv backend | `wrenn-core` types only |
 | `crates/wrenn-platform` | planned | Media keys and system media controls (MPRIS on Linux) | `wrenn-core` types only |
