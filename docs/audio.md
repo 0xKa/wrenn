@@ -66,6 +66,7 @@ stays compatible across both older libmpv (2.2 / mpv 0.37 on Ubuntu 24.04 CI) an
 |---|---|---|
 | `config` | `no` | Do not load the user's `~/.config/mpv/mpv.conf`. |
 | `load-scripts` | `no` | Do not load user Lua/JS scripts. |
+| `osc`, `osd-level=0`, `load-stats-overlay`, `load-osd-console`, `load-console`, `load-select`, `load-positioning`, `load-commands`, `load-context-menu`, `load-auto-profiles` | `no` / `0` (best-effort) | Disable libmpv's built-in Lua/OSD scripts (prevents spawning 6 idle `lua/*` VM threads and saves RSS/startup time; set best-effort across libmpv 2.2/2.5). |
 | `terminal` | `no` | Never read stdin/stdout/stderr or install C signal handlers. |
 | `input-default-bindings` | `no` | Disable mpv's built-in keyboard/mouse bindings. |
 | `idle` | `yes` | Stay alive in idle mode after the last track ends instead of quitting. |

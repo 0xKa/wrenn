@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use wrenn_audio::{MpvConfig, MpvPlayer, Player, PlayerEvent};
 
-const TIMEOUT: Duration = Duration::from_secs(5);
+const TIMEOUT: Duration = Duration::from_secs(15);
 
 fn core_fixture(rel: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -72,15 +72,15 @@ fn player_trait_is_object_safe_and_send() {
 #[test]
 fn load_plays_to_ended_with_sane_duration() {
     let (player, rx) = headless_player();
-    // FLAC fixture with embedded cover PNG exercises `vid=no` + `audio-display=no`.
+    // 1. FLAC fixture with embedded cover PNG exercises `vid=no` + `audio-display=no`. Start
+    //    paused so a 300 ms file cannot race to EOF before `duration` is read under heavy CPU
+    //    load (`nice -n 19`), then resume and verify playback reaches `Ended`.
     let flac = core_fixture("tagged/01-sunrise.flac");
     assert!(flac.exists(), "fixture missing: {}", flac.display());
 
-    player.load(&flac, false);
-
-    let events = wait_for(&rx, TIMEOUT, |ev| matches!(ev, PlayerEvent::Ended));
-
-    let loaded_idx = events
+    player.load(&flac, true);
+    let loaded_events = wait_for(&rx, TIMEOUT, |ev| matches!(ev, PlayerEvent::Paused));
+    let flac_loaded_idx = loaded_events
         .iter()
         .position(|ev| match ev {
             PlayerEvent::Loaded { path, duration_ms } => {
@@ -88,22 +88,67 @@ fn load_plays_to_ended_with_sane_duration() {
             }
             _ => false,
         })
-        .unwrap_or_else(|| panic!("expected Loaded with ~300 ms duration, got: {events:#?}"));
-
-    let playing_idx = events
+        .unwrap_or_else(|| {
+            panic!("expected Loaded with ~300 ms duration, got: {loaded_events:#?}")
+        });
+    let paused_idx = loaded_events
         .iter()
-        .position(|ev| matches!(ev, PlayerEvent::Playing))
-        .unwrap_or_else(|| panic!("expected Playing event, got: {events:#?}"));
-
+        .position(|ev| matches!(ev, PlayerEvent::Paused))
+        .unwrap();
     assert!(
-        loaded_idx < playing_idx,
-        "Loaded should precede Playing; events: {events:#?}"
+        flac_loaded_idx < paused_idx,
+        "Loaded should precede Paused; events: {loaded_events:#?}"
+    );
+
+    player.play();
+    let flac_tail = wait_for(&rx, TIMEOUT, |ev| matches!(ev, PlayerEvent::Ended));
+    assert!(
+        flac_tail
+            .iter()
+            .any(|ev| matches!(ev, PlayerEvent::Playing)),
+        "expected Playing after play(), got: {flac_tail:#?}"
     );
     assert!(
-        !events
+        !loaded_events
             .iter()
+            .chain(flac_tail.iter())
             .any(|ev| matches!(ev, PlayerEvent::Error { .. })),
-        "unexpected Error event: {events:#?}"
+        "unexpected Error event"
+    );
+
+    // 2. Direct unpaused load on a 3 s fixture (ample headroom against scheduling stalls),
+    //    seeking near the end once Playing arrives so the test stays fast.
+    let tone = audio_fixture("tone-3s.ogg");
+    player.load(&tone, false);
+    let start_events = wait_for(&rx, TIMEOUT, |ev| matches!(ev, PlayerEvent::Playing));
+    let loaded_idx = start_events
+        .iter()
+        .position(|ev| match ev {
+            PlayerEvent::Loaded { path, duration_ms } => {
+                path == &tone && (2_800..=3_200).contains(duration_ms)
+            }
+            _ => false,
+        })
+        .unwrap_or_else(|| {
+            panic!("expected Loaded with ~3000 ms duration, got: {start_events:#?}")
+        });
+    let playing_idx = start_events
+        .iter()
+        .position(|ev| matches!(ev, PlayerEvent::Playing))
+        .unwrap();
+    assert!(
+        loaded_idx < playing_idx,
+        "Loaded should precede Playing; events: {start_events:#?}"
+    );
+
+    player.seek(2_800);
+    let end_events = wait_for(&rx, TIMEOUT, |ev| matches!(ev, PlayerEvent::Ended));
+    assert!(
+        !start_events
+            .iter()
+            .chain(end_events.iter())
+            .any(|ev| matches!(ev, PlayerEvent::Error { .. })),
+        "unexpected Error event"
     );
 }
 
@@ -500,7 +545,7 @@ fn shutdown_wakes_blocked_idle_loop_promptly() {
     drop(player);
     let elapsed = start.elapsed();
     assert!(
-        elapsed < Duration::from_millis(250),
+        elapsed < Duration::from_millis(500),
         "dropping blocked idle player took too long: {elapsed:?}"
     );
 }

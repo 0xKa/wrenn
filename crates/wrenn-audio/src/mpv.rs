@@ -207,6 +207,22 @@ fn init_mpv(config: &MpvConfig, initial_volume: u8) -> Result<Mpv> {
         if let Some(ao) = &config.audio_output {
             init.set_option("ao", ao.as_str())?;
         }
+        // Disable built-in mpv Lua/OSD scripts (`load-scripts=no` only skips user scripts).
+        // Set best-effort because option names vary between libmpv 2.2 (mpv 0.37) and 2.5 (0.41).
+        for (opt, val) in [
+            ("osc", "no"),
+            ("osd-level", "0"),
+            ("load-stats-overlay", "no"),
+            ("load-osd-console", "no"),
+            ("load-console", "no"),
+            ("load-select", "no"),
+            ("load-positioning", "no"),
+            ("load-commands", "no"),
+            ("load-context-menu", "no"),
+            ("load-auto-profiles", "no"),
+        ] {
+            let _ = init.set_option(opt, val);
+        }
         Ok(())
     })
     .map_err(map_init_error)?;
@@ -268,6 +284,7 @@ struct BackendState {
     last_muted: bool,
     last_position_emit: Option<Instant>,
     seek_in_progress: bool,
+    seek_event_seen: bool,
 }
 
 impl BackendState {
@@ -287,6 +304,7 @@ impl BackendState {
             last_muted: false,
             last_position_emit: None,
             seek_in_progress: false,
+            seek_event_seen: false,
         }
     }
 
@@ -313,6 +331,7 @@ impl BackendState {
                 self.pending_track_advanced = false;
                 self.pending_eof = false;
                 self.seek_in_progress = false;
+                self.seek_event_seen = false;
                 self.last_position_emit = None;
                 self.playback_state = PlaybackState::Idle;
                 self.mpv_paused = start_paused;
@@ -336,19 +355,31 @@ impl BackendState {
                 self.apply_set_next(mpv, next);
             }
             Command::Play => {
-                if self.current_path.is_some() {
-                    let _ = mpv.set_property("pause", false);
+                if self.current_path.is_some() && mpv.set_property("pause", false).is_ok() {
+                    self.mpv_paused = false;
+                    if self.file_loaded && self.loaded_emitted {
+                        self.emit_playback_transition(false);
+                    }
                 }
             }
             Command::Pause => {
-                if self.current_path.is_some() {
-                    let _ = mpv.set_property("pause", true);
+                if self.current_path.is_some() && mpv.set_property("pause", true).is_ok() {
+                    self.mpv_paused = true;
+                    if self.file_loaded && self.loaded_emitted {
+                        self.emit_playback_transition(true);
+                    }
                 }
             }
             Command::Toggle => {
                 if self.current_path.is_some() {
                     let paused = mpv.get_property::<bool>("pause").unwrap_or(self.mpv_paused);
-                    let _ = mpv.set_property("pause", !paused);
+                    let next = !paused;
+                    if mpv.set_property("pause", next).is_ok() {
+                        self.mpv_paused = next;
+                        if self.file_loaded && self.loaded_emitted {
+                            self.emit_playback_transition(next);
+                        }
+                    }
                 }
             }
             Command::Stop => {
@@ -360,6 +391,7 @@ impl BackendState {
                 self.pending_track_advanced = false;
                 self.pending_eof = false;
                 self.seek_in_progress = false;
+                self.seek_event_seen = false;
                 self.last_position_emit = None;
                 self.playback_state = PlaybackState::Idle;
                 let _ = mpv.command("stop", &[]);
@@ -368,8 +400,10 @@ impl BackendState {
                 if self.current_path.is_some() {
                     let target = format!("{:.3}", position_ms as f64 / 1000.0);
                     self.seek_in_progress = true;
+                    self.seek_event_seen = false;
                     if let Err(err) = mpv.command("seek", &[&target, "absolute+exact"]) {
                         self.seek_in_progress = false;
+                        self.seek_event_seen = false;
                         self.emit(PlayerEvent::Error {
                             path: self.current_path.clone().unwrap_or_default(),
                             message: describe_mpv_error(&err),
@@ -460,14 +494,18 @@ impl BackendState {
                 self.handle_file_loaded(mpv);
             }
             Ok(Event::EndFile(reason)) => {
-                self.handle_end_file(reason);
+                self.handle_end_file(mpv, reason);
             }
             Ok(Event::Seek) => {
                 self.seek_in_progress = true;
+                self.seek_event_seen = true;
             }
             Ok(Event::PlaybackRestart) => {
-                if self.seek_in_progress {
+                // Only complete a seek after mpv's own `Event::Seek` has been observed; otherwise
+                // an initial `PlaybackRestart` from `loadfile` can prematurely report 0 ms.
+                if self.seek_in_progress && self.seek_event_seen {
                     self.seek_in_progress = false;
+                    self.seek_event_seen = false;
                     if let Ok(secs) = mpv.get_property::<f64>("time-pos")
                         && let Some(ms) = secs_to_ms(secs)
                     {
@@ -513,6 +551,7 @@ impl BackendState {
         self.pending_duration_ms = None;
         self.pending_eof = false;
         self.seek_in_progress = false;
+        self.seek_event_seen = false;
     }
 
     fn handle_file_loaded(&mut self, mpv: &Mpv) {
@@ -541,13 +580,23 @@ impl BackendState {
         }
     }
 
-    fn handle_end_file(&mut self, reason: libmpv2::EndFileReason) {
+    fn handle_end_file(&mut self, mpv: &Mpv, reason: libmpv2::EndFileReason) {
         match reason {
             mpv_end_file_reason::Eof => {
+                // If an ultra-short clip reached EOF before `duration` could be read, still emit
+                // `Loaded` and the playback state transition before `Ended`.
+                if self.file_loaded && !self.loaded_emitted {
+                    let path = self.current_path.clone().unwrap_or_default();
+                    let duration_ms = self.pending_duration_ms.unwrap_or(0);
+                    self.emit(PlayerEvent::Loaded { path, duration_ms });
+                    self.loaded_emitted = true;
+                    self.sync_playback_state(mpv);
+                }
                 self.file_loaded = false;
                 self.loaded_emitted = false;
                 self.pending_duration_ms = None;
                 self.seek_in_progress = false;
+                self.seek_event_seen = false;
                 self.pending_eof = true;
             }
             mpv_end_file_reason::Error => {
@@ -558,6 +607,7 @@ impl BackendState {
                 self.loaded_emitted = false;
                 self.pending_duration_ms = None;
                 self.seek_in_progress = false;
+                self.seek_event_seen = false;
                 self.pending_eof = false;
             }
             _ => {}
@@ -572,6 +622,7 @@ impl BackendState {
         self.pending_track_advanced = false;
         self.pending_eof = false;
         self.seek_in_progress = false;
+        self.seek_event_seen = false;
         self.playback_state = PlaybackState::Idle;
         if self.next_path.is_none() {
             self.current_path = None;
@@ -643,6 +694,7 @@ impl BackendState {
                 self.loaded_emitted = false;
                 self.pending_duration_ms = None;
                 self.seek_in_progress = false;
+                self.seek_event_seen = false;
                 self.playback_state = PlaybackState::Idle;
                 self.emit(PlayerEvent::Ended);
             }
