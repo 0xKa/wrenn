@@ -81,12 +81,17 @@ stays compatible across both older libmpv (2.2 / mpv 0.37 on Ubuntu 24.04 CI) an
 
 ### Implementation notes on `libmpv2` 7.0.1
 
-- **Event polling instead of `set_wakeup_callback`:** `libmpv2` 7.0.1's `Drop for Mpv` frees its
-  wakeup callback closure before calling `mpv_destroy()`, which can race if mpv invokes the
-  callback during teardown. `MpvPlayer` avoids `set_wakeup_callback` and instead pumps
-  `mpv.wait_event(timeout)` with a short timeout (`10 ms` while active, `25 ms` while idle/paused),
-  checking the command channel on each iteration. Dropping `MpvPlayer` sends `Shutdown`, issues
-  `quit` to mpv, and joins the thread cleanly.
+- **Blocking `wait_event(-1.0)` with property wakeup (zero idle polling):** `libmpv2` 7.0.1's
+  `Drop for Mpv` frees its wakeup callback closure before calling `mpv_destroy()`, which can race
+  if mpv invokes the callback during teardown. `MpvPlayer` avoids `set_wakeup_callback` and
+  instead shares `Arc<Mpv>` (`Mpv` is `Send + Sync`) with the `wrenn-mpv` thread and observes
+  `user-data/wrenn-wake` (`Format::Int64`). The event loop drains non-blocking mpv events and the
+  command channel, then blocks indefinitely in `mpv.wait_event(-1.0)`. Sending any command
+  increments an `AtomicI64` counter and writes `user-data/wrenn-wake`, waking `wait_event(-1.0)`
+  immediately without busy polling (verified via `/proc/self/task/*/status`
+  `voluntary_ctxt_switches` in `idle_player_does_not_busy_poll`, showing ~0 wakeups over 1 s while
+  idle). Dropping `MpvPlayer` sends `Shutdown`, wakes the loop to issue `quit`, and joins the
+  thread cleanly before `Arc<Mpv>` drops.
 - **`EndFile` errors surface as `Err`:** `libmpv2::Mpv::wait_event` returns
   `Some(Err(libmpv2::Error::Raw(code)))` when `MPV_EVENT_END_FILE` carries a non-zero `error` field
   (missing file, corrupt stream, unsupported codec) instead of `Ok(Event::EndFile(Error))`. The

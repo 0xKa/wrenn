@@ -489,3 +489,79 @@ fn drop_shuts_down_cleanly_while_playing_and_idle() {
         );
     }
 }
+
+#[test]
+fn shutdown_wakes_blocked_idle_loop_promptly() {
+    let (player, _rx) = headless_player();
+    // Wait long enough for the event loop to settle into `wait_event(-1.0)`.
+    std::thread::sleep(Duration::from_millis(200));
+
+    let start = Instant::now();
+    drop(player);
+    let elapsed = start.elapsed();
+    assert!(
+        elapsed < Duration::from_millis(250),
+        "dropping blocked idle player took too long: {elapsed:?}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn idle_player_does_not_busy_poll() {
+    use std::collections::HashMap;
+    use std::fs;
+
+    fn read_wrenn_mpv_switches_by_tid() -> HashMap<String, u64> {
+        let mut out = HashMap::new();
+        let Ok(tasks) = fs::read_dir("/proc/self/task") else {
+            return out;
+        };
+        for entry in tasks.flatten() {
+            let Ok(comm) = fs::read_to_string(entry.path().join("comm")) else {
+                continue;
+            };
+            if comm.trim() != "wrenn-mpv" {
+                continue;
+            }
+            let Ok(status) = fs::read_to_string(entry.path().join("status")) else {
+                continue;
+            };
+            for line in status.lines() {
+                if let Some(val) = line.strip_prefix("voluntary_ctxt_switches:")
+                    && let Ok(n) = val.trim().parse::<u64>()
+                {
+                    let tid = entry.file_name().to_string_lossy().into_owned();
+                    out.insert(tid, n);
+                    break;
+                }
+            }
+        }
+        out
+    }
+
+    let (player, _rx) = headless_player();
+    // Let initial property-observation events drain so the loop blocks in `wait_event(-1.0)`.
+    std::thread::sleep(Duration::from_millis(200));
+
+    let before = read_wrenn_mpv_switches_by_tid();
+    assert!(
+        !before.is_empty(),
+        "expected at least one wrenn-mpv thread in /proc/self/task"
+    );
+    std::thread::sleep(Duration::from_secs(1));
+    let after = read_wrenn_mpv_switches_by_tid();
+    drop(player);
+
+    // Parallel tests may run other `wrenn-mpv` threads; our idle thread stays alive across the
+    // full 1 s sleep and should show ~0 voluntary context switches.
+    let min_delta = before
+        .iter()
+        .filter_map(|(tid, &b)| after.get(tid).map(|&a| a.saturating_sub(b)))
+        .min()
+        .expect("idle wrenn-mpv thread should still exist after 1 s sleep");
+
+    assert!(
+        min_delta <= 2,
+        "idle wrenn-mpv thread woke up {min_delta} times in 1 s (expected ~0 without busy polling)"
+    );
+}

@@ -1,10 +1,14 @@
 //! libmpv playback backend ([`MpvPlayer`]).
 //!
-//! `MpvPlayer` owns a `libmpv2::Mpv` instance on a dedicated background thread. Commands arrive
-//! over an unbounded `std::sync::mpsc` channel so callers never block on audio or disk I/O, while
-//! mpv events are pumped with a short `wait_event` timeout and translated into [`PlayerEvent`]s.
+//! `MpvPlayer` owns a `libmpv2::Mpv` instance shared via `Arc<Mpv>` with a dedicated background
+//! thread (`wrenn-mpv`). Commands arrive over an unbounded `std::sync::mpsc` channel so callers
+//! never block on audio or disk I/O. The event loop blocks indefinitely in `wait_event(-1.0)`
+//! when idle and is woken immediately when a command is sent by updating an observed
+//! `user-data/wrenn-wake` property on the shared `Mpv` handle.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -20,15 +24,12 @@ const PROP_PAUSE: u64 = 3;
 const PROP_VOLUME: u64 = 4;
 const PROP_MUTE: u64 = 5;
 const PROP_IDLE_ACTIVE: u64 = 6;
+const PROP_WAKE: u64 = 7;
+
+const WAKE_PROPERTY: &str = "user-data/wrenn-wake";
 
 /// Minimum interval between routine `Position` events while playing (~5 updates/second).
 const POSITION_EMIT_INTERVAL: Duration = Duration::from_millis(200);
-
-/// `wait_event` timeout while a track is actively playing or loading.
-const ACTIVE_WAIT_TIMEOUT_SECS: f64 = 0.01;
-
-/// `wait_event` timeout while idle or paused.
-const IDLE_WAIT_TIMEOUT_SECS: f64 = 0.025;
 
 /// Configuration for constructing an [`MpvPlayer`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,9 +69,12 @@ enum Command {
 
 /// Audio player backed by `libmpv` running on a dedicated thread.
 ///
-/// Dropping `MpvPlayer` stops playback, tells libmpv to quit, and joins the background thread.
+/// Dropping `MpvPlayer` stops playback, wakes the event loop to issue `quit`, and joins the
+/// background thread cleanly before releasing the `libmpv` handle.
 pub struct MpvPlayer {
     cmd_tx: Sender<Command>,
+    mpv: Arc<Mpv>,
+    wake_seq: AtomicI64,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -89,7 +93,8 @@ impl MpvPlayer {
                 let initial_volume = config.initial_volume.min(100);
                 let mpv = match init_mpv(&config, initial_volume) {
                     Ok(mpv) => {
-                        let _ = init_tx.send(Ok(()));
+                        let mpv = Arc::new(mpv);
+                        let _ = init_tx.send(Ok(Arc::clone(&mpv)));
                         mpv
                     }
                     Err(err) => {
@@ -98,12 +103,14 @@ impl MpvPlayer {
                     }
                 };
 
-                run_event_loop(mpv, cmd_rx, on_event, initial_volume);
+                run_event_loop(&mpv, cmd_rx, on_event, initial_volume);
             })?;
 
         match init_rx.recv() {
-            Ok(Ok(())) => Ok(Self {
+            Ok(Ok(mpv)) => Ok(Self {
                 cmd_tx,
+                mpv,
+                wake_seq: AtomicI64::new(0),
                 thread: Some(thread),
             }),
             Ok(Err(err)) => {
@@ -119,8 +126,14 @@ impl MpvPlayer {
         }
     }
 
+    fn wake(&self) {
+        let seq = self.wake_seq.fetch_add(1, Ordering::Relaxed) + 1;
+        let _ = self.mpv.set_property(WAKE_PROPERTY, seq);
+    }
+
     fn send(&self, cmd: Command) {
         let _ = self.cmd_tx.send(cmd);
+        self.wake();
     }
 }
 
@@ -168,6 +181,7 @@ impl Player for MpvPlayer {
 impl Drop for MpvPlayer {
     fn drop(&mut self) {
         let _ = self.cmd_tx.send(Command::Shutdown);
+        self.wake();
         if let Some(handle) = self.thread.take() {
             let _ = handle.join();
         }
@@ -211,6 +225,8 @@ fn init_mpv(config: &MpvConfig, initial_volume: u8) -> Result<Mpv> {
     mpv.observe_property("mute", Format::Flag, PROP_MUTE)
         .map_err(map_init_error)?;
     mpv.observe_property("idle-active", Format::Flag, PROP_IDLE_ACTIVE)
+        .map_err(map_init_error)?;
+    mpv.observe_property(WAKE_PROPERTY, Format::Int64, PROP_WAKE)
         .map_err(map_init_error)?;
 
     Ok(mpv)
@@ -276,12 +292,6 @@ impl BackendState {
 
     fn emit(&self, event: PlayerEvent) {
         (self.on_event)(event);
-    }
-
-    fn is_active(&self) -> bool {
-        self.playback_state == PlaybackState::Playing
-            || (self.current_path.is_some() && !self.file_loaded)
-            || self.seek_in_progress
     }
 
     fn handle_command(&mut self, mpv: &Mpv, cmd: Command) {
@@ -664,7 +674,7 @@ impl BackendState {
 }
 
 fn run_event_loop(
-    mpv: Mpv,
+    mpv: &Mpv,
     cmd_rx: Receiver<Command>,
     on_event: EventCallback,
     initial_volume: u8,
@@ -673,7 +683,7 @@ fn run_event_loop(
 
     loop {
         while let Some(ev) = mpv.wait_event(0.0) {
-            if !state.handle_mpv_event(&mpv, ev) {
+            if !state.handle_mpv_event(mpv, ev) {
                 return;
             }
         }
@@ -684,19 +694,15 @@ fn run_event_loop(
                     let _ = mpv.command("quit", &[]);
                     return;
                 }
-                Ok(cmd) => state.handle_command(&mpv, cmd),
+                Ok(cmd) => state.handle_command(mpv, cmd),
                 Err(TryRecvError::Empty) => break,
             }
         }
 
-        let timeout = if state.is_active() {
-            ACTIVE_WAIT_TIMEOUT_SECS
-        } else {
-            IDLE_WAIT_TIMEOUT_SECS
-        };
-
-        if let Some(ev) = mpv.wait_event(timeout)
-            && !state.handle_mpv_event(&mpv, ev)
+        // Block indefinitely until libmpv emits a playback event or `MpvPlayer::wake` updates
+        // `user-data/wrenn-wake`, keeping idle wakeups at ~0.
+        if let Some(ev) = mpv.wait_event(-1.0)
+            && !state.handle_mpv_event(mpv, ev)
         {
             return;
         }
