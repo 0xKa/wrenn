@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Runs the wrenn-core performance benchmark harness in release mode at low priority.
+# Usage: scripts/bench [bench args, e.g. --core-only | --scan-only | --fresh | --only-generate-db]
+set -euo pipefail
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$root"
+nice -n 19 cargo run --release -p wrenn-core --example bench -j 4 -- "$@"
