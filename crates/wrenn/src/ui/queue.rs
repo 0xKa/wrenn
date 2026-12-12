@@ -296,6 +296,7 @@ fn sortable_queue_body(
     let sortable = SortableList::new("queue")
         .label("Queue")
         .state(&s.qsort, |s: &mut State| &mut s.qsort)
+        .virtual_rows_version(s.queue_version)
         .virtual_rows(
             s.queue.len(),
             row_h,

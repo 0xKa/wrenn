@@ -213,12 +213,19 @@ pub struct State {
     pub visible_albums: Vec<usize>,
     pub visible_playlists: Vec<usize>,
     pub visible_playlist_entries: Vec<usize>,
+    /// Monotonic versions bumped whenever the corresponding visible list or order changes, so
+    /// Rune's `virtual_rows_version` skips scanning all row keys on unrelated commits.
+    pub tracks_version: u64,
+    pub artists_version: u64,
+    pub albums_version: u64,
+    pub playlists_version: u64,
 
     // Play queue & now-playing state
     pub queue: Queue,
     /// Stable unique numeric IDs parallel to `queue.items()` so `SortableList` never sees
     /// duplicate keys while replacing a 50k-track queue allocates zero per-item Strings.
     pub queue_uids: Vec<u64>,
+    pub queue_version: u64,
     next_queue_uid: u64,
     pub qsort: SortableState,
     pub current_track: Option<TrackId>,
@@ -336,8 +343,13 @@ impl State {
             visible_albums: Vec::new(),
             visible_playlists: Vec::new(),
             visible_playlist_entries: Vec::new(),
+            tracks_version: 1,
+            artists_version: 1,
+            albums_version: 1,
+            playlists_version: 1,
             queue: Queue::with_seed(0x0057_5245_4E4E),
             queue_uids: Vec::new(),
+            queue_version: 1,
             next_queue_uid: 1,
             qsort: SortableState::default(),
             current_track: None,
@@ -625,6 +637,7 @@ impl State {
         }
 
         if queue_changed {
+            self.queue_version = self.queue_version.wrapping_add(1);
             self.mark_persist_dirty();
         }
     }
@@ -671,6 +684,7 @@ impl State {
         if surviving.is_empty() {
             self.queue.clear();
             self.queue_uids.clear();
+            self.queue_version = self.queue_version.wrapping_add(1);
             self.current_track = None;
             self.position_ms = 0;
             self.duration_ms = 0;
@@ -681,6 +695,7 @@ impl State {
         let len = surviving.len();
         self.queue.replace(surviving, mapped_current);
         self.queue_uids = (0..len).map(|_| self.alloc_queue_uid()).collect();
+        self.queue_version = self.queue_version.wrapping_add(1);
 
         self.current_track = self.queue.current();
         self.playing = false;
@@ -852,6 +867,7 @@ impl State {
             View::Artists | View::Albums | View::Playlists | View::Playlist(_) => Vec::new(),
         };
         self.visible_tracks = rows;
+        self.tracks_version = self.tracks_version.wrapping_add(1);
         self.sort_visible_tracks();
     }
 
@@ -869,6 +885,7 @@ impl State {
         };
         let descending = matches!(dir, SortDir::Descending);
         sort_track_indices(&self.tracks, &mut self.visible_tracks, sort_col, descending);
+        self.tracks_version = self.tracks_version.wrapping_add(1);
     }
 
     fn recompute_artists(&mut self, tokens: &[&str]) {
@@ -882,6 +899,7 @@ impl State {
                 .map(|(i, _)| i)
                 .collect()
         };
+        self.artists_version = self.artists_version.wrapping_add(1);
     }
 
     fn recompute_albums(&mut self, tokens: &[&str]) {
@@ -895,6 +913,7 @@ impl State {
                 .map(|(i, _)| i)
                 .collect()
         };
+        self.albums_version = self.albums_version.wrapping_add(1);
     }
 
     fn recompute_playlists(&mut self, tokens: &[&str]) {
@@ -911,6 +930,7 @@ impl State {
                 .map(|(i, _)| i)
                 .collect()
         };
+        self.playlists_version = self.playlists_version.wrapping_add(1);
     }
 
     fn recompute_playlist_entries(&mut self, tokens: &[&str]) {
@@ -940,6 +960,7 @@ impl State {
         } else {
             Vec::new()
         };
+        self.playlists_version = self.playlists_version.wrapping_add(1);
     }
 
     // ---- Playback & Queue ------------------------------------------------------------------
@@ -1406,6 +1427,7 @@ impl State {
         self.consecutive_errors = 0;
         self.queue.replace(ids, Some(start));
         self.queue_uids = (0..len).map(|_| self.alloc_queue_uid()).collect();
+        self.queue_version = self.queue_version.wrapping_add(1);
         self.load_current(false);
     }
 
@@ -1416,6 +1438,7 @@ impl State {
         let uid = self.alloc_queue_uid();
         self.queue_uids
             .insert(insert_at.min(self.queue_uids.len()), uid);
+        self.queue_version = self.queue_version.wrapping_add(1);
         self.push_set_next();
         self.mark_persist_dirty();
     }
@@ -1425,6 +1448,7 @@ impl State {
         self.queue.append([track_id]);
         let uid = self.alloc_queue_uid();
         self.queue_uids.push(uid);
+        self.queue_version = self.queue_version.wrapping_add(1);
         self.push_set_next();
         self.mark_persist_dirty();
     }
@@ -1445,6 +1469,7 @@ impl State {
         let was_current = self.queue.current_index() == Some(index);
         if self.queue.remove(index).is_some() {
             self.queue_uids.remove(index);
+            self.queue_version = self.queue_version.wrapping_add(1);
             if was_current {
                 self.load_current(!self.playing);
             } else {
@@ -1459,6 +1484,7 @@ impl State {
         if self.queue.move_item(from, to) && from < self.queue_uids.len() {
             let uid = self.queue_uids.remove(from);
             self.queue_uids.insert(to.min(self.queue_uids.len()), uid);
+            self.queue_version = self.queue_version.wrapping_add(1);
             self.push_set_next();
             self.mark_persist_dirty();
         }

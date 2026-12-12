@@ -44,6 +44,7 @@ pub fn list(s: &State, t: &Tokens) -> El {
         .w_full()
         .px(8.0)
         .growth(GrowthSpec::default())
+        .virtual_rows_version(s.artists_version)
         .virtual_rows(
             s.visible_artists.len(),
             42.0,

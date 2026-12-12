@@ -208,6 +208,7 @@ pub fn compact_list(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> El {
         .w_full()
         .px(4.0)
         .growth(GrowthSpec::default())
+        .virtual_rows_version(s.tracks_version)
         .virtual_rows(
             s.visible_tracks.len(),
             42.0,

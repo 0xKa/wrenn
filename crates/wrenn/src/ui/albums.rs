@@ -40,37 +40,45 @@ pub fn grid(s: &State, t: &Tokens, avail_w: f32) -> El {
     };
 
     let tk = *t;
-    let grid_el = col().key("album-grid").w_full().gap(gap).virtual_grid(
-        s.visible_albums.len(),
-        (tile, tile + 46.0),
-        // Pitfall: virtual-row keys must be globally unique; album titles repeat, so use IDs.
-        |s: &State, i| Cow::Borrowed(s.album_keys[s.visible_albums[i]].as_str()),
-        move |s: &State, i| {
-            let a = &s.albums[s.visible_albums[i]];
-            let aid = a.id;
-            col()
-                .w(tile)
-                .gap(5.0)
-                .cursor(Cursor::Pointer)
-                .on_press(move |s: &mut State| s.set_view(View::Album(aid)))
-                .child(cover(s, Some(aid), a.cover.as_ref(), tile, 4.0, &tk).hover_brightness(1.06))
-                .child(
-                    text(a.title.clone())
-                        .font(theme::BODY_MEDIUM)
-                        .color(tk.ink)
-                        .truncate()
-                        .w(tile)
-                        .help_when_truncated(a.title.clone()),
-                )
-                .child(
-                    text(a.album_artist.clone())
-                        .font(theme::SECONDARY)
-                        .color(tk.muted)
-                        .truncate()
-                        .w(tile),
-                )
-        },
-    );
+    let grid_el = col()
+        .key("album-grid")
+        .w_full()
+        .gap(gap)
+        .virtual_rows_version(s.albums_version)
+        .virtual_grid(
+            s.visible_albums.len(),
+            (tile, tile + 46.0),
+            // Pitfall: virtual-row keys must be globally unique; album titles repeat, so use IDs.
+            |s: &State, i| Cow::Borrowed(s.album_keys[s.visible_albums[i]].as_str()),
+            move |s: &State, i| {
+                let a = &s.albums[s.visible_albums[i]];
+                let aid = a.id;
+                col()
+                    .w(tile)
+                    .gap(5.0)
+                    .cursor(Cursor::Pointer)
+                    .on_press(move |s: &mut State| s.set_view(View::Album(aid)))
+                    .child(
+                        cover(s, Some(aid), a.cover.as_ref(), tile, 4.0, &tk)
+                            .hover_brightness(1.06),
+                    )
+                    .child(
+                        text(a.title.clone())
+                            .font(theme::BODY_MEDIUM)
+                            .color(tk.ink)
+                            .truncate()
+                            .w(tile)
+                            .help_when_truncated(a.title.clone()),
+                    )
+                    .child(
+                        text(a.album_artist.clone())
+                            .font(theme::SECONDARY)
+                            .color(tk.muted)
+                            .truncate()
+                            .w(tile),
+                    )
+            },
+        );
 
     col()
         .key("albums-scroll")

@@ -118,6 +118,13 @@ entry in the same commit.
 - **Virtual-row keys replace the row element's own `.key()`.** The key function's return value is
   what scripts and `--tree` see. Keys must be unique: repeated keys (for example album titles) get
   a runtime warning and are renamed. Build keys from IDs, such as `a{id}`. *Confirmed at `384de28`.*
+- **Without `.virtual_rows_version(version)`, `El::virtual_rows`, `El::virtual_grid`, and
+  `SortableList::virtual_rows` call the key closure for every item on every commit.** On a
+  50k-track queue this turns every unrelated commit (scrolling, sorting, 5 Hz position ticks) into
+  50,000 key allocations and hashes. Always pair large virtualized lists with a monotonic version
+  counter bumped when the list's items or order change. `rune_kit::Table` does not forward
+  `virtual_rows_version` at this revision, so its key closure must return a zero-allocation
+  `Cow::Borrowed(&str)` slice. *Confirmed at `384de28`.*
 - **An inline `row()` child with negative horizontal margin (`mx`) is overdrawn by its following
   sibling.** For slider knobs centered over a filled/unfilled track, render the track in one
   pinned layer and the knob in a second layer on top rather than placing the knob inline between

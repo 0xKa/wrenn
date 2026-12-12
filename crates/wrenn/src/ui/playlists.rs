@@ -217,6 +217,7 @@ pub fn list(s: &State, k: &Kit, t: &Tokens, small: bool) -> El {
         .w_full()
         .px(if small { 4.0 } else { 8.0 })
         .growth(GrowthSpec::default())
+        .virtual_rows_version(s.playlists_version)
         .virtual_rows(
             s.visible_playlists.len(),
             48.0,
@@ -854,6 +855,7 @@ fn sortable_entries_body(
     let sortable = SortableList::new("playlist-entries")
         .label("Playlist songs")
         .state(&s.plsort, |s: &mut State| &mut s.plsort)
+        .virtual_rows_version((pid, s.playlists_version))
         .virtual_rows(
             count,
             row_h,
@@ -915,6 +917,7 @@ fn filtered_entries_body(
         .w_full()
         .px(if small { 4.0 } else { 8.0 })
         .growth(GrowthSpec::default())
+        .virtual_rows_version((pid, s.playlists_version))
         .virtual_rows(
             s.visible_playlist_entries.len(),
             row_h,
