@@ -64,6 +64,15 @@ entry in the same commit.
 
 ### rune-kit components
 
+- **`on_drop_files` on a child of `rune_kit::root` misses coordinate-less drops (`at = None`).**
+  When a file drop arrives with `at = None` (platforms that don't report drop coordinates, or
+  `Runtime::drop_files(paths, None)` in headless tests), Rune's `drop_hit_chain(None)` only visits
+  `app_root()`. Attach `.on_drop_files(...)` to the outer element returned by
+  `rune_kit::root(body, layer)` rather than the inner `body`. *Confirmed at `384de28`.*
+- **Native file/folder dialogs (`Tx::open_folder`, `Tx::open_file`, `Tx::save_file`) require the
+  `native-file-dialog` feature on `rune`.** It is not in Rune's default feature set; without it,
+  opening a dialog returns an error at runtime. Enable `features = ["native-file-dialog"]` in
+  `crates/wrenn/Cargo.toml`. *Confirmed at `384de28`.*
 - **Kit colors are hard to predict from code.** The kit maps Wrenn's theme onto its own `Palette`
   roles, and some roles land on the wrong token. The context menu painted with `layer_01`, which
   matched the page background, so the menu was invisible until it got `.surface_fill(..)`. The
@@ -158,8 +167,20 @@ approach. Add a pattern when it first appears in the code.
 - **Headless tests:** tests build a `Runtime` via
   `App::new(app_spec()).with_state(...).on_key_capture(on_key).headless_runtime(...)` so global
   shortcuts, bundled fonts, and view logic match production.
-- **Timers:** periodic work goes through `AppSpec::poll` plus `tx.wake_after(..)`. Headless runs
-  use the virtual clock, so scripts stay deterministic.
+- **Background threads → UI (`AppSpec::setup` + `Waker` + `mpsc` + `AppSpec::poll`):**
+  `AppSpec::setup` receives Rune's `Waker` (`Arc<dyn Fn() + Send + Sync>`). Background threads
+  (`wrenn-library`, `wrenn-audio-init`, and `wrenn-mpv`'s `PlayerEvent` callback) send `BgEvent`
+  values over a `std::sync::mpsc::Sender` and invoke `waker()` to wake the event loop on demand.
+  `AppSpec::poll` drains `bg_rx` via `try_recv()`, applies updates to `State`, flushes
+  `PlayerCommand`s and `AppIntent`s (including `tx.open_folder(...)` and `tx.set_title(...)`), and
+  only calls `tx.wake_after(...)` for bounded one-shot deadlines (500 ms save debounce or active
+  toast auto-dismiss) so an idle or paused window never wakes up periodically. Because `Runtime`
+  runs the same `setup` and `poll` hooks, headless tests exercise the exact same pipeline.
+- **App identity & quit flush:** `main()` calls `rune::set_app_id("dev.wrenn.Wrenn")` (provisional)
+  before `App::run()` so KDE Plasma groups the window under its Wayland `app_id`, and registers
+  `App::on_quit` to synchronously persist playback state and cleanly shut down background workers.
+- **Timers:** one-shot deadlines (debounced persistence, toast expiry) go through `AppSpec::poll`
+  plus `tx.wake_after(..)`. Headless runs use the virtual clock, so scripts stay deterministic.
 
 ## Rune bugs
 

@@ -17,6 +17,8 @@ Debug builds always include Rune's headless flags. Release builds include them o
 | Render some scenes, at another size | `scripts/snaps library queue -- --size 900x600` |
 | List the scenes | `target/debug/wrenn --list-scenes` |
 | Render one scene | `target/debug/wrenn --snap tmp/x.png --scene <name> --settle --scale 1` |
+| Render one scene in light mode | `target/debug/wrenn --snap tmp/x.png --scene <name> --theme light --settle --scale 1` |
+| Run against an isolated temp data dir | `target/debug/wrenn --data-dir /tmp/wrenn-test --snap tmp/x.png --settle` |
 | Dump layout, styles and the accessibility tree | `target/debug/wrenn --tree tmp/tree.json --scene <name> --settle` |
 | Replay an interaction script | `target/debug/wrenn --scene <name> --script crates/wrenn/scripts/<file>.json --snap tmp/after.png` |
 | Film an animation | `... --script <file> --frames 16 --every 0.02 --strip tmp/strip.png` |
@@ -47,8 +49,15 @@ Current scenes in `SCENES`:
 | `playlists` | Playlists tab |
 | `playlist` | Playlist drill-down ("Late Night Paper") showing dimmed missing entries |
 | `menu` | Songs tab with track right-click context menu open |
-| `empty` | Empty library state with paper wren and "Add music folder" button |
+| `empty` | Empty library state with paper wren and "Add music folder" button (follows `--theme`) |
 | `paused` | Same as `library`, paused (Play icon shown) |
+| `folders` | Songs tab with the desk Music folders popover open (follows `--theme`) |
+| `scanning` | Songs tab with desk scanning progress (`Scanning 1,234 / 5,000`, follows `--theme`) |
+
+Named scenes always reset `State` to isolated demo/empty data and never touch the real XDG data
+directory or start real audio. Headless runs without `--data-dir` likewise stay on demo data; pass
+`--data-dir <dir>` to test real SQLite library loading and scanning in an isolated temp directory
+(headless runs with `--data-dir` use `MpvConfig { audio_output: Some("null") }`).
 
 ## Interaction scripts
 

@@ -5,6 +5,16 @@ Wrenn, not how the code changed.
 
 ## Unreleased
 
+- Real audio playback via `libmpv` with gapless track transitions (honoring repeat and shuffle),
+  error skip-ahead toasts, dynamic window title while playing, and ~0 idle wakeups when paused or
+  idle.
+- Real SQLite music library loaded asynchronously at startup (`$XDG_DATA_HOME/wrenn/library.db`,
+  cover thumbnails in `$XDG_CACHE_HOME/wrenn/covers/`, or `--data-dir <dir>`), with incremental
+  background folder scanning and subtle desk progress (`Scanning 1,234 / 5,000`).
+- Music folders popover on the desk to inspect, add (via native folder picker), remove, or rescan
+  folders, plus drag-and-drop of files or folders onto the window with toast feedback.
+- Play queue, current track, playback position, volume, mute, shuffle, and repeat state saved to
+  SQLite and restored paused on launch.
 - Desktop paper-sheets UI in Graphite (dark) and Neutral (light) themes with bundled Bricolage
   Grotesque and Spline Sans Mono typography and sharp-origami UI icons.
 - Library sheet with Songs table (sorting, keyboard navigation, truncation tooltips, right-click

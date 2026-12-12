@@ -1,20 +1,35 @@
-//! App state, cached filtering/sorting, play queue integration, and the player command outbox.
+//! App state, cached filtering/sorting, play queue integration, background workers, and player
+//! command/event wiring.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
-use rune::{Image, ImageCache, PointerPress, TextEdit};
+use rune::{FileDialogOptions, Image, ImageCache, PointerPress, TextEdit, Tx, Waker};
 use rune_kit::{SortDir, SortableState, TableState};
+use wrenn_audio::{Player, PlayerEvent};
 use wrenn_core::{
     Album, AlbumId, Artist, CoverId, Playlist, PlaylistEntry, PlaylistId, Queue, Repeat,
     SearchIndex, Track, TrackId, fold_for_search,
 };
 
 use crate::demo;
+use crate::paths::{dropped_paths_to_folders, short_folder_label};
+use crate::persistence::{PersistedPlayback, save_playback_state_to_db};
+use crate::worker::{
+    BackendConfig, BackendHandles, BgEvent, LibraryCommand, LibrarySnapshot, spawn_backend,
+};
 
 /// Maximum number of decoded cover images retained in memory at once.
 const COVER_BUDGET: usize = 240;
+
+/// Debounce window before persisting playback state changes to SQLite.
+const PERSIST_DEBOUNCE_SECS: f64 = 0.5;
+
+/// Auto-dismiss durations for non-error and error toasts.
+const TOAST_INFO_SECS: f64 = 3.5;
+const TOAST_ERROR_SECS: f64 = 5.0;
 
 /// Top-level folder tab in the library sheet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,7 +64,7 @@ impl View {
     }
 }
 
-/// Commands queued by UI handlers for the real audio player to drain.
+/// Commands queued by UI handlers for the audio player backend to drain.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PlayerCommand {
     Load { path: PathBuf, start_paused: bool },
@@ -66,6 +81,24 @@ pub enum PlayerCommand {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AppIntent {
     AddFolderRequested,
+    AddFolders(Vec<PathBuf>),
+    RemoveFolder(PathBuf),
+    RescanRequested,
+}
+
+/// Background scan progress displayed on the desk while indexing music folders.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScanStatus {
+    pub scanned: usize,
+    pub total: usize,
+}
+
+/// Ephemeral toast notification displayed in the overlay layer.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ToastNotice {
+    pub message: String,
+    pub is_error: bool,
+    pub expires_at: Option<f64>,
 }
 
 /// Root UI state for Wrenn.
@@ -84,6 +117,12 @@ pub struct State {
     pub playlist_entries: HashMap<PlaylistId, Vec<PlaylistEntry>>,
     pub covers_dir: Option<PathBuf>,
     pub search_index: SearchIndex,
+
+    // Music folders & background library/scanner status
+    pub loading: bool,
+    pub music_folders: Vec<PathBuf>,
+    pub folders_open: bool,
+    pub scan_progress: Option<ScanStatus>,
 
     // Navigation, search, sort, selection (cached visible lists)
     pub view: View,
@@ -109,17 +148,28 @@ pub struct State {
     pub volume: u8,
     pub muted: bool,
     pub seek_preview: Option<f32>,
-    pub last_tick_s: Option<f64>,
 
     // Outboxes for audio playback and host intents
     pub pending: Vec<PlayerCommand>,
     pub intents: Vec<AppIntent>,
 
-    // Chrome & theme state
+    // Backend workers & player handle
+    pub backend_config: Option<BackendConfig>,
+    pub backend: Option<BackendHandles>,
+    pub player: Option<Box<dyn Player>>,
+    pub player_failed: bool,
+    pending_restore_seek: Option<(PathBuf, u64)>,
+    consecutive_errors: usize,
+    persist_dirty: bool,
+    persist_due_at: Option<f64>,
+    last_window_title: String,
+
+    // Chrome, overlays & theme state
     /// Optional theme override for scenes or manual toggles; `None` follows `cx.system_dark()`.
     pub dark_override: Option<bool>,
     pub menu: Option<PointerPress>,
     pub menu_track: Option<TrackId>,
+    pub toast: Option<ToastNotice>,
 
     // Cover image decoding cache (lazy, bounded FIFO)
     pub cache: Option<ImageCache>,
@@ -134,7 +184,8 @@ impl Default for State {
 }
 
 impl State {
-    /// Constructs app state backed by real or generated `wrenn-core` library data.
+    /// Constructs app state backed by real or generated `wrenn-core` library data (no background
+    /// workers or real audio).
     pub fn with_library(
         tracks: Vec<Track>,
         albums: Vec<Album>,
@@ -142,7 +193,13 @@ impl State {
         playlists: Vec<Playlist>,
         playlist_entries: HashMap<PlaylistId, Vec<PlaylistEntry>>,
     ) -> Self {
-        let mut s = Self {
+        let mut s = Self::base();
+        s.set_library(tracks, albums, artists, playlists, playlist_entries);
+        s
+    }
+
+    fn base() -> Self {
+        Self {
             tracks: Vec::new(),
             track_keys: Vec::new(),
             track_index: HashMap::new(),
@@ -156,6 +213,10 @@ impl State {
             playlist_entries: HashMap::new(),
             covers_dir: None,
             search_index: SearchIndex::new(&[]),
+            loading: false,
+            music_folders: Vec::new(),
+            folders_open: false,
+            scan_progress: None,
             view: View::Songs,
             search: TextEdit::new(""),
             sort: None,
@@ -176,17 +237,34 @@ impl State {
             volume: 75,
             muted: false,
             seek_preview: None,
-            last_tick_s: None,
             pending: Vec::new(),
             intents: Vec::new(),
+            backend_config: None,
+            backend: None,
+            player: None,
+            player_failed: false,
+            pending_restore_seek: None,
+            consecutive_errors: 0,
+            persist_dirty: false,
+            persist_due_at: None,
+            last_window_title: "Wrenn".to_owned(),
             dark_override: None,
             menu: None,
             menu_track: None,
+            toast: None,
             cache: None,
             covers: RefCell::new(HashMap::new()),
             cover_order: RefCell::new(Vec::new()),
-        };
-        s.set_library(tracks, albums, artists, playlists, playlist_entries);
+        }
+    }
+
+    /// Lightweight initial state for a real app launch: does zero disk or audio I/O so the first
+    /// frame renders immediately, then `AppSpec::setup` spawns the background workers.
+    pub fn for_backend(config: BackendConfig) -> Self {
+        let mut s = Self::base();
+        s.loading = true;
+        s.covers_dir = Some(config.paths.covers_dir.clone());
+        s.backend_config = Some(config);
         s
     }
 
@@ -204,13 +282,24 @@ impl State {
 
     /// Constructs state with an empty library (triggers the empty-state screen).
     pub fn empty() -> Self {
-        Self::with_library(
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            HashMap::new(),
-        )
+        Self::base()
+    }
+
+    /// Starts the background library/scanner and audio initialization threads if configured.
+    /// Called once from `AppSpec::setup` with Rune's event-loop `Waker`.
+    pub fn start_backend(&mut self, waker: Waker) {
+        if let Some(config) = self.backend_config.take() {
+            self.covers_dir = Some(config.paths.covers_dir.clone());
+            self.backend = Some(spawn_backend(config, waker));
+        }
+    }
+
+    /// Attaches a [`Player`] implementation (real `MpvPlayer` or a test fake) and flushes any
+    /// commands queued before it became ready.
+    pub fn set_player(&mut self, player: Box<dyn Player>) {
+        self.player = Some(player);
+        self.player_failed = false;
+        self.flush_player_commands();
     }
 
     /// Replaces the loaded library data and rebuilds lookup tables and cached visible lists.
@@ -273,9 +362,195 @@ impl State {
         self.recompute();
     }
 
+    /// Applies the initial library snapshot loaded from SQLite and restores persisted playback
+    /// state paused at the saved position.
+    pub fn apply_library_loaded(
+        &mut self,
+        snapshot: LibrarySnapshot,
+        persisted: PersistedPlayback,
+    ) {
+        self.loading = false;
+        self.music_folders = snapshot.folders;
+        self.set_library(
+            snapshot.tracks,
+            snapshot.albums,
+            snapshot.artists,
+            snapshot.playlists,
+            snapshot.playlist_entries,
+        );
+        self.restore_playback(persisted);
+    }
+
+    /// Refreshes library data after a background scan or folder change while preserving selection,
+    /// queue, and now-playing state by [`TrackId`].
+    pub fn refresh_library(&mut self, snapshot: LibrarySnapshot) {
+        self.loading = false;
+        self.music_folders = snapshot.folders;
+
+        let selected_keys: Vec<String> = self.table.selected().map(str::to_owned).collect();
+
+        self.set_library(
+            snapshot.tracks,
+            snapshot.albums,
+            snapshot.artists,
+            snapshot.playlists,
+            snapshot.playlist_entries,
+        );
+
+        // Fall back gracefully if a drilled-in artist/album/playlist disappeared.
+        match &self.view {
+            View::Album(aid) if !self.album_index.contains_key(aid) => {
+                self.view = View::Albums;
+                self.recompute();
+            }
+            View::Artist(name) if !self.artist_tracks.contains_key(name) => {
+                self.view = View::Artists;
+                self.recompute();
+            }
+            View::Playlist(pid) if self.playlist(*pid).is_none() => {
+                self.view = View::Playlists;
+                self.recompute();
+            }
+            _ => {}
+        }
+
+        // Preserve table selection by TrackId key (`t<id>`) if the selected track still exists.
+        if let Some(sel) = selected_keys.first() {
+            let still_exists = sel
+                .strip_prefix('t')
+                .and_then(|num| num.parse::<i64>().ok())
+                .map(TrackId)
+                .is_some_and(|tid| self.track_index.contains_key(&tid));
+            if !still_exists {
+                self.table.clear_selection();
+            }
+        }
+
+        // Prune queue entries whose tracks were deleted while preserving surviving TrackIds.
+        let mut removed_current = false;
+        let mut queue_changed = false;
+        let missing_indices: Vec<usize> = self
+            .queue
+            .items()
+            .iter()
+            .enumerate()
+            .filter_map(|(i, tid)| (!self.track_index.contains_key(tid)).then_some(i))
+            .collect();
+        for idx in missing_indices.into_iter().rev() {
+            if self.queue.current_index() == Some(idx) {
+                removed_current = true;
+            }
+            if self.queue.remove(idx).is_some() && idx < self.queue_uids.len() {
+                self.queue_uids.remove(idx);
+                queue_changed = true;
+            }
+        }
+
+        if removed_current {
+            self.load_current(!self.playing);
+        } else if let Some(cur_id) = self.current_track {
+            if let Some(tr) = self.track(cur_id) {
+                if self.duration_ms == 0 {
+                    self.duration_ms = tr.duration_ms;
+                }
+                self.push_set_next();
+            } else {
+                self.current_track = self.queue.current();
+                self.load_current(true);
+            }
+        }
+
+        if queue_changed {
+            self.mark_persist_dirty();
+        }
+    }
+
+    /// Captures the current playback state for persistence in SQLite.
+    pub fn persisted_playback(&self) -> PersistedPlayback {
+        PersistedPlayback {
+            queue: self.queue.items().to_vec(),
+            current_index: self.queue.current_index(),
+            position_ms: self.position_ms,
+            volume: self.volume,
+            muted: self.muted,
+            shuffle: self.queue.is_shuffled(),
+            repeat: self.queue.repeat(),
+        }
+    }
+
+    /// Restores persisted queue, position, volume, mute, shuffle, and repeat settings, loading
+    /// the saved track paused at its saved position.
+    pub fn restore_playback(&mut self, pb: PersistedPlayback) {
+        self.volume = pb.volume.min(100);
+        self.muted = pb.muted;
+        self.pending.push(PlayerCommand::SetVolume(self.volume));
+        self.pending.push(PlayerCommand::SetMuted(self.muted));
+
+        self.queue.set_repeat(pb.repeat);
+        self.queue.set_shuffle(pb.shuffle);
+
+        // Keep only queue items that still exist in the library, remapping `current_index`.
+        let mut surviving = Vec::with_capacity(pb.queue.len());
+        let mut mapped_current: Option<usize> = None;
+        for (orig_idx, tid) in pb.queue.into_iter().enumerate() {
+            if self.track_index.contains_key(&tid) {
+                if pb.current_index == Some(orig_idx) {
+                    mapped_current = Some(surviving.len());
+                }
+                surviving.push(tid);
+            }
+        }
+
+        if surviving.is_empty() {
+            self.queue.clear();
+            self.queue_uids.clear();
+            self.current_track = None;
+            self.position_ms = 0;
+            self.duration_ms = 0;
+            self.playing = false;
+            return;
+        }
+
+        let len = surviving.len();
+        self.queue.replace(surviving, mapped_current);
+        self.queue_uids = (0..len).map(|_| self.alloc_queue_uid()).collect();
+
+        self.current_track = self.queue.current();
+        self.playing = false;
+        self.seek_preview = None;
+
+        if let Some(id) = self.current_track
+            && let Some((dur, path)) = self.track(id).map(|tr| (tr.duration_ms, tr.path.clone()))
+        {
+            self.duration_ms = dur;
+            let restored_pos = if dur > 0 {
+                pb.position_ms.min(dur)
+            } else {
+                pb.position_ms
+            };
+            self.position_ms = restored_pos;
+            self.pending_restore_seek = (restored_pos > 0).then(|| (path.clone(), restored_pos));
+            self.pending.push(PlayerCommand::Load {
+                path,
+                start_paused: true,
+            });
+            self.push_set_next();
+        }
+    }
+
     /// Resolves effective dark mode (`dark_override` wins over system setting).
     pub fn is_dark(&self, system_dark: bool) -> bool {
         self.dark_override.unwrap_or(system_dark)
+    }
+
+    /// Computes the window title: `"Wrenn"`, or `"<title> — <artist> · Wrenn"` while playing.
+    pub fn window_title(&self) -> String {
+        if self.playing
+            && let Some(tr) = self.current_track.and_then(|id| self.track(id))
+        {
+            return format!("{} — {} · Wrenn", tr.title, tr.artist);
+        }
+        "Wrenn".to_owned()
     }
 
     /// Returns a track by its `TrackId`.
@@ -296,6 +571,15 @@ impl State {
     /// Returns a playlist by its `PlaylistId`.
     pub fn playlist(&self, id: PlaylistId) -> Option<&Playlist> {
         self.playlists.iter().find(|p| p.id == id)
+    }
+
+    /// Shows an auto-dismissing toast notification.
+    pub fn show_toast(&mut self, message: impl Into<String>, is_error: bool) {
+        self.toast = Some(ToastNotice {
+            message: message.into(),
+            is_error,
+            expires_at: None,
+        });
     }
 
     /// Switches to `view`, clears table selection and open context menu, and refreshes cached rows.
@@ -490,12 +774,16 @@ impl State {
         format!("q{uid}")
     }
 
+    fn mark_persist_dirty(&mut self) {
+        self.persist_dirty = true;
+        self.persist_due_at = None;
+    }
+
     fn push_set_next(&mut self) {
         let next_path = self
             .queue
-            .upcoming()
-            .first()
-            .and_then(|&id| self.track(id))
+            .peek_next()
+            .and_then(|id| self.track(id))
             .map(|t| t.path.clone());
         self.pending.push(PlayerCommand::SetNext(next_path));
     }
@@ -503,8 +791,8 @@ impl State {
     fn load_current(&mut self, start_paused: bool) {
         self.current_track = self.queue.current();
         self.position_ms = 0;
-        self.last_tick_s = None;
         self.seek_preview = None;
+        self.pending_restore_seek = None;
         if let Some(id) = self.current_track
             && let Some((dur, path)) = self.track(id).map(|tr| (tr.duration_ms, tr.path.clone()))
         {
@@ -518,6 +806,7 @@ impl State {
             self.playing = false;
             self.pending.push(PlayerCommand::Stop);
         }
+        self.mark_persist_dirty();
     }
 
     /// Plays `track_id` and replaces the queue with the current visible list starting at that row.
@@ -557,6 +846,7 @@ impl State {
     /// Replaces the entire queue with `ids`, starting playback at `start`.
     pub fn replace_queue(&mut self, ids: Vec<TrackId>, start: usize) {
         let len = ids.len();
+        self.consecutive_errors = 0;
         self.queue.replace(ids, Some(start));
         self.queue_uids = (0..len).map(|_| self.alloc_queue_uid()).collect();
         self.load_current(false);
@@ -570,6 +860,7 @@ impl State {
         self.queue_uids
             .insert(insert_at.min(self.queue_uids.len()), uid);
         self.push_set_next();
+        self.mark_persist_dirty();
     }
 
     /// Appends `track_id` to the end of the queue.
@@ -578,10 +869,12 @@ impl State {
         let uid = self.alloc_queue_uid();
         self.queue_uids.push(uid);
         self.push_set_next();
+        self.mark_persist_dirty();
     }
 
     /// Jumps directly to item `index` in `queue.items()` and starts playing it.
     pub fn jump_to_queue_index(&mut self, index: usize) {
+        self.consecutive_errors = 0;
         if self.queue.jump_to(index).is_some() {
             self.load_current(false);
         }
@@ -599,6 +892,7 @@ impl State {
                 self.load_current(!self.playing);
             } else {
                 self.push_set_next();
+                self.mark_persist_dirty();
             }
         }
     }
@@ -609,6 +903,7 @@ impl State {
             let uid = self.queue_uids.remove(from);
             self.queue_uids.insert(to.min(self.queue_uids.len()), uid);
             self.push_set_next();
+            self.mark_persist_dirty();
         }
     }
 
@@ -629,28 +924,30 @@ impl State {
             return;
         }
         self.playing = !self.playing;
-        self.last_tick_s = None;
         self.pending.push(if self.playing {
             PlayerCommand::Play
         } else {
             PlayerCommand::Pause
         });
+        self.mark_persist_dirty();
     }
 
     /// Advances to the next track in the queue.
     pub fn next_track(&mut self) {
+        self.consecutive_errors = 0;
         if self.queue.next().is_some() {
             self.load_current(false);
         } else {
             self.playing = false;
             self.position_ms = 0;
-            self.last_tick_s = None;
             self.pending.push(PlayerCommand::Pause);
+            self.mark_persist_dirty();
         }
     }
 
     /// Restarts the current track if past 3 seconds, otherwise steps to the previous track.
     pub fn prev_track(&mut self) {
+        self.consecutive_errors = 0;
         if self.position_ms > 3_000 {
             self.seek_ms(0);
             return;
@@ -664,10 +961,15 @@ impl State {
 
     /// Seeks to `ms` clamped to `0..=duration_ms`.
     pub fn seek_ms(&mut self, ms: u64) {
-        let clamped = ms.min(self.duration_ms);
+        let clamped = if self.duration_ms > 0 {
+            ms.min(self.duration_ms)
+        } else {
+            ms
+        };
         self.position_ms = clamped;
-        self.last_tick_s = None;
+        self.pending_restore_seek = None;
         self.pending.push(PlayerCommand::Seek(clamped));
+        self.mark_persist_dirty();
     }
 
     /// Seeks to a normalized fraction `0.0..=1.0` of the current track.
@@ -680,6 +982,7 @@ impl State {
     pub fn toggle_shuffle(&mut self) {
         self.queue.toggle_shuffle();
         self.push_set_next();
+        self.mark_persist_dirty();
     }
 
     /// Cycles repeat mode: Off → All → One → Off.
@@ -691,6 +994,7 @@ impl State {
         };
         self.queue.set_repeat(next);
         self.push_set_next();
+        self.mark_persist_dirty();
     }
 
     /// Sets volume (`0..=100`) and unmutes when raising volume above zero.
@@ -702,52 +1006,414 @@ impl State {
             self.pending.push(PlayerCommand::SetMuted(false));
         }
         self.pending.push(PlayerCommand::SetVolume(clamped));
+        self.mark_persist_dirty();
     }
 
     /// Toggles mute state.
     pub fn toggle_mute(&mut self) {
         self.muted = !self.muted;
         self.pending.push(PlayerCommand::SetMuted(self.muted));
+        self.mark_persist_dirty();
     }
+
+    // ---- Folders & Intents -----------------------------------------------------------------
 
     /// Requests the host layer to open a folder picker and add a music directory.
     pub fn request_add_folder(&mut self) {
+        self.folders_open = false;
         self.intents.push(AppIntent::AddFolderRequested);
     }
 
-    /// Drains all queued player commands (for the audio integration layer).
+    /// Queues a folder chosen from the picker or drop handler to be saved and scanned.
+    pub fn add_music_folders(&mut self, folders: Vec<PathBuf>) {
+        if folders.is_empty() {
+            return;
+        }
+        let msg = if folders.len() == 1 {
+            format!("Added folder {}", short_folder_label(&folders[0]))
+        } else {
+            format!("Added {} folders", folders.len())
+        };
+        self.show_toast(msg, false);
+        self.intents.push(AppIntent::AddFolders(folders));
+    }
+
+    /// Handles OS files/folders dropped onto the window: adds their directories and scans them.
+    pub fn handle_dropped_paths(&mut self, paths: &[PathBuf]) {
+        let folders = dropped_paths_to_folders(paths);
+        if !folders.is_empty() {
+            self.add_music_folders(folders);
+        }
+    }
+
+    /// Requests removal of a configured music folder and its tracks.
+    pub fn request_remove_folder(&mut self, folder: PathBuf) {
+        self.intents.push(AppIntent::RemoveFolder(folder));
+    }
+
+    /// Requests an incremental rescan of all configured music folders.
+    pub fn request_rescan(&mut self) {
+        if !self.music_folders.is_empty() && self.scan_progress.is_none() {
+            self.intents.push(AppIntent::RescanRequested);
+        }
+    }
+
+    /// Drains all queued player commands.
     pub fn drain_player_commands(&mut self) -> Vec<PlayerCommand> {
         std::mem::take(&mut self.pending)
     }
 
-    /// Drains all queued host intents (e.g. `AddFolderRequested`).
+    /// Drains all queued host intents.
     pub fn drain_intents(&mut self) -> Vec<AppIntent> {
         std::mem::take(&mut self.intents)
     }
 
-    /// Advances simulated playback position when running on demo data without an audio backend.
-    /// Returns `true` when the displayed second changed.
-    pub fn tick(&mut self, now_s: f64) -> bool {
-        if !self.playing || self.current_track.is_none() {
-            self.last_tick_s = None;
-            return false;
+    // ---- PlayerEvent & Background Polling --------------------------------------------------
+
+    /// Applies one [`PlayerEvent`] from the audio backend to UI state. Returns `true` if visible
+    /// state changed.
+    pub fn apply_player_event(&mut self, ev: PlayerEvent) -> bool {
+        match ev {
+            PlayerEvent::Loaded { path, duration_ms } => {
+                self.consecutive_errors = 0;
+                if duration_ms > 0 {
+                    self.duration_ms = duration_ms;
+                }
+                if let Some((restore_path, pos_ms)) = self.pending_restore_seek.take() {
+                    if restore_path == path {
+                        let clamped = if self.duration_ms > 0 {
+                            pos_ms.min(self.duration_ms)
+                        } else {
+                            pos_ms
+                        };
+                        self.position_ms = clamped;
+                        self.pending.push(PlayerCommand::Seek(clamped));
+                    } else {
+                        self.pending_restore_seek = Some((restore_path, pos_ms));
+                    }
+                }
+                true
+            }
+            PlayerEvent::Position(ms) => {
+                if self.seek_preview.is_some() {
+                    return false;
+                }
+                let changed = self.position_ms != ms;
+                self.position_ms = ms;
+                changed
+            }
+            PlayerEvent::Playing => {
+                let changed = !self.playing;
+                self.playing = true;
+                changed
+            }
+            PlayerEvent::Paused => {
+                let changed = self.playing;
+                self.playing = false;
+                if changed {
+                    self.mark_persist_dirty();
+                }
+                changed
+            }
+            PlayerEvent::TrackAdvanced { path } => {
+                self.consecutive_errors = 0;
+                self.queue.next();
+                self.current_track = self.queue.current();
+                self.position_ms = 0;
+                self.seek_preview = None;
+                self.pending_restore_seek = None;
+                if let Some((tid, dur)) = self
+                    .current_track
+                    .and_then(|id| self.track(id))
+                    .or_else(|| self.track_by_path(&path))
+                    .map(|tr| (tr.id, tr.duration_ms))
+                {
+                    self.current_track = Some(tid);
+                    self.duration_ms = dur;
+                }
+                self.push_set_next();
+                self.mark_persist_dirty();
+                true
+            }
+            PlayerEvent::Ended => {
+                self.playing = false;
+                self.position_ms = 0;
+                self.seek_preview = None;
+                self.mark_persist_dirty();
+                true
+            }
+            PlayerEvent::Error { path, .. } => {
+                let title = self.title_for_error(&path);
+                self.show_toast(format!("Couldn't play {title}"), true);
+                self.consecutive_errors += 1;
+
+                let can_skip = self.queue.repeat() != Repeat::One
+                    && self.consecutive_errors < self.queue.len().max(1);
+                if can_skip && self.queue.next().is_some() {
+                    self.load_current(false);
+                } else {
+                    self.playing = false;
+                    self.position_ms = 0;
+                    self.seek_preview = None;
+                    self.pending.push(PlayerCommand::Stop);
+                    self.mark_persist_dirty();
+                }
+                true
+            }
+            PlayerEvent::Volume(vol) => {
+                let clamped = vol.min(100);
+                let changed = self.volume != clamped;
+                self.volume = clamped;
+                changed
+            }
+            PlayerEvent::Muted(muted) => {
+                let changed = self.muted != muted;
+                self.muted = muted;
+                changed
+            }
         }
-        let before_sec = self.position_ms / 1000;
-        if let Some(last) = self.last_tick_s {
-            let delta_ms = ((now_s - last).max(0.0) * 1000.0) as u64;
-            self.position_ms = self.position_ms.saturating_add(delta_ms);
+    }
+
+    fn track_by_path(&self, path: &Path) -> Option<&Track> {
+        self.tracks.iter().find(|t| t.path == path)
+    }
+
+    fn title_for_error(&self, path: &Path) -> String {
+        if let Some(tr) = self.track_by_path(path) {
+            return tr.title.clone();
         }
-        self.last_tick_s = Some(now_s);
-        let dur = if self.duration_ms == 0 {
-            180_000
-        } else {
-            self.duration_ms
+        if let Some(tr) = self.current_track.and_then(|id| self.track(id)) {
+            return tr.title.clone();
+        }
+        path.file_name()
+            .and_then(|n| n.to_str())
+            .filter(|n| !n.is_empty())
+            .unwrap_or("track")
+            .to_owned()
+    }
+
+    /// Flushes queued [`PlayerCommand`]s into the attached [`Player`] backend.
+    ///
+    /// If `player` is not initialized yet (and hasn't failed), commands stay buffered in
+    /// `self.pending` until `PlayerReady` arrives.
+    pub fn flush_player_commands(&mut self) {
+        if self.player_failed {
+            self.pending.clear();
+            return;
+        }
+        let Some(player) = self.player.as_ref() else {
+            return;
         };
-        if self.position_ms >= dur {
-            self.next_track();
-            return true;
+        let cmds = std::mem::take(&mut self.pending);
+        for cmd in cmds {
+            match cmd {
+                PlayerCommand::Load { path, start_paused } => player.load(&path, start_paused),
+                PlayerCommand::SetNext(path) => player.set_next(path.as_deref()),
+                PlayerCommand::Play => player.play(),
+                PlayerCommand::Pause => player.pause(),
+                PlayerCommand::Stop => player.stop(),
+                PlayerCommand::Seek(ms) => player.seek(ms),
+                PlayerCommand::SetVolume(vol) => player.set_volume(vol),
+                PlayerCommand::SetMuted(muted) => player.set_muted(muted),
+            }
         }
-        (self.position_ms / 1000) != before_sec
+    }
+
+    /// Runs on every `AppSpec::poll` turn: drains background events, executes player commands and
+    /// host intents, handles debounced persistence and toast expiry, and keeps the window title
+    /// in sync. Never arms periodic wakeups when paused or idle.
+    pub fn poll_background(&mut self, now_s: f64, tx: &mut Tx) -> bool {
+        let mut changed = false;
+
+        // 1. Drain background events from `wrenn-library`, `wrenn-audio-init`, and `wrenn-mpv`.
+        let mut events = Vec::new();
+        if let Some(backend) = &self.backend {
+            while let Ok(ev) = backend.bg_rx.try_recv() {
+                events.push(ev);
+            }
+        }
+        for ev in events {
+            match ev {
+                BgEvent::LibraryLoaded {
+                    snapshot,
+                    persisted,
+                } => {
+                    self.apply_library_loaded(snapshot, persisted);
+                    changed = true;
+                }
+                BgEvent::LibraryError(msg) => {
+                    self.loading = false;
+                    self.scan_progress = None;
+                    self.show_toast(msg, true);
+                    changed = true;
+                }
+                BgEvent::ScanStarted => {
+                    self.scan_progress = Some(ScanStatus {
+                        scanned: 0,
+                        total: 0,
+                    });
+                    changed = true;
+                }
+                BgEvent::ScanProgress { scanned, total } => {
+                    let next = Some(ScanStatus { scanned, total });
+                    if self.scan_progress != next {
+                        self.scan_progress = next;
+                        changed = true;
+                    }
+                }
+                BgEvent::ScanFinished { snapshot, report } => {
+                    self.scan_progress = None;
+                    self.refresh_library(snapshot);
+                    if let Some(first_skipped) = report.skipped_roots.first() {
+                        let msg = if report.skipped_roots.len() == 1 {
+                            format!(
+                                "Skipped unavailable folder {}",
+                                short_folder_label(first_skipped)
+                            )
+                        } else {
+                            format!("Skipped {} unavailable folders", report.skipped_roots.len())
+                        };
+                        self.show_toast(msg, false);
+                    }
+                    changed = true;
+                }
+                BgEvent::FoldersUpdated { snapshot } => {
+                    self.refresh_library(snapshot);
+                    changed = true;
+                }
+                BgEvent::PlayerReady(player) => {
+                    self.set_player(player);
+                }
+                BgEvent::PlayerInitFailed(err) => {
+                    self.player_failed = true;
+                    self.pending.clear();
+                    self.show_toast(format!("Audio unavailable: {err}"), true);
+                    changed = true;
+                }
+                BgEvent::Player(pev) => {
+                    if self.apply_player_event(pev) {
+                        changed = true;
+                    }
+                }
+            }
+        }
+
+        // 2. Drain UI intents (folder picker, add/remove folders, rescan).
+        let intents = self.drain_intents();
+        for intent in intents {
+            match intent {
+                AppIntent::AddFolderRequested => {
+                    let opts = FileDialogOptions {
+                        title: "Add music folder".to_owned(),
+                        confirm_label: Some("Add folder".to_owned()),
+                        ..FileDialogOptions::default()
+                    };
+                    tx.open_folder(opts, |s: &mut State, result, _tx| match result {
+                        Ok(Some(path)) => s.add_music_folders(vec![path]),
+                        Ok(None) => {}
+                        Err(err) => {
+                            s.show_toast(format!("Couldn't open folder picker: {err}"), true);
+                        }
+                    });
+                }
+                AppIntent::AddFolders(folders) => {
+                    if let Some(backend) = &self.backend {
+                        let _ = backend.lib_tx.send(LibraryCommand::AddFolders(folders));
+                    } else {
+                        for dir in folders {
+                            if !self.music_folders.contains(&dir) {
+                                self.music_folders.push(dir);
+                                changed = true;
+                            }
+                        }
+                    }
+                }
+                AppIntent::RemoveFolder(dir) => {
+                    if let Some(backend) = &self.backend {
+                        let _ = backend.lib_tx.send(LibraryCommand::RemoveFolder(dir));
+                    } else {
+                        let before = self.music_folders.len();
+                        self.music_folders.retain(|f| f != &dir);
+                        if self.music_folders.len() != before {
+                            changed = true;
+                        }
+                    }
+                }
+                AppIntent::RescanRequested => {
+                    if let Some(backend) = &self.backend {
+                        let _ = backend.lib_tx.send(LibraryCommand::Rescan);
+                    }
+                }
+            }
+        }
+
+        // 3. Flush queued playback commands to the audio backend.
+        self.flush_player_commands();
+
+        // 4. Debounced playback state persistence (only arms a one-shot timer while dirty).
+        if self.persist_dirty && self.backend.is_some() && !self.loading {
+            match self.persist_due_at {
+                None => {
+                    self.persist_due_at = Some(now_s + PERSIST_DEBOUNCE_SECS);
+                    tx.wake_after(Duration::from_secs_f64(PERSIST_DEBOUNCE_SECS));
+                }
+                Some(due) if now_s >= due => {
+                    let snapshot = self.persisted_playback();
+                    if let Some(backend) = &self.backend {
+                        let _ = backend.lib_tx.send(LibraryCommand::SavePlayback(snapshot));
+                    }
+                    self.persist_dirty = false;
+                    self.persist_due_at = None;
+                }
+                Some(due) => {
+                    tx.wake_after(Duration::from_secs_f64((due - now_s).max(0.01)));
+                }
+            }
+        }
+
+        // 5. Auto-dismiss ephemeral toasts (one-shot timer, never fires while no toast is visible).
+        if let Some(toast) = &mut self.toast {
+            let dur = if toast.is_error {
+                TOAST_ERROR_SECS
+            } else {
+                TOAST_INFO_SECS
+            };
+            match toast.expires_at {
+                None => {
+                    toast.expires_at = Some(now_s + dur);
+                    tx.wake_after(Duration::from_secs_f64(dur));
+                }
+                Some(exp) if now_s >= exp => {
+                    self.toast = None;
+                    changed = true;
+                }
+                Some(exp) => {
+                    tx.wake_after(Duration::from_secs_f64((exp - now_s).max(0.01)));
+                }
+            }
+        }
+
+        // 6. Keep the OS window title updated cheaply (only sends when changed).
+        let title = self.window_title();
+        if title != self.last_window_title {
+            self.last_window_title = title.clone();
+            tx.set_title(title);
+        }
+
+        changed
+    }
+
+    /// Persists playback state synchronously and cleanly shuts down background workers on quit.
+    pub fn flush_on_quit(&mut self) {
+        if let Some(backend) = self.backend.take() {
+            if !self.loading {
+                let snapshot = self.persisted_playback();
+                let _ = save_playback_state_to_db(&backend.db_path, &snapshot);
+            }
+            let _ = backend.lib_tx.send(LibraryCommand::Shutdown);
+        }
+        // Dropping `MpvPlayer` wakes and joins the `wrenn-mpv` thread cleanly.
+        self.player = None;
     }
 
     // ---- Cover image cache -----------------------------------------------------------------
@@ -773,4 +1439,18 @@ impl State {
         }
         Some(img)
     }
+}
+
+/// Formats an integer with comma thousands separators (e.g. `1234` -> `"1,234"`).
+pub fn format_count(n: usize) -> String {
+    let digits = n.to_string();
+    let len = digits.len();
+    let mut out = String::with_capacity(len + len / 3);
+    for (i, ch) in digits.chars().enumerate() {
+        if i > 0 && (len - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
 }

@@ -5,6 +5,7 @@ pub mod artists;
 pub mod cover;
 pub mod desk;
 pub mod empty;
+pub mod folders;
 pub mod library;
 pub mod menu;
 pub mod now_playing;
@@ -12,7 +13,10 @@ pub mod playlists;
 pub mod queue;
 pub mod tracks;
 
-use rune::{Cx, El, col, row};
+use std::path::PathBuf;
+
+use rune::{Cx, El, Tx, col, row};
+use rune_kit::{Toast, ToastRegion};
 
 use crate::state::State;
 use crate::theme;
@@ -37,7 +41,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .clamp(148.0, 296.0);
 
     let main_area = if s.tracks.is_empty() {
-        empty::view(&t)
+        empty::view(s, &t)
     } else {
         let right_col = col()
             .key("right-col")
@@ -60,6 +64,21 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             .child(right_col)
     };
 
+    folders::popover(s, &k, &t, &mut layer);
+
+    if let Some(notice) = &s.toast {
+        let toast = Toast::new("wrenn-toast", notice.message.clone())
+            .role(if notice.is_error { "alert" } else { "status" })
+            .on_close(|s: &mut State| s.toast = None)
+            .build(&k);
+        layer.push(
+            ToastRegion::new()
+                .toast(toast)
+                .pin(None, None, Some(outer_x), Some(24.0))
+                .build(&k),
+        );
+    }
+
     let body = col()
         .key("root")
         .w_full()
@@ -68,5 +87,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .child(desk::header(s, &k, &t, outer_x))
         .child(main_area);
 
-    rune_kit::root(body, layer)
+    // Pitfall: attach `on_drop_files` to the outer element returned by `rune_kit::root`, not the
+    // inner `body`, so coordinate-less drops (`at = None`) still reach the handler via `app_root`.
+    rune_kit::root(body, layer).on_drop_files(|s: &mut State, paths: &[PathBuf], _tx: &mut Tx| {
+        s.handle_dropped_paths(paths);
+    })
 }
