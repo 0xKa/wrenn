@@ -9,9 +9,9 @@ It targets Linux first (KDE Plasma on Wayland), with macOS and Windows later.
 | Crate | Status | Holds | May depend on |
 |---|---|---|---|
 | `crates/wrenn-core` | implemented (library, scanner, queue, search) | Library model and SQLite index, incremental folder scanner and cover cache, play queue, in-memory search index, duration formatting (`.wrenn` playlist format still to add) | no UI, no audio, no platform crates |
-| `crates/wrenn` | implemented (real library, scanning, gapless playback, persistence) | The Rune app: Graphite/Neutral theme, bundled fonts, sharp-origami icons, XDG/`--data-dir` data locations, background library loader & incremental scanner worker, lazy `MpvPlayer` audio wiring, SQLite playback persistence, music folders popover & native folder picker, OS file drop & toasts, paper-sheets desktop views (Songs/Artists/Albums/Playlists, Now Playing, Queue, context menu, empty state), 14 scenes, interaction scripts, headless tests | `wrenn-core`, `wrenn-audio`, Rune (`rune`, `rune-kit`), and the crates below once they exist |
+| `crates/wrenn` | implemented (real library, scanning, gapless playback, persistence, MPRIS) | The Rune app: Graphite/Neutral theme, bundled fonts, sharp-origami icons, embedded window icon, XDG/`--data-dir` data locations, background library loader & incremental scanner worker, lazy `MpvPlayer` audio wiring, lazy system media controls wiring, SQLite playback persistence, music folders popover & native folder picker, OS file drop & toasts, paper-sheets desktop views (Songs/Artists/Albums/Playlists, Now Playing, Queue, context menu, empty state), 23 scenes, interaction scripts, headless tests | `wrenn-core`, `wrenn-audio`, `wrenn-platform`, Rune (`rune`, `rune-kit`) |
 | `crates/wrenn-audio` | implemented (libmpv backend) | Object-safe `Player` trait, `PlayerEvent` stream, `MpvPlayer` background thread with gapless playback, CLI `play` example | `wrenn-core` types only (currently none) |
-| `crates/wrenn-platform` | planned | Media keys and system media controls (MPRIS on Linux) | `wrenn-core` types only |
+| `crates/wrenn-platform` | implemented (system media controls / MPRIS) | Platform media controls wrapper (`MediaControls`, `Metadata`, `Playback`, `ControlEvent`) over `souvlaki` (`use_zbus` on Linux) | `wrenn-core` types only (currently none) |
 
 Rules:
 
@@ -23,17 +23,18 @@ Rules:
 
 ## How it runs
 
-Three long-lived threads (plus a short-lived `wrenn-audio-init` thread at startup) communicate over
-`std::sync::mpsc` channels and Rune's `Waker`:
+Four long-lived threads (plus short-lived `wrenn-audio-init` and `wrenn-media-init` startup
+threads) communicate over `std::sync::mpsc` channels and Rune's `Waker`:
 
-- **The UI thread** runs Rune (`dev.wrenn.Wrenn`, provisional app ID). The first frame renders
-  immediately with zero disk, SQLite, or libmpv I/O. UI handlers mutate `State` and push
-  `PlayerCommand` / `AppIntent` entries; `AppSpec::poll` drains `BgEvent`s from the background
-  threads, forwards playback commands to `Player`, opens native folder pickers via
-  `Tx::open_folder`, debounces persistence (500 ms), expires toasts, and updates the window title
-  when playback changes. When paused or idle, `poll` arms no periodic timers (~0% idle CPU).
-  `App::on_quit` synchronously flushes playback state to SQLite (WAL mode) and shuts down the
-  workers.
+- **The UI thread** runs Rune (`dev.wrenn.Wrenn`, with the embedded 256 px PNG window icon set via
+  `rune::set_app_icon`). The first frame renders immediately with zero disk, SQLite, libmpv, or
+  D-Bus I/O. UI handlers mutate `State` and push `PlayerCommand` / `AppIntent` entries;
+  `AppSpec::poll` drains `BgEvent`s from the background threads, forwards playback commands to
+  `Player`, syncs system media controls on track/status/seek/volume changes, opens native folder
+  pickers via `Tx::open_folder`, debounces persistence (500 ms), expires toasts, and updates the
+  window title when playback changes. When paused or idle, `poll` arms no periodic timers (~0% idle
+  UI CPU). `App::on_quit` synchronously flushes playback state to SQLite (WAL mode) and shuts down
+  the workers, player, and media controls cleanly.
 - **The library/scanner thread (`wrenn-library` in `crates/wrenn/src/worker.rs`)** opens
   `$XDG_DATA_HOME/wrenn/library.db` (or `<data-dir>/library.db` under `--data-dir`), loads tracks,
   albums, artists, playlists, configured folders, and persisted playback state (`BgEvent::LibraryLoaded`),
@@ -48,6 +49,14 @@ Three long-lived threads (plus a short-lived `wrenn-audio-init` thread at startu
   property writes when commands arrive), and delivers `PlayerEvent`s wrapped in `BgEvent::Player`
   plus `waker()` directly to the UI. Dropping `MpvPlayer` sends `Shutdown`, issues `quit`, and joins
   the thread cleanly.
+- **The media controls service thread (in `crates/wrenn-platform`)** is initialized lazily off the
+  UI thread (`wrenn-media-init` sends `BgEvent::MediaControlsReady`; failure, such as no D-Bus
+  session bus, is logged and non-fatal). It registers `org.mpris.MediaPlayer2.wrenn` via `souvlaki`
+  (`use_zbus`), pushes track metadata (with `file://` cover art URLs), playback status, seek/anchor
+  positions, and volume, and delivers incoming `ControlEvent`s wrapped in `BgEvent::MediaControl`
+  plus `waker()` to the UI (`Raise` focuses the window, `Quit` quits cleanly). Dropping
+  `MediaControls` detaches and releases the bus name.
 
-Named `--scene` runs (and headless runs without `--data-dir`) stay on isolated demo/empty state and
-never open the user's real data directory or audio device.
+Named `--scene` runs and headless runs never register on the user's session bus, and headless runs
+without `--data-dir` stay on isolated demo/empty state without opening the user's real data
+directory or audio device.

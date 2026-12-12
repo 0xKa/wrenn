@@ -22,6 +22,10 @@ use worker::{AudioBackendMode, BackendConfig};
 /// matches its `.desktop` entry.
 pub const APP_ID: &str = "dev.wrenn.Wrenn";
 
+/// 256×256 PNG window icon passed to `rune::set_app_icon` (Wayland `xdg-toplevel-icon-v1`,
+/// X11 `_NET_WM_ICON`, Windows/macOS window icon).
+const APP_ICON_PNG: &[u8] = include_bytes!("../../../assets/icons/png/wrenn-256.png");
+
 /// A named starting state for headless snapshots, scripts and tests. See docs/ui-verification.md.
 pub type Scene = (&'static str, fn(&mut State));
 
@@ -74,6 +78,10 @@ fn main() {
     let explicit_data_dir = parse_data_dir_arg(extra);
     let headless = rune::is_headless();
 
+    if !headless && let Err(err) = rune::set_app_icon(APP_ICON_PNG) {
+        eprintln!("wrenn: failed to set app icon: {err}");
+    }
+
     App::new_with(app_spec(), move || {
         if let Some(dir) = explicit_data_dir {
             let audio = if headless {
@@ -84,15 +92,17 @@ fn main() {
             State::for_backend(BackendConfig {
                 paths: DataPaths::from_data_dir(dir),
                 audio,
+                media_controls: !headless,
             })
         } else if headless {
             // Headless runs without `--data-dir` stay on deterministic demo data and never touch
-            // the user's real data directory or audio device.
+            // the user's real data directory, audio device, or session bus.
             State::demo()
         } else {
             State::for_backend(BackendConfig {
                 paths: DataPaths::xdg_default(),
                 audio: AudioBackendMode::System,
+                media_controls: true,
             })
         }
     })
@@ -607,6 +617,7 @@ mod tests {
         let state = State::for_backend(BackendConfig {
             paths,
             audio: AudioBackendMode::Disabled,
+            media_controls: false,
         });
         assert!(state.loading, "startup must not block on SQLite");
         assert!(state.tracks.is_empty());
@@ -749,6 +760,7 @@ mod tests {
             let mut rt = headless_rt(State::for_backend(BackendConfig {
                 paths: paths.clone(),
                 audio: AudioBackendMode::Disabled,
+                media_controls: false,
             }));
             wait_until(&mut rt, Duration::from_secs(5), |s| {
                 !s.loading && s.tracks.len() == 2 && s.scan_progress.is_none()
@@ -773,6 +785,7 @@ mod tests {
         let mut rt2 = headless_rt(State::for_backend(BackendConfig {
             paths,
             audio: AudioBackendMode::Disabled,
+            media_controls: false,
         }));
         rt2.state.set_player(Box::new(fake.clone()));
         wait_until(&mut rt2, Duration::from_secs(5), |s| {
@@ -818,6 +831,7 @@ mod tests {
         let mut rt = headless_rt(State::for_backend(BackendConfig {
             paths,
             audio: AudioBackendMode::Disabled,
+            media_controls: false,
         }));
         wait_until(&mut rt, Duration::from_secs(5), |s| !s.loading);
         assert!(rt.state.tracks.is_empty());
@@ -894,6 +908,7 @@ mod tests {
         let mut rt = headless_rt(State::for_backend(BackendConfig {
             paths,
             audio: AudioBackendMode::Null,
+            media_controls: false,
         }));
 
         // Wait for library load, initial scan, and lazy MpvPlayer initialization.
@@ -1123,5 +1138,219 @@ mod tests {
             "context menu overflowed horizontally at 380 px: {:?}",
             menu_item.rect
         );
+    }
+
+    #[derive(Clone, Debug, PartialEq)]
+    enum MediaCall {
+        Metadata(wrenn_platform::Metadata),
+        Playback(wrenn_platform::Playback),
+        Volume(f64),
+    }
+
+    #[derive(Clone, Default)]
+    struct FakeMediaControls {
+        calls: Arc<Mutex<Vec<MediaCall>>>,
+    }
+
+    impl FakeMediaControls {
+        fn take(&self) -> Vec<MediaCall> {
+            std::mem::take(&mut *self.calls.lock().unwrap())
+        }
+    }
+
+    impl state::MediaControlsSink for FakeMediaControls {
+        fn set_metadata(
+            &mut self,
+            metadata: wrenn_platform::Metadata,
+        ) -> Result<(), wrenn_platform::Error> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(MediaCall::Metadata(metadata));
+            Ok(())
+        }
+
+        fn set_playback(
+            &mut self,
+            playback: wrenn_platform::Playback,
+        ) -> Result<(), wrenn_platform::Error> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(MediaCall::Playback(playback));
+            Ok(())
+        }
+
+        fn set_volume(&mut self, volume: f64) -> Result<(), wrenn_platform::Error> {
+            self.calls.lock().unwrap().push(MediaCall::Volume(volume));
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn media_controls_sync_pushes_on_track_status_seek_volume_and_skips_position_ticks() {
+        use wrenn_core::CoverId;
+        use wrenn_platform::{Metadata as MediaMetadata, Playback as MediaPlayback};
+
+        let mut s = State::demo();
+        s.covers_dir = Some(PathBuf::from("/tmp/wrenn-covers"));
+        s.tracks[0].cover = Some(CoverId("abc123".to_owned()));
+
+        let fake = FakeMediaControls::default();
+        s.set_media_controls(Box::new(fake.clone()));
+        let init = fake.take();
+        assert_eq!(
+            init,
+            vec![
+                MediaCall::Metadata(MediaMetadata::default()),
+                MediaCall::Playback(MediaPlayback::Stopped),
+                MediaCall::Volume(0.75),
+            ]
+        );
+
+        // Starting track 0 pushes metadata (including cover thumbnail path) and Playing @ 0 ms.
+        let t0 = s.tracks[0].clone();
+        let t1 = s.tracks[1].clone();
+        s.replace_queue(vec![t0.id, t1.id], 0);
+        s.sync_media_controls();
+        assert_eq!(
+            fake.take(),
+            vec![
+                MediaCall::Metadata(MediaMetadata {
+                    title: Some(t0.title.clone()),
+                    artist: Some(t0.artist.clone()),
+                    album: Some(t0.album.clone()),
+                    cover_path: Some(PathBuf::from("/tmp/wrenn-covers/abc123.jpg")),
+                    duration_ms: Some(t0.duration_ms),
+                }),
+                MediaCall::Playback(MediaPlayback::Playing { position_ms: 0 }),
+            ]
+        );
+
+        // Ordinary Position ticks must NOT push redundant D-Bus updates.
+        s.apply_player_event(PlayerEvent::Position(12_000));
+        s.sync_media_controls();
+        s.apply_player_event(PlayerEvent::Position(12_200));
+        s.sync_media_controls();
+        assert!(
+            fake.take().is_empty(),
+            "Position ticks must not push MPRIS updates"
+        );
+
+        // Pausing pushes Paused with the latest position anchor.
+        s.pause();
+        s.sync_media_controls();
+        assert_eq!(
+            fake.take(),
+            vec![MediaCall::Playback(MediaPlayback::Paused {
+                position_ms: 12_200
+            })]
+        );
+
+        // Resuming pushes Playing with the current position anchor.
+        s.play();
+        s.sync_media_controls();
+        assert_eq!(
+            fake.take(),
+            vec![MediaCall::Playback(MediaPlayback::Playing {
+                position_ms: 12_200
+            })]
+        );
+
+        // Explicit seek pushes the new position even though playback status stays Playing.
+        s.seek_ms(45_000);
+        s.sync_media_controls();
+        assert_eq!(
+            fake.take(),
+            vec![MediaCall::Playback(MediaPlayback::Playing {
+                position_ms: 45_000
+            })]
+        );
+
+        // Volume and mute changes push normalized volume (0.0 when muted).
+        s.toggle_mute();
+        s.sync_media_controls();
+        assert_eq!(fake.take(), vec![MediaCall::Volume(0.0)]);
+
+        s.set_volume(50);
+        s.sync_media_controls();
+        assert_eq!(fake.take(), vec![MediaCall::Volume(0.5)]);
+
+        // Stop pushes empty metadata and Stopped.
+        s.stop_playback();
+        s.sync_media_controls();
+        assert_eq!(
+            fake.take(),
+            vec![
+                MediaCall::Metadata(MediaMetadata::default()),
+                MediaCall::Playback(MediaPlayback::Stopped),
+            ]
+        );
+    }
+
+    #[test]
+    fn media_control_events_drive_playback_seek_volume_and_lifecycle() {
+        use wrenn_platform::ControlEvent;
+
+        let mut s = State::demo();
+        let fake_player = FakePlayer::default();
+        s.set_player(Box::new(fake_player.clone()));
+
+        let ids: Vec<TrackId> = s.tracks[0..2].iter().map(|t| t.id).collect();
+        s.replace_queue(ids.clone(), 0);
+        s.flush_player_commands();
+        fake_player.take_commands();
+
+        let mut tx = Tx::default();
+
+        // Pause / Play / Toggle
+        assert!(s.apply_media_control(ControlEvent::Pause, &mut tx));
+        assert!(!s.playing);
+        assert!(s.apply_media_control(ControlEvent::Play, &mut tx));
+        assert!(s.playing);
+        assert!(s.apply_media_control(ControlEvent::Toggle, &mut tx));
+        assert!(!s.playing);
+        assert!(s.apply_media_control(ControlEvent::Toggle, &mut tx));
+        assert!(s.playing);
+
+        // SetPosition & relative Seek
+        assert!(s.apply_media_control(ControlEvent::SetPosition(30_000), &mut tx));
+        assert_eq!(s.position_ms, 30_000);
+        assert!(s.apply_media_control(ControlEvent::Seek(10_000), &mut tx));
+        assert_eq!(s.position_ms, 40_000);
+        assert!(s.apply_media_control(ControlEvent::Seek(-15_000), &mut tx));
+        assert_eq!(s.position_ms, 25_000);
+
+        // Previous (> 3 s restarts current track to 0; <= 3 s steps back)
+        assert!(s.apply_media_control(ControlEvent::Previous, &mut tx));
+        assert_eq!(s.current_track, Some(ids[0]));
+        assert_eq!(s.position_ms, 0);
+
+        // Next advances to track 1
+        assert!(s.apply_media_control(ControlEvent::Next, &mut tx));
+        assert_eq!(s.current_track, Some(ids[1]));
+
+        // SetVolume updates State::volume and unmutes when > 0
+        s.toggle_mute();
+        assert!(s.muted);
+        assert!(s.apply_media_control(ControlEvent::SetVolume(0.42), &mut tx));
+        assert_eq!(s.volume, 42);
+        assert!(!s.muted);
+
+        // Stop clears active track and queues PlayerCommand::Stop
+        assert!(s.apply_media_control(ControlEvent::Stop, &mut tx));
+        assert_eq!(s.current_track, None);
+        assert!(!s.playing);
+        s.flush_player_commands();
+        assert!(fake_player.take_commands().contains(&PlayerCommand::Stop));
+
+        // Play after Stop resumes from the queue cleanly
+        assert!(s.apply_media_control(ControlEvent::Play, &mut tx));
+        assert_eq!(s.current_track, Some(ids[1]));
+        assert!(s.playing);
+
+        // Raise and Quit are accepted without panicking in headless Tx
+        assert!(!s.apply_media_control(ControlEvent::Raise, &mut tx));
+        assert!(!s.apply_media_control(ControlEvent::Quit, &mut tx));
     }
 }

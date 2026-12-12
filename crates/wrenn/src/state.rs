@@ -13,6 +13,9 @@ use wrenn_core::{
     Album, AlbumId, Artist, CoverId, Playlist, PlaylistEntry, PlaylistId, Queue, Repeat,
     SearchIndex, Track, TrackId, fold_for_search,
 };
+use wrenn_platform::{
+    ControlEvent, MediaControls, Metadata as MediaMetadata, Playback as MediaPlayback,
+};
 
 use crate::demo;
 use crate::paths::{dropped_paths_to_folders, short_folder_label};
@@ -101,6 +104,36 @@ pub struct ToastNotice {
     pub expires_at: Option<f64>,
 }
 
+/// Abstraction over [`MediaControls`] so headless tests can assert outgoing MPRIS/media-control
+/// updates without touching D-Bus.
+pub trait MediaControlsSink: Send {
+    fn set_metadata(&mut self, metadata: MediaMetadata) -> Result<(), wrenn_platform::Error>;
+    fn set_playback(&mut self, playback: MediaPlayback) -> Result<(), wrenn_platform::Error>;
+    fn set_volume(&mut self, volume: f64) -> Result<(), wrenn_platform::Error>;
+}
+
+impl MediaControlsSink for MediaControls {
+    fn set_metadata(&mut self, metadata: MediaMetadata) -> Result<(), wrenn_platform::Error> {
+        MediaControls::set_metadata(self, metadata)
+    }
+
+    fn set_playback(&mut self, playback: MediaPlayback) -> Result<(), wrenn_platform::Error> {
+        MediaControls::set_playback(self, playback)
+    }
+
+    fn set_volume(&mut self, volume: f64) -> Result<(), wrenn_platform::Error> {
+        MediaControls::set_volume(self, volume)
+    }
+}
+
+/// Coarse playback status used to avoid pushing redundant MPRIS updates on `Position` ticks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MediaStatusKind {
+    Playing,
+    Paused,
+    Stopped,
+}
+
 /// Root UI state for Wrenn.
 pub struct State {
     // Library data (wrenn-core domain types)
@@ -153,11 +186,17 @@ pub struct State {
     pub pending: Vec<PlayerCommand>,
     pub intents: Vec<AppIntent>,
 
-    // Backend workers & player handle
+    // Backend workers, player, and system media controls handles
     pub backend_config: Option<BackendConfig>,
     pub backend: Option<BackendHandles>,
     pub player: Option<Box<dyn Player>>,
     pub player_failed: bool,
+    pub media_controls: Option<Box<dyn MediaControlsSink>>,
+    last_media_metadata: Option<MediaMetadata>,
+    last_media_status: Option<MediaStatusKind>,
+    last_media_volume: Option<f64>,
+    media_position_dirty: bool,
+    media_volume_dirty: bool,
     pending_restore_seek: Option<(PathBuf, u64)>,
     consecutive_errors: usize,
     persist_dirty: bool,
@@ -249,6 +288,12 @@ impl State {
             backend: None,
             player: None,
             player_failed: false,
+            media_controls: None,
+            last_media_metadata: None,
+            last_media_status: None,
+            last_media_volume: None,
+            media_position_dirty: false,
+            media_volume_dirty: false,
             pending_restore_seek: None,
             consecutive_errors: 0,
             persist_dirty: false,
@@ -308,6 +353,18 @@ impl State {
         self.player = Some(player);
         self.player_failed = false;
         self.flush_player_commands();
+    }
+
+    /// Attaches system media controls (real `wrenn_platform::MediaControls` or a test fake) and
+    /// immediately publishes the current metadata, playback status/position, and volume.
+    pub fn set_media_controls(&mut self, controls: Box<dyn MediaControlsSink>) {
+        self.media_controls = Some(controls);
+        self.last_media_metadata = None;
+        self.last_media_status = None;
+        self.last_media_volume = None;
+        self.media_position_dirty = true;
+        self.media_volume_dirty = true;
+        self.sync_media_controls();
     }
 
     /// Replaces the loaded library data and rebuilds lookup tables and cached visible lists.
@@ -526,6 +583,7 @@ impl State {
         self.current_track = self.queue.current();
         self.playing = false;
         self.seek_preview = None;
+        self.media_position_dirty = true;
 
         if let Some(id) = self.current_track
             && let Some((dur, path)) = self.track(id).map(|tr| (tr.duration_ms, tr.path.clone()))
@@ -807,6 +865,7 @@ impl State {
         self.position_ms = 0;
         self.seek_preview = None;
         self.pending_restore_seek = None;
+        self.media_position_dirty = true;
         if let Some(id) = self.current_track
             && let Some((dur, path)) = self.track(id).map(|tr| (tr.duration_ms, tr.path.clone()))
         {
@@ -921,29 +980,60 @@ impl State {
         }
     }
 
-    /// Toggles play/pause, or starts playing the first track if idle.
-    pub fn toggle_play(&mut self) {
-        if self.current_track.is_none() {
-            if !self.queue.is_empty() {
-                if self.queue.jump_to(0).is_some() {
-                    self.load_current(false);
-                }
-            } else if let Some(&first_idx) = self.visible_tracks.first() {
-                let id = self.tracks[first_idx].id;
-                self.play_from_visible(id);
-            } else if let Some(first) = self.tracks.first() {
-                let id = first.id;
-                self.replace_queue(vec![id], 0);
+    /// Starts or resumes playback, loading the first available track if currently stopped/idle.
+    pub fn play(&mut self) {
+        if self.current_track.is_some() {
+            if !self.playing {
+                self.playing = true;
+                self.pending.push(PlayerCommand::Play);
+                self.mark_persist_dirty();
             }
             return;
         }
-        self.playing = !self.playing;
-        self.pending.push(if self.playing {
-            PlayerCommand::Play
-        } else {
-            PlayerCommand::Pause
-        });
+        if self.queue.current().is_some() {
+            self.load_current(false);
+        } else if !self.queue.is_empty() {
+            if self.queue.jump_to(0).is_some() {
+                self.load_current(false);
+            }
+        } else if let Some(&first_idx) = self.visible_tracks.first() {
+            let id = self.tracks[first_idx].id;
+            self.play_from_visible(id);
+        } else if let Some(first) = self.tracks.first() {
+            let id = first.id;
+            self.replace_queue(vec![id], 0);
+        }
+    }
+
+    /// Pauses playback when a track is currently playing.
+    pub fn pause(&mut self) {
+        if self.current_track.is_some() && self.playing {
+            self.playing = false;
+            self.pending.push(PlayerCommand::Pause);
+            self.mark_persist_dirty();
+        }
+    }
+
+    /// Stops playback and clears the active track while keeping the queue items intact.
+    pub fn stop_playback(&mut self) {
+        self.current_track = None;
+        self.playing = false;
+        self.position_ms = 0;
+        self.duration_ms = 0;
+        self.seek_preview = None;
+        self.pending_restore_seek = None;
+        self.media_position_dirty = true;
+        self.pending.push(PlayerCommand::Stop);
         self.mark_persist_dirty();
+    }
+
+    /// Toggles play/pause, or starts playing the first track if idle.
+    pub fn toggle_play(&mut self) {
+        if self.current_track.is_none() || !self.playing {
+            self.play();
+        } else {
+            self.pause();
+        }
     }
 
     /// Advances to the next track in the queue.
@@ -982,8 +1072,23 @@ impl State {
         };
         self.position_ms = clamped;
         self.pending_restore_seek = None;
+        self.media_position_dirty = true;
         self.pending.push(PlayerCommand::Seek(clamped));
         self.mark_persist_dirty();
+    }
+
+    /// Seeks relative to the current position by `delta_ms` (positive = forward, negative =
+    /// backward), clamping to `0..=duration_ms`.
+    pub fn seek_relative_ms(&mut self, delta_ms: i64) {
+        if self.current_track.is_none() {
+            return;
+        }
+        let target = if delta_ms >= 0 {
+            self.position_ms.saturating_add(delta_ms.unsigned_abs())
+        } else {
+            self.position_ms.saturating_sub(delta_ms.unsigned_abs())
+        };
+        self.seek_ms(target);
     }
 
     /// Seeks to a normalized fraction `0.0..=1.0` of the current track.
@@ -1101,6 +1206,7 @@ impl State {
                             pos_ms
                         };
                         self.position_ms = clamped;
+                        self.media_position_dirty = true;
                         self.pending.push(PlayerCommand::Seek(clamped));
                     } else {
                         self.pending_restore_seek = Some((restore_path, pos_ms));
@@ -1136,6 +1242,7 @@ impl State {
                 self.position_ms = 0;
                 self.seek_preview = None;
                 self.pending_restore_seek = None;
+                self.media_position_dirty = true;
                 if let Some((tid, dur)) = self
                     .current_track
                     .and_then(|id| self.track(id))
@@ -1153,6 +1260,7 @@ impl State {
                 self.playing = false;
                 self.position_ms = 0;
                 self.seek_preview = None;
+                self.media_position_dirty = true;
                 self.mark_persist_dirty();
                 true
             }
@@ -1233,9 +1341,163 @@ impl State {
         }
     }
 
+    /// Applies an incoming system media control event (MPRIS / media keys) like the UI's own
+    /// handlers. Returns `true` if visible state changed.
+    pub fn apply_media_control(&mut self, ev: ControlEvent, tx: &mut Tx) -> bool {
+        match ev {
+            ControlEvent::Play => {
+                self.play();
+                true
+            }
+            ControlEvent::Pause => {
+                self.pause();
+                true
+            }
+            ControlEvent::Toggle => {
+                self.toggle_play();
+                true
+            }
+            ControlEvent::Next => {
+                self.next_track();
+                true
+            }
+            ControlEvent::Previous => {
+                self.prev_track();
+                true
+            }
+            ControlEvent::Stop => {
+                self.stop_playback();
+                true
+            }
+            ControlEvent::Seek(delta_ms) => {
+                if self.current_track.is_some() {
+                    self.seek_relative_ms(delta_ms);
+                    true
+                } else {
+                    false
+                }
+            }
+            ControlEvent::SetPosition(ms) => {
+                if self.current_track.is_some() {
+                    self.seek_ms(ms);
+                    true
+                } else {
+                    false
+                }
+            }
+            ControlEvent::SetVolume(vol) => {
+                let vol_u8 = (vol.clamp(0.0, 1.0) * 100.0).round() as u8;
+                self.set_volume(vol_u8);
+                // Echo back the clamped volume so MPRIS clients reflect the applied value.
+                self.media_volume_dirty = true;
+                true
+            }
+            ControlEvent::Raise => {
+                let key = tx.window_key().unwrap_or("main").to_owned();
+                tx.focus_window(key);
+                false
+            }
+            ControlEvent::Quit => {
+                tx.quit();
+                false
+            }
+        }
+    }
+
+    fn current_media_metadata(&self) -> MediaMetadata {
+        let Some(tr) = self.current_track.and_then(|id| self.track(id)) else {
+            return MediaMetadata::default();
+        };
+        let cover_path = tr
+            .cover
+            .as_ref()
+            .zip(self.covers_dir.as_ref())
+            .map(|(cid, dir)| dir.join(format!("{}.jpg", cid.as_str())));
+        let duration_ms = (self.duration_ms > 0)
+            .then_some(self.duration_ms)
+            .or_else(|| (tr.duration_ms > 0).then_some(tr.duration_ms));
+        MediaMetadata {
+            title: Some(tr.title.clone()),
+            artist: Some(tr.artist.clone()),
+            album: Some(tr.album.clone()),
+            cover_path,
+            duration_ms,
+        }
+    }
+
+    fn current_media_playback(&self) -> (MediaStatusKind, MediaPlayback) {
+        if self.current_track.is_none() {
+            (MediaStatusKind::Stopped, MediaPlayback::Stopped)
+        } else if self.playing {
+            (
+                MediaStatusKind::Playing,
+                MediaPlayback::Playing {
+                    position_ms: self.position_ms,
+                },
+            )
+        } else {
+            (
+                MediaStatusKind::Paused,
+                MediaPlayback::Paused {
+                    position_ms: self.position_ms,
+                },
+            )
+        }
+    }
+
+    fn effective_media_volume(&self) -> f64 {
+        if self.muted {
+            0.0
+        } else {
+            f64::from(self.volume.min(100)) / 100.0
+        }
+    }
+
+    /// Pushes metadata on track change, playback status on play/pause/stop, position on seek or
+    /// play/pause/track change (never on regular `PlayerEvent::Position` ticks), and volume on
+    /// volume/mute changes.
+    pub fn sync_media_controls(&mut self) {
+        if self.media_controls.is_none() {
+            return;
+        }
+        let meta = self.current_media_metadata();
+        let (status_kind, playback) = self.current_media_playback();
+        let volume = self.effective_media_volume();
+
+        let metadata_changed = self.last_media_metadata.as_ref() != Some(&meta);
+        let status_changed = self.last_media_status != Some(status_kind);
+        let push_playback = status_changed || metadata_changed || self.media_position_dirty;
+        let push_volume = self.last_media_volume != Some(volume) || self.media_volume_dirty;
+
+        let Some(controls) = self.media_controls.as_mut() else {
+            return;
+        };
+
+        if metadata_changed {
+            if let Err(err) = controls.set_metadata(meta.clone()) {
+                eprintln!("wrenn: failed to update media metadata: {err}");
+            }
+            self.last_media_metadata = Some(meta);
+        }
+        if push_playback {
+            if let Err(err) = controls.set_playback(playback) {
+                eprintln!("wrenn: failed to update media playback: {err}");
+            }
+            self.last_media_status = Some(status_kind);
+            self.media_position_dirty = false;
+        }
+        if push_volume {
+            if let Err(err) = controls.set_volume(volume) {
+                eprintln!("wrenn: failed to update media volume: {err}");
+            }
+            self.last_media_volume = Some(volume);
+            self.media_volume_dirty = false;
+        }
+    }
+
     /// Runs on every `AppSpec::poll` turn: drains background events, executes player commands and
     /// host intents, handles debounced persistence and toast expiry, and keeps the window title
-    /// in sync. Never arms periodic wakeups when paused or idle.
+    /// and system media controls in sync. Never arms periodic wakeups when paused or idle.
     pub fn poll_background(&mut self, now_s: f64, tx: &mut Tx) -> bool {
         let mut changed = false;
 
@@ -1306,6 +1568,14 @@ impl State {
                 }
                 BgEvent::Player(pev) => {
                     if self.apply_player_event(pev) {
+                        changed = true;
+                    }
+                }
+                BgEvent::MediaControlsReady(controls) => {
+                    self.set_media_controls(Box::new(controls));
+                }
+                BgEvent::MediaControl(ev) => {
+                    if self.apply_media_control(ev, tx) {
                         changed = true;
                     }
                 }
@@ -1407,12 +1677,14 @@ impl State {
             }
         }
 
-        // 6. Keep the OS window title updated cheaply (only sends when changed).
+        // 6. Keep the OS window title and system media controls updated cheaply (only sends when
+        // relevant state changes; never pushes on ordinary playback position ticks).
         let title = self.window_title();
         if title != self.last_window_title {
             self.last_window_title = title.clone();
             tx.set_title(title);
         }
+        self.sync_media_controls();
 
         changed
     }
@@ -1426,6 +1698,8 @@ impl State {
             }
             let _ = backend.lib_tx.send(LibraryCommand::Shutdown);
         }
+        // Dropping `MediaControls` detaches from MPRIS and releases the bus name cleanly.
+        self.media_controls = None;
         // Dropping `MpvPlayer` wakes and joins the `wrenn-mpv` thread cleanly.
         self.player = None;
     }

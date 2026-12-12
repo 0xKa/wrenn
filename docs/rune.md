@@ -188,9 +188,14 @@ approach. Add a pattern when it first appears in the code.
   only calls `tx.wake_after(...)` for bounded one-shot deadlines (500 ms save debounce or active
   toast auto-dismiss) so an idle or paused window never wakes up periodically. Because `Runtime`
   runs the same `setup` and `poll` hooks, headless tests exercise the exact same pipeline.
-- **App identity & quit flush:** `main()` calls `rune::set_app_id("dev.wrenn.Wrenn")` (provisional)
-  before `App::run()` so KDE Plasma groups the window under its Wayland `app_id`, and registers
-  `App::on_quit` to synchronously persist playback state and cleanly shut down background workers.
+- **App identity, window icon, window raise/quit, & quit flush:** `main()` calls
+  `rune::set_app_id("dev.wrenn.Wrenn")` and `rune::set_app_icon(...)` (embedded 256 px PNG;
+  `xdg-toplevel-icon-v1` on Wayland, `_NET_WM_ICON` on X11, ignored in headless runs) before
+  `App::run()`, registers `App::on_quit` to synchronously persist playback state and cleanly shut
+  down background workers and MPRIS, and handles MPRIS `Raise`/`Quit` via `tx.focus_window(...)`
+  and `tx.quit()`. Note: Rune's global shortcut API (`rune::Shortcut`) does not include hardware
+  media keys (only focused windows receive `Key::Media(MediaKey::...)`), which is fine on Linux
+  because KDE Plasma routes global media keys through MPRIS. *Confirmed at `384de28`.*
 - **Responsive layouts (`crates/wrenn/src/ui/mod.rs`):** `LayoutMode::from_width(win_w)` derives
   `Desktop` (≥ 1080 px), `Narrow` (680–1080 px), or `Small` (< 680 px) from `cx.window_size()` on
   every frame without storing a layout mode (only the user's `narrow_rail_expanded` and

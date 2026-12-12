@@ -14,6 +14,7 @@ use wrenn_audio::{MpvConfig, MpvPlayer, Player, PlayerEvent};
 use wrenn_core::{
     Album, Artist, Library, Playlist, PlaylistEntry, PlaylistId, ScanReport, Track, scan,
 };
+use wrenn_platform::{Config as MediaControlsConfig, ControlEvent, MediaControls};
 
 use crate::paths::DataPaths;
 use crate::persistence::{PersistedPlayback, load_playback_state, save_playback_state};
@@ -31,8 +32,8 @@ pub struct LibrarySnapshot {
     pub folders: Vec<PathBuf>,
 }
 
-/// Messages delivered from background threads (`wrenn-library`, `wrenn-mpv`, `wrenn-audio-init`)
-/// to `AppSpec::poll` on the UI thread.
+/// Messages delivered from background threads (`wrenn-library`, `wrenn-mpv`, `wrenn-audio-init`,
+/// `wrenn-media-init`, and the OS media controls service) to `AppSpec::poll` on the UI thread.
 pub enum BgEvent {
     LibraryLoaded {
         snapshot: LibrarySnapshot,
@@ -54,6 +55,8 @@ pub enum BgEvent {
     PlayerReady(Box<dyn Player>),
     PlayerInitFailed(String),
     Player(PlayerEvent),
+    MediaControlsReady(MediaControls),
+    MediaControl(ControlEvent),
 }
 
 /// Commands sent from the UI thread to the `wrenn-library` background worker.
@@ -81,6 +84,9 @@ pub enum AudioBackendMode {
 pub struct BackendConfig {
     pub paths: DataPaths,
     pub audio: AudioBackendMode,
+    /// Whether to register system media controls (MPRIS on Linux). Always `false` in headless,
+    /// scene, and test runs so tests never touch the user's real session bus.
+    pub media_controls: bool,
 }
 
 /// Live handles held by `State` once `AppSpec::setup` has spawned the background threads.
@@ -108,8 +114,8 @@ pub fn spawn_backend(config: BackendConfig, waker: Waker) -> BackendHandles {
 
     // 2. Lazy audio player initialization off the UI thread.
     if config.audio != AudioBackendMode::Disabled {
-        let audio_bg_tx = bg_tx;
-        let audio_waker = waker;
+        let audio_bg_tx = bg_tx.clone();
+        let audio_waker = waker.clone();
         let audio_output = match config.audio {
             AudioBackendMode::System => None,
             AudioBackendMode::Null => Some("null".to_owned()),
@@ -138,6 +144,34 @@ pub fn spawn_backend(config: BackendConfig, waker: Waker) -> BackendHandles {
                     Err(err) => {
                         let _ = audio_bg_tx.send(BgEvent::PlayerInitFailed(err.to_string()));
                         audio_waker();
+                    }
+                }
+            });
+    }
+
+    // 3. Lazy OS media controls registration (MPRIS on Linux) off the UI thread.
+    // Failure is logged and non-fatal (for example when no D-Bus session bus is running).
+    if config.media_controls {
+        let media_bg_tx = bg_tx;
+        let media_waker = waker;
+        let _ = thread::Builder::new()
+            .name("wrenn-media-init".to_owned())
+            .spawn(move || {
+                let event_tx = media_bg_tx.clone();
+                let event_waker = media_waker.clone();
+                match MediaControls::new(MediaControlsConfig::default(), move |ev| {
+                    let _ = event_tx.send(BgEvent::MediaControl(ev));
+                    event_waker();
+                }) {
+                    Ok(controls) => {
+                        send_event(
+                            &media_bg_tx,
+                            &media_waker,
+                            BgEvent::MediaControlsReady(controls),
+                        );
+                    }
+                    Err(err) => {
+                        eprintln!("wrenn: system media controls unavailable: {err}");
                     }
                 }
             });

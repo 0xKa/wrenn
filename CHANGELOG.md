@@ -5,6 +5,13 @@ Wrenn, not how the code changed.
 
 ## Unreleased
 
+- System media controls and hardware media keys via MPRIS (Linux): publishes track metadata, album
+  cover art, playback status, seek position, and volume to desktop widgets and lock screens, and
+  handles Play, Pause, Play/Pause, Next, Previous, Stop, Seek, SetPosition, SetVolume, Raise, and
+  Quit.
+- Embedded window icon (`rune::set_app_icon`), Linux desktop entry
+  (`packaging/linux/dev.wrenn.Wrenn.desktop`), and `scripts/install-desktop` installer (with
+  `--uninstall`) for the binary, desktop file, and hicolor icons.
 - Responsive narrow (680–1080 px) and small (< 680 px, down to 380×560) paper-sheets layouts:
   push-docked right rail toggling between 88 px peeking strips and a 264 px compact stack via
   chevron or `Ctrl+E` (animated, hiding the Album column when expanded), stacked top player +
