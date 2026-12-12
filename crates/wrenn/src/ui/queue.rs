@@ -15,7 +15,7 @@ use crate::theme::{self, Tokens};
 pub fn sheet(s: &State, k: &Kit, t: &Tokens) -> El {
     let display_count = upcoming_display_count(s);
 
-    let header = row()
+    let mut header = row()
         .key("queue-header")
         .w_full()
         .px(16.0)
@@ -34,7 +34,12 @@ pub fn sheet(s: &State, k: &Kit, t: &Tokens) -> El {
             text(if display_count == 1 { "SONG" } else { "SONGS" })
                 .font(theme::HEADER_LABEL)
                 .color(t.muted),
-        );
+        )
+        .child(el().grow(1.0).min_w(0.0));
+
+    if !s.queue.is_empty() {
+        header = header.child(save_queue_button(t, false));
+    }
 
     let list_body = sortable_queue_body(s, k, t, 46.0, 34.0, 12.0, false);
 
@@ -68,7 +73,7 @@ pub fn sheet(s: &State, k: &Kit, t: &Tokens) -> El {
 pub fn narrow_expanded(s: &State, k: &Kit, t: &Tokens) -> El {
     let display_count = upcoming_display_count(s);
 
-    let header = row()
+    let mut header = row()
         .key("queue-header")
         .w_full()
         .px(12.0)
@@ -86,7 +91,12 @@ pub fn narrow_expanded(s: &State, k: &Kit, t: &Tokens) -> El {
                 .key("queue-count")
                 .font(theme::MONO_XS)
                 .color(t.muted),
-        );
+        )
+        .child(el().grow(1.0).min_w(0.0));
+
+    if !s.queue.is_empty() {
+        header = header.child(save_queue_button(t, true));
+    }
 
     let list_body = sortable_queue_body(s, k, t, 42.0, 32.0, 8.0, false);
 
@@ -200,7 +210,55 @@ pub fn narrow_tucked(s: &State, t: &Tokens) -> El {
 
 /// Queue list embedded directly inside the Small (< 680 px) bottom sheet's `Up next` tab.
 pub fn small_list(s: &State, k: &Kit, t: &Tokens) -> El {
-    sortable_queue_body(s, k, t, 42.0, 30.0, 12.0, true)
+    let body = sortable_queue_body(s, k, t, 42.0, 30.0, 12.0, true);
+    if s.queue.is_empty() {
+        return body;
+    }
+    let bar = row()
+        .key("queue-small-actions")
+        .w_full()
+        .px(12.0)
+        .pb(4.0)
+        .center_y()
+        .child(
+            text("QUEUE")
+                .font(theme::HEADER_LABEL_SM)
+                .color(t.muted)
+                .grow(1.0),
+        )
+        .child(save_queue_button(t, false));
+    col()
+        .key("queue-small-wrap")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .child(bar)
+        .child(body)
+}
+
+fn save_queue_button(t: &Tokens, icon_only: bool) -> El {
+    let mut btn = row()
+        .key("queue-save-playlist")
+        .h(24.0)
+        .px(if icon_only { 5.0 } else { 7.0 })
+        .gap(4.0)
+        .center_y()
+        .radius(theme::CONTROL_RADIUS)
+        .hover_fill(t.hover)
+        .role("button")
+        .label("Save queue as playlist")
+        .help("Save queue as playlist")
+        .cursor(Cursor::Pointer)
+        .on_press(|s: &mut State| s.save_queue_as_playlist())
+        .child(icon(&icons::PLAYLIST, 13.0).color(t.muted));
+    if !icon_only {
+        btn = btn.child(
+            text("Save as playlist")
+                .font(theme::SECONDARY_SM)
+                .color(t.muted),
+        );
+    }
+    btn
 }
 
 pub fn upcoming_display_count(s: &State) -> usize {

@@ -134,3 +134,39 @@ pub static CLOSE: Icon = Icon {
     view: 24.0,
     body: r#"<path d="M6.5 6.5 17.5 17.5M17.5 6.5 6.5 17.5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"/>"#,
 };
+
+pub static PLUS: Icon = Icon {
+    name: "plus",
+    view: 24.0,
+    body: r#"<path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"/>"#,
+};
+
+pub static IMPORT: Icon = Icon {
+    name: "import",
+    view: 24.0,
+    body: r#"<path d="M12 4.5v10.5M8 11l4 4 4-4M4.5 15.5v4h15v-4" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"/>"#,
+};
+
+pub static EXPORT: Icon = Icon {
+    name: "export",
+    view: 24.0,
+    body: r#"<path d="M12 15V4.5M8 8.5l4-4 4 4M4.5 15.5v4h15v-4" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"/>"#,
+};
+
+pub static EDIT: Icon = Icon {
+    name: "edit",
+    view: 24.0,
+    body: r#"<polygon points="4.5,19.5 6,14.5 15.8,4.7 19.3,8.2 9.5,18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"/>"#,
+};
+
+pub static TRASH: Icon = Icon {
+    name: "trash",
+    view: 24.0,
+    body: r#"<path d="M4.5 6.5h15M9 6.5V4.5h6v2M6.5 6.5l1 13h9l1-13M10 10.5v5.5M14 10.5v5.5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"/>"#,
+};
+
+pub static CHECK: Icon = Icon {
+    name: "check",
+    view: 24.0,
+    body: r#"<polyline points="5,12.5 10,17.5 19.5,7" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"/>"#,
+};

@@ -85,6 +85,10 @@ pub struct Tokens {
     pub selected: Color,
     /// Floating menu surface.
     pub menu_bg: Color,
+    /// Destructive action fill (delete confirmation).
+    pub danger: Color,
+    /// Ink on destructive filled buttons.
+    pub on_danger: Color,
     /// Top hairline highlight on dark sheets (transparent in light mode).
     pub edge_top: Color,
     /// Subtle inner outline on dark sheets (transparent in light mode).
@@ -119,6 +123,8 @@ pub fn tokens(dark: bool) -> Tokens {
             on_accent: Color::srgb(0x131313),
             selected: Color::srgb(0x523F1E),
             menu_bg: Color::srgb(0x2C2C2C),
+            danger: Color::srgb(0xDC2626),
+            on_danger: Color::srgb(0xFFFFFF),
             edge_top: ink.alpha(0.07),
             edge_inner: ink.alpha(0.035),
             fold_shadow: black.alpha(0.60),
@@ -156,6 +162,8 @@ pub fn tokens(dark: bool) -> Tokens {
             on_accent: Color::srgb(0x131313),
             selected: Color::srgb(0xF9E3BB),
             menu_bg: Color::srgb(0xFBFBF9),
+            danger: Color::srgb(0xDC2626),
+            on_danger: Color::srgb(0xFFFFFF),
             edge_top: Color::TRANSPARENT,
             edge_inner: Color::TRANSPARENT,
             fold_shadow: shadow_tint.alpha(0.18),

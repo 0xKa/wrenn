@@ -5,6 +5,13 @@ Wrenn, not how the code changed.
 
 ## Unreleased
 
+- Playlists end to end: create, rename inline, delete (with confirmation popover), play, and
+  drag-to-reorder playlists; save the play queue as a playlist; add tracks via the right-click "Add
+  to playlist" submenu (or "New playlist…") and remove entries from playlist views.
+- Portable `.wrenn` (v1 JSON) and M3U/M3U8 playlist import and export via native file dialogs or
+  drag-and-drop onto the window, matching tracks across moved libraries and renamed files by exact
+  path, relative path, MusicBrainz recording ID, 64 KiB BLAKE3 fingerprint, and normalized artist +
+  title + duration; unmatched entries are kept dimmed and automatically relinked on later scans.
 - System media controls and hardware media keys via MPRIS (Linux): publishes track metadata, album
   cover art, playback status, seek position, and volume to desktop widgets and lock screens, and
   handles Play, Pause, Play/Pause, Next, Previous, Stop, Seek, SetPosition, SetVolume, Raise, and

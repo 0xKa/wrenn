@@ -162,6 +162,8 @@ pub fn table(
                     s.table.select(row_key.clone());
                 }
                 s.menu_track = Some(tr_id);
+                s.menu_playlist_entry = None;
+                s.menu_playlist_sub = false;
                 s.menu = Some(p);
             })
         })
@@ -269,6 +271,8 @@ pub fn compact_list(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> El {
                             s.table.select(ctx_key.clone());
                         }
                         s.menu_track = Some(tr_id);
+                        s.menu_playlist_entry = None;
+                        s.menu_playlist_sub = false;
                         s.menu = Some(p);
                     })
                     .child(num_cell)

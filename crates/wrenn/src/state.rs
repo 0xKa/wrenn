@@ -10,15 +10,16 @@ use rune::{FileDialogOptions, Image, ImageCache, PointerPress, TextEdit, Tx, Wak
 use rune_kit::{SortDir, SortableState, TableState};
 use wrenn_audio::{Player, PlayerEvent};
 use wrenn_core::{
-    Album, AlbumId, Artist, CoverId, Playlist, PlaylistEntry, PlaylistId, Queue, Repeat,
-    SearchIndex, Track, TrackId, fold_for_search,
+    Album, AlbumId, Artist, CoverId, ImportReport, NewPlaylistEntry, Playlist, PlaylistEntry,
+    PlaylistId, Queue, Repeat, SearchIndex, Track, TrackId, fold_for_search,
+    is_supported_playlist_path,
 };
 use wrenn_platform::{
     ControlEvent, MediaControls, Metadata as MediaMetadata, Playback as MediaPlayback,
 };
 
 use crate::demo;
-use crate::paths::{dropped_paths_to_folders, short_folder_label};
+use crate::paths::{dropped_paths_to_folders, short_folder_label, tilde_path};
 use crate::persistence::{PersistedPlayback, save_playback_state_to_db};
 use crate::worker::{
     BackendConfig, BackendHandles, BgEvent, LibraryCommand, LibrarySnapshot, spawn_backend,
@@ -87,6 +88,38 @@ pub enum AppIntent {
     AddFolders(Vec<PathBuf>),
     RemoveFolder(PathBuf),
     RescanRequested,
+    ImportPlaylistRequested,
+    ImportPlaylist(PathBuf),
+    ExportPlaylistRequested(PlaylistId),
+    ExportPlaylist {
+        id: PlaylistId,
+        path: PathBuf,
+    },
+    CreatePlaylist {
+        name: String,
+        entries: Vec<NewPlaylistEntry>,
+        open_after: bool,
+        toast: Option<String>,
+    },
+    RenamePlaylist {
+        id: PlaylistId,
+        name: String,
+    },
+    DeletePlaylist(PlaylistId),
+    AppendPlaylistEntries {
+        id: PlaylistId,
+        entries: Vec<NewPlaylistEntry>,
+        toast: Option<String>,
+    },
+    RemovePlaylistEntry {
+        id: PlaylistId,
+        position: usize,
+    },
+    MovePlaylistEntry {
+        id: PlaylistId,
+        from: usize,
+        to: usize,
+    },
 }
 
 /// Background scan progress displayed on the desk while indexing music folders.
@@ -214,6 +247,18 @@ pub struct State {
     pub small_show_queue: bool,
     pub menu: Option<PointerPress>,
     pub menu_track: Option<TrackId>,
+    pub menu_playlist_sub: bool,
+    pub menu_playlist_entry: Option<(PlaylistId, usize)>,
+    pub creating_playlist: bool,
+    pub new_playlist_edit: TextEdit,
+    pub new_playlist_seed_tracks: Vec<TrackId>,
+    pub renaming_playlist: Option<PlaylistId>,
+    pub rename_edit: TextEdit,
+    pub delete_confirm: Option<(PlaylistId, String)>,
+    pub plsort: SortableState,
+    pub playlist_entry_uids: HashMap<PlaylistId, Vec<String>>,
+    next_pl_uid: u64,
+    next_local_playlist_id: i64,
     pub toast: Option<ToastNotice>,
 
     // Cover image decoding cache (lazy, bounded FIFO)
@@ -304,6 +349,18 @@ impl State {
             small_show_queue: true,
             menu: None,
             menu_track: None,
+            menu_playlist_sub: false,
+            menu_playlist_entry: None,
+            creating_playlist: false,
+            new_playlist_edit: TextEdit::new(""),
+            new_playlist_seed_tracks: Vec::new(),
+            renaming_playlist: None,
+            rename_edit: TextEdit::new(""),
+            delete_confirm: None,
+            plsort: SortableState::default(),
+            playlist_entry_uids: HashMap::new(),
+            next_pl_uid: 1,
+            next_local_playlist_id: 1,
             toast: None,
             cache: None,
             covers: RefCell::new(HashMap::new()),
@@ -412,6 +469,32 @@ impl State {
             });
         }
 
+        let max_pl_id = playlists.iter().map(|p| p.id.0).max().unwrap_or(0);
+        if max_pl_id >= self.next_local_playlist_id {
+            self.next_local_playlist_id = max_pl_id + 1;
+        }
+        let mut entry_uids = HashMap::with_capacity(playlist_entries.len());
+        for (&pid, entries) in &playlist_entries {
+            let unchanged = self.playlist_entries.get(&pid).is_some_and(|old| {
+                old.len() == entries.len()
+                    && old
+                        .iter()
+                        .zip(entries.iter())
+                        .all(|(a, b)| a.track_id == b.track_id && a.path == b.path)
+            });
+            if unchanged
+                && let Some(existing) = self.playlist_entry_uids.get(&pid)
+                && existing.len() == entries.len()
+            {
+                entry_uids.insert(pid, existing.clone());
+            } else {
+                let uids = (0..entries.len())
+                    .map(|_| self.alloc_playlist_uid())
+                    .collect();
+                entry_uids.insert(pid, uids);
+            }
+        }
+
         self.tracks = tracks;
         self.track_keys = track_keys;
         self.track_index = track_index;
@@ -423,6 +506,7 @@ impl State {
         self.artist_tracks = artist_tracks;
         self.playlists = playlists;
         self.playlist_entries = playlist_entries;
+        self.playlist_entry_uids = entry_uids;
         self.search_index = search_index;
         self.recompute();
     }
@@ -653,14 +737,25 @@ impl State {
         self.narrow_rail_expanded = !self.narrow_rail_expanded;
     }
 
-    /// Switches to `view`, clears table selection and open context menu, and refreshes cached rows.
+    /// Closes the track context menu and resets submenu/entry state.
+    pub fn close_menu(&mut self) {
+        self.menu = None;
+        self.menu_track = None;
+        self.menu_playlist_sub = false;
+        self.menu_playlist_entry = None;
+    }
+
+    /// Switches to `view`, clears table selection and open overlays, and refreshes cached rows.
     pub fn set_view(&mut self, view: View) {
         self.small_show_queue = false;
         if self.view != view {
             self.view = view;
             self.table.clear_selection();
-            self.menu = None;
-            self.menu_track = None;
+            self.close_menu();
+            self.creating_playlist = false;
+            self.new_playlist_seed_tracks.clear();
+            self.renaming_playlist = None;
+            self.delete_confirm = None;
             self.recompute();
         }
     }
@@ -846,6 +941,12 @@ impl State {
         format!("q{uid}")
     }
 
+    fn alloc_playlist_uid(&mut self) -> String {
+        let uid = self.next_pl_uid;
+        self.next_pl_uid += 1;
+        format!("p{uid}")
+    }
+
     fn mark_persist_dirty(&mut self) {
         self.persist_dirty = true;
         self.persist_due_at = None;
@@ -916,6 +1017,380 @@ impl State {
         self.replace_queue(list[start..].to_vec(), 0);
     }
 
+    /// Plays all playable entries of playlist `pid` from the start, skipping missing entries.
+    pub fn play_playlist(&mut self, pid: PlaylistId) {
+        let list: Vec<TrackId> = self
+            .playlist_entries
+            .get(&pid)
+            .map(|entries| entries.iter().filter_map(|e| e.track_id).collect())
+            .unwrap_or_default();
+        if !list.is_empty() {
+            self.replace_queue(list, 0);
+        }
+    }
+
+    // ---- Playlists CRUD, Import & Export ---------------------------------------------------
+
+    /// Opens the inline new-playlist input bar in the Playlists tab.
+    pub fn start_new_playlist(&mut self, tx: &mut Tx) {
+        self.renaming_playlist = None;
+        self.delete_confirm = None;
+        self.new_playlist_seed_tracks.clear();
+        self.new_playlist_edit = TextEdit::new("");
+        self.creating_playlist = true;
+        tx.focus_when_shown("new-playlist-input", true);
+    }
+
+    /// Switches to the Playlists tab and opens the inline new-playlist input bar seeded with
+    /// `track_id` (used by Track context menu -> Add to playlist -> New playlist…).
+    pub fn start_new_playlist_with_track(&mut self, track_id: TrackId, tx: &mut Tx) {
+        self.close_menu();
+        self.set_view(View::Playlists);
+        self.new_playlist_seed_tracks = vec![track_id];
+        self.new_playlist_edit = TextEdit::new("");
+        self.creating_playlist = true;
+        tx.focus_when_shown("new-playlist-input", true);
+    }
+
+    /// Cancels inline playlist creation.
+    pub fn cancel_new_playlist(&mut self) {
+        self.creating_playlist = false;
+        self.new_playlist_edit = TextEdit::new("");
+        self.new_playlist_seed_tracks.clear();
+    }
+
+    /// Commits the inline new-playlist input, creating the playlist (with any seeded tracks).
+    pub fn commit_new_playlist(&mut self) {
+        let name = self.new_playlist_edit.text.trim().to_owned();
+        if name.is_empty() {
+            self.cancel_new_playlist();
+            return;
+        }
+        let seed_ids = std::mem::take(&mut self.new_playlist_seed_tracks);
+        let entries: Vec<NewPlaylistEntry> = seed_ids
+            .iter()
+            .filter_map(|&id| self.track(id))
+            .map(NewPlaylistEntry::from_track)
+            .collect();
+        let toast = if entries.is_empty() {
+            Some(format!("Created playlist {name}"))
+        } else {
+            Some(format!("Added to {name}"))
+        };
+        self.creating_playlist = false;
+        self.new_playlist_edit = TextEdit::new("");
+        self.create_playlist_with_entries(name, entries, false, toast);
+    }
+
+    /// Saves the current play queue as a new playlist with a unique name (`Queue`, `Queue 2`, …).
+    pub fn save_queue_as_playlist(&mut self) {
+        let entries: Vec<NewPlaylistEntry> = self
+            .queue
+            .items()
+            .iter()
+            .filter_map(|&id| self.track(id))
+            .map(NewPlaylistEntry::from_track)
+            .collect();
+        if entries.is_empty() {
+            self.show_toast("Queue is empty", false);
+            return;
+        }
+        let name = self.unique_playlist_name("Queue");
+        let toast = Some(format!("Saved queue as {name}"));
+        self.create_playlist_with_entries(name, entries, false, toast);
+    }
+
+    fn unique_playlist_name(&self, base: &str) -> String {
+        let exists = |cand: &str| {
+            self.playlists
+                .iter()
+                .any(|p| p.name.eq_ignore_ascii_case(cand))
+        };
+        if !exists(base) {
+            return base.to_owned();
+        }
+        let mut n = 2usize;
+        loop {
+            let cand = format!("{base} {n}");
+            if !exists(&cand) {
+                return cand;
+            }
+            n += 1;
+        }
+    }
+
+    fn create_playlist_with_entries(
+        &mut self,
+        name: String,
+        entries: Vec<NewPlaylistEntry>,
+        open_after: bool,
+        toast: Option<String>,
+    ) {
+        if self.backend.is_some() {
+            self.intents.push(AppIntent::CreatePlaylist {
+                name,
+                entries,
+                open_after,
+                toast,
+            });
+            return;
+        }
+
+        // Local / demo mode without a SQLite worker.
+        let id = PlaylistId(self.next_local_playlist_id);
+        self.next_local_playlist_id += 1;
+        let now = unix_now_secs();
+        let pl_entries: Vec<PlaylistEntry> = entries
+            .into_iter()
+            .enumerate()
+            .map(|(pos, e)| PlaylistEntry {
+                position: pos as u32,
+                track_id: e.track_id,
+                path: e.path,
+                title: e.title,
+                artist: e.artist,
+                album: e.album,
+                duration_ms: e.duration_ms,
+            })
+            .collect();
+        let uids: Vec<String> = (0..pl_entries.len())
+            .map(|_| self.alloc_playlist_uid())
+            .collect();
+        let track_count = pl_entries.len() as u32;
+        self.playlists.push(Playlist {
+            id,
+            name,
+            created_at: now,
+            updated_at: now,
+            track_count,
+        });
+        self.playlists.sort_by(|a, b| {
+            a.name
+                .to_lowercase()
+                .cmp(&b.name.to_lowercase())
+                .then(a.id.cmp(&b.id))
+        });
+        self.playlist_entries.insert(id, pl_entries);
+        self.playlist_entry_uids.insert(id, uids);
+        if let Some(msg) = toast {
+            self.show_toast(msg, false);
+        }
+        if open_after {
+            self.set_view(View::Playlist(id));
+        } else {
+            self.recompute();
+        }
+    }
+
+    /// Starts inline renaming of playlist `pid`.
+    pub fn start_rename_playlist(&mut self, pid: PlaylistId, tx: &mut Tx) {
+        let Some(name) = self.playlist(pid).map(|p| p.name.clone()) else {
+            return;
+        };
+        self.creating_playlist = false;
+        self.new_playlist_seed_tracks.clear();
+        self.delete_confirm = None;
+        self.renaming_playlist = Some(pid);
+        self.rename_edit = TextEdit::new(name);
+        tx.focus_when_shown("playlist-rename-input", true);
+    }
+
+    /// Cancels inline playlist renaming without saving changes.
+    pub fn cancel_rename_playlist(&mut self) {
+        self.renaming_playlist = None;
+        self.rename_edit = TextEdit::new("");
+    }
+
+    /// Commits the inline rename text for the active playlist.
+    pub fn commit_rename_playlist(&mut self) {
+        let Some(pid) = self.renaming_playlist.take() else {
+            return;
+        };
+        let new_name = self.rename_edit.text.trim().to_owned();
+        self.rename_edit = TextEdit::new("");
+        if new_name.is_empty() {
+            return;
+        }
+        if let Some(pl) = self.playlists.iter_mut().find(|p| p.id == pid) {
+            if pl.name == new_name {
+                return;
+            }
+            pl.name = new_name.clone();
+            pl.updated_at = unix_now_secs();
+        } else {
+            return;
+        }
+        self.playlists.sort_by(|a, b| {
+            a.name
+                .to_lowercase()
+                .cmp(&b.name.to_lowercase())
+                .then(a.id.cmp(&b.id))
+        });
+        self.recompute();
+        if self.backend.is_some() {
+            self.intents.push(AppIntent::RenamePlaylist {
+                id: pid,
+                name: new_name,
+            });
+        }
+    }
+
+    /// Opens the delete confirmation popover for playlist `pid` anchored at `anchor_key`.
+    pub fn open_delete_confirm(&mut self, pid: PlaylistId, anchor_key: String) {
+        self.renaming_playlist = None;
+        self.creating_playlist = false;
+        self.delete_confirm = Some((pid, anchor_key));
+    }
+
+    /// Closes the delete confirmation popover without deleting.
+    pub fn cancel_delete_confirm(&mut self) {
+        self.delete_confirm = None;
+    }
+
+    /// Confirms deletion of the pending playlist.
+    pub fn confirm_delete_playlist(&mut self) {
+        let Some((pid, _)) = self.delete_confirm.take() else {
+            return;
+        };
+        let removed_name = self.playlist(pid).map(|p| p.name.clone());
+        self.playlists.retain(|p| p.id != pid);
+        self.playlist_entries.remove(&pid);
+        self.playlist_entry_uids.remove(&pid);
+        if self.renaming_playlist == Some(pid) {
+            self.renaming_playlist = None;
+        }
+        if self.view == View::Playlist(pid) {
+            self.view = View::Playlists;
+        }
+        self.recompute();
+        if let Some(name) = removed_name {
+            self.show_toast(format!("Deleted {name}"), false);
+        }
+        if self.backend.is_some() {
+            self.intents.push(AppIntent::DeletePlaylist(pid));
+        }
+    }
+
+    /// Appends `track_id` to playlist `pid`.
+    pub fn add_track_to_playlist(&mut self, pid: PlaylistId, track_id: TrackId) {
+        let Some(track) = self.track(track_id).cloned() else {
+            return;
+        };
+        let Some(pl_name) = self.playlist(pid).map(|p| p.name.clone()) else {
+            return;
+        };
+        let new_entry = NewPlaylistEntry::from_track(&track);
+        let toast = format!("Added to {pl_name}");
+
+        let entries = self.playlist_entries.entry(pid).or_default();
+        let pos = entries.len() as u32;
+        entries.push(PlaylistEntry {
+            position: pos,
+            track_id: new_entry.track_id,
+            path: new_entry.path.clone(),
+            title: new_entry.title.clone(),
+            artist: new_entry.artist.clone(),
+            album: new_entry.album.clone(),
+            duration_ms: new_entry.duration_ms,
+        });
+        let new_count = entries.len() as u32;
+        let uid = self.alloc_playlist_uid();
+        self.playlist_entry_uids.entry(pid).or_default().push(uid);
+        if let Some(pl) = self.playlists.iter_mut().find(|p| p.id == pid) {
+            pl.track_count = new_count;
+            pl.updated_at = unix_now_secs();
+        }
+        self.recompute();
+        self.show_toast(toast.clone(), false);
+
+        if self.backend.is_some() {
+            self.intents.push(AppIntent::AppendPlaylistEntries {
+                id: pid,
+                entries: vec![new_entry],
+                toast: None,
+            });
+        }
+    }
+
+    /// Removes the entry at `position` from playlist `pid`.
+    pub fn remove_playlist_entry(&mut self, pid: PlaylistId, position: usize) {
+        let Some(entries) = self.playlist_entries.get_mut(&pid) else {
+            return;
+        };
+        if position >= entries.len() {
+            return;
+        }
+        entries.remove(position);
+        for (i, e) in entries.iter_mut().enumerate() {
+            e.position = i as u32;
+        }
+        let new_count = entries.len() as u32;
+        if let Some(uids) = self.playlist_entry_uids.get_mut(&pid)
+            && position < uids.len()
+        {
+            uids.remove(position);
+        }
+        if let Some(pl) = self.playlists.iter_mut().find(|p| p.id == pid) {
+            pl.track_count = new_count;
+            pl.updated_at = unix_now_secs();
+        }
+        self.recompute();
+        if self.backend.is_some() {
+            self.intents
+                .push(AppIntent::RemovePlaylistEntry { id: pid, position });
+        }
+    }
+
+    /// Moves a playlist entry from `from` to `to` within playlist `pid`.
+    pub fn move_playlist_entry(&mut self, pid: PlaylistId, from: usize, to: usize) {
+        let Some(entries) = self.playlist_entries.get_mut(&pid) else {
+            return;
+        };
+        let len = entries.len();
+        if from >= len || to >= len || from == to {
+            return;
+        }
+        let item = entries.remove(from);
+        entries.insert(to, item);
+        for (i, e) in entries.iter_mut().enumerate() {
+            e.position = i as u32;
+        }
+        if let Some(uids) = self.playlist_entry_uids.get_mut(&pid)
+            && from < uids.len()
+        {
+            let uid = uids.remove(from);
+            uids.insert(to.min(uids.len()), uid);
+        }
+        if let Some(pl) = self.playlists.iter_mut().find(|p| p.id == pid) {
+            pl.updated_at = unix_now_secs();
+        }
+        self.recompute();
+        if self.backend.is_some() {
+            self.intents
+                .push(AppIntent::MovePlaylistEntry { id: pid, from, to });
+        }
+    }
+
+    /// Requests the host layer to open a native file dialog to import a playlist.
+    pub fn request_import_playlist_dialog(&mut self) {
+        self.intents.push(AppIntent::ImportPlaylistRequested);
+    }
+
+    /// Queues a playlist file path to be imported off the UI thread.
+    pub fn request_import_playlist(&mut self, path: PathBuf) {
+        self.intents.push(AppIntent::ImportPlaylist(path));
+    }
+
+    /// Requests the host layer to open a save dialog to export playlist `pid`.
+    pub fn request_export_playlist(&mut self, pid: PlaylistId) {
+        self.intents.push(AppIntent::ExportPlaylistRequested(pid));
+    }
+
+    /// Queues a playlist export to `path` off the UI thread.
+    pub fn export_playlist_to(&mut self, pid: PlaylistId, path: PathBuf) {
+        self.intents
+            .push(AppIntent::ExportPlaylist { id: pid, path });
+    }
     /// Replaces the entire queue with `ids`, starting playback at `start`.
     pub fn replace_queue(&mut self, ids: Vec<TrackId>, start: usize) {
         let len = ids.len();
@@ -1157,9 +1632,22 @@ impl State {
         self.intents.push(AppIntent::AddFolders(folders));
     }
 
-    /// Handles OS files/folders dropped onto the window: adds their directories and scans them.
+    /// Handles OS files/folders dropped onto the window: playlist files (`.wrenn`, `.m3u`,
+    /// `.m3u8`) are imported, while audio files and folders add their directories and scan them.
     pub fn handle_dropped_paths(&mut self, paths: &[PathBuf]) {
-        let folders = dropped_paths_to_folders(paths);
+        let mut playlist_files = Vec::new();
+        let mut other_paths = Vec::new();
+        for path in paths {
+            if is_supported_playlist_path(path) {
+                playlist_files.push(path.clone());
+            } else {
+                other_paths.push(path.clone());
+            }
+        }
+        for pl_path in playlist_files {
+            self.request_import_playlist(pl_path);
+        }
+        let folders = dropped_paths_to_folders(&other_paths);
         if !folders.is_empty() {
             self.add_music_folders(folders);
         }
@@ -1557,6 +2045,29 @@ impl State {
                     self.refresh_library(snapshot);
                     changed = true;
                 }
+                BgEvent::PlaylistsUpdated {
+                    snapshot,
+                    open_playlist,
+                    toast,
+                } => {
+                    self.refresh_library(snapshot);
+                    if let Some(pid) = open_playlist {
+                        self.set_view(View::Playlist(pid));
+                    }
+                    if let Some(msg) = toast {
+                        self.show_toast(msg, false);
+                    }
+                    changed = true;
+                }
+                BgEvent::PlaylistImported { snapshot, report } => {
+                    self.refresh_library(snapshot);
+                    self.show_toast(format_import_toast(&report), false);
+                    changed = true;
+                }
+                BgEvent::PlaylistExported { path } => {
+                    self.show_toast(format!("Exported to {}", tilde_path(&path)), false);
+                    changed = true;
+                }
                 BgEvent::PlayerReady(player) => {
                     self.set_player(player);
                 }
@@ -1626,6 +2137,117 @@ impl State {
                 AppIntent::RescanRequested => {
                     if let Some(backend) = &self.backend {
                         let _ = backend.lib_tx.send(LibraryCommand::Rescan);
+                    }
+                }
+                AppIntent::ImportPlaylistRequested => {
+                    let opts = FileDialogOptions {
+                        title: "Import playlist".to_owned(),
+                        confirm_label: Some("Import".to_owned()),
+                        ..FileDialogOptions::default()
+                    }
+                    .filter("Playlists", &["wrenn", "m3u", "m3u8"])
+                    .filter("Wrenn playlists", &["wrenn"])
+                    .filter("M3U playlists", &["m3u", "m3u8"]);
+                    tx.open_file(opts, |s: &mut State, result, _tx| match result {
+                        Ok(Some(path)) => s.request_import_playlist(path),
+                        Ok(None) => {}
+                        Err(err) => {
+                            s.show_toast(format!("Couldn't open file picker: {err}"), true);
+                        }
+                    });
+                }
+                AppIntent::ImportPlaylist(path) => {
+                    if let Some(backend) = &self.backend {
+                        let _ = backend.lib_tx.send(LibraryCommand::ImportPlaylist(path));
+                    } else {
+                        self.show_toast("Import requires a library database", true);
+                    }
+                }
+                AppIntent::ExportPlaylistRequested(pid) => {
+                    let base = self
+                        .playlist(pid)
+                        .map(|p| sanitize_export_filename(&p.name))
+                        .unwrap_or_else(|| "playlist".to_owned());
+                    let opts = FileDialogOptions {
+                        title: "Export playlist".to_owned(),
+                        file_name: Some(format!("{base}.wrenn")),
+                        confirm_label: Some("Export".to_owned()),
+                        ..FileDialogOptions::default()
+                    }
+                    .filter("Wrenn playlist", &["wrenn"])
+                    .filter("M3U8 playlist", &["m3u8"]);
+                    tx.save_file_with_filter(
+                        opts,
+                        move |s: &mut State, result, _tx| match result {
+                            Ok(Some(choice)) => {
+                                let dest = resolve_export_path(choice.path, choice.filter_index);
+                                s.export_playlist_to(pid, dest);
+                            }
+                            Ok(None) => {}
+                            Err(err) => {
+                                s.show_toast(format!("Couldn't open save dialog: {err}"), true);
+                            }
+                        },
+                    );
+                }
+                AppIntent::ExportPlaylist { id, path } => {
+                    if let Some(backend) = &self.backend {
+                        let _ = backend
+                            .lib_tx
+                            .send(LibraryCommand::ExportPlaylist { id, path });
+                    } else {
+                        self.show_toast(format!("Exported to {}", tilde_path(&path)), false);
+                    }
+                }
+                AppIntent::CreatePlaylist {
+                    name,
+                    entries,
+                    open_after,
+                    toast,
+                } => {
+                    if let Some(backend) = &self.backend {
+                        let _ = backend.lib_tx.send(LibraryCommand::CreatePlaylist {
+                            name,
+                            entries,
+                            open_after,
+                            toast,
+                        });
+                    }
+                }
+                AppIntent::RenamePlaylist { id, name } => {
+                    if let Some(backend) = &self.backend {
+                        let _ = backend
+                            .lib_tx
+                            .send(LibraryCommand::RenamePlaylist { id, name });
+                    }
+                }
+                AppIntent::DeletePlaylist(id) => {
+                    if let Some(backend) = &self.backend {
+                        let _ = backend.lib_tx.send(LibraryCommand::DeletePlaylist(id));
+                    }
+                }
+                AppIntent::AppendPlaylistEntries { id, entries, toast } => {
+                    if let Some(backend) = &self.backend {
+                        let _ = backend.lib_tx.send(LibraryCommand::AppendPlaylistEntries {
+                            id,
+                            entries,
+                            toast,
+                        });
+                    }
+                }
+                AppIntent::RemovePlaylistEntry { id, position } => {
+                    if let Some(backend) = &self.backend {
+                        let _ = backend
+                            .lib_tx
+                            .send(LibraryCommand::RemovePlaylistEntry { id, position });
+                    }
+                }
+                AppIntent::MovePlaylistEntry { id, from, to } => {
+                    if let Some(backend) = &self.backend {
+                        let _ =
+                            backend
+                                .lib_tx
+                                .send(LibraryCommand::MovePlaylistEntry { id, from, to });
                     }
                 }
             }
@@ -1741,4 +2363,65 @@ pub fn format_count(n: usize) -> String {
         out.push(ch);
     }
     out
+}
+
+fn unix_now_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+        .unwrap_or(0)
+}
+
+fn format_import_toast(report: &ImportReport) -> String {
+    let matched = report.matched_by.total();
+    let song_word = if matched == 1 { "song" } else { "songs" };
+    if report.missing > 0 {
+        format!(
+            "Imported {}: {} {}, {} missing",
+            report.name, matched, song_word, report.missing
+        )
+    } else {
+        format!("Imported {}: {} {}", report.name, matched, song_word)
+    }
+}
+
+fn sanitize_export_filename(name: &str) -> String {
+    let cleaned: String = name
+        .trim()
+        .chars()
+        .map(|ch| match ch {
+            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '-',
+            c if c.is_control() => ' ',
+            c => c,
+        })
+        .collect();
+    let trimmed = cleaned.trim().trim_matches('.');
+    if trimmed.is_empty() {
+        "playlist".to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+fn resolve_export_path(path: PathBuf, filter_index: Option<usize>) -> PathBuf {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase);
+    match (ext.as_deref(), filter_index) {
+        // Switching the native save filter to M3U8 while keeping the pre-filled `.wrenn` suffix
+        // should still produce an `.m3u8` file.
+        (Some("wrenn"), Some(1)) => path.with_extension("m3u8"),
+        (Some("wrenn" | "m3u" | "m3u8"), _) => path,
+        (_, Some(1)) => {
+            let mut os = path.into_os_string();
+            os.push(".m3u8");
+            PathBuf::from(os)
+        }
+        _ => {
+            let mut os = path.into_os_string();
+            os.push(".wrenn");
+            PathBuf::from(os)
+        }
+    }
 }

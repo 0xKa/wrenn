@@ -187,6 +187,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     };
 
     folders::popover(s, &k, &t, win_w, &mut layer);
+    playlists::delete_popover(s, &k, &t, win_w, &mut layer);
 
     if let Some(notice) = &s.toast {
         let toast = Toast::new("wrenn-toast", notice.message.clone())

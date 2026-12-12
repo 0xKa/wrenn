@@ -50,7 +50,7 @@ pub fn sheet(
             .min_h(0.0)
             .child(albums::album_header(s, *aid, t, false))
             .child(tracks::table(s, k, t, show_album, narrow, layer)),
-        View::Playlists => playlists::list(s, t),
+        View::Playlists => playlists::list(s, k, t, false),
         View::Playlist(pid) => playlists::detail(s, *pid, k, t, show_album, false, layer),
     };
 
@@ -163,7 +163,7 @@ pub fn small_sheet(s: &State, k: &Kit, t: &Tokens, win_w: f32, layer: &mut Vec<E
                 .min_h(0.0)
                 .child(albums::album_header(s, *aid, t, true))
                 .child(tracks::compact_list(s, k, t, layer)),
-            View::Playlists => playlists::list(s, t),
+            View::Playlists => playlists::list(s, k, t, true),
             View::Playlist(pid) => playlists::detail(s, *pid, k, t, false, true, layer),
         }
     };

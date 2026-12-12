@@ -12,7 +12,8 @@ use std::time::{Duration, Instant};
 use rune::Waker;
 use wrenn_audio::{MpvConfig, MpvPlayer, Player, PlayerEvent};
 use wrenn_core::{
-    Album, Artist, Library, Playlist, PlaylistEntry, PlaylistId, ScanReport, Track, scan,
+    Album, Artist, ImportReport, Library, NewPlaylistEntry, Playlist, PlaylistEntry, PlaylistId,
+    ScanReport, Track, export_playlist_file, import_playlist_file, scan,
 };
 use wrenn_platform::{Config as MediaControlsConfig, ControlEvent, MediaControls};
 
@@ -52,6 +53,18 @@ pub enum BgEvent {
     FoldersUpdated {
         snapshot: LibrarySnapshot,
     },
+    PlaylistsUpdated {
+        snapshot: LibrarySnapshot,
+        open_playlist: Option<PlaylistId>,
+        toast: Option<String>,
+    },
+    PlaylistImported {
+        snapshot: LibrarySnapshot,
+        report: ImportReport,
+    },
+    PlaylistExported {
+        path: PathBuf,
+    },
     PlayerReady(Box<dyn Player>),
     PlayerInitFailed(String),
     Player(PlayerEvent),
@@ -65,6 +78,36 @@ pub enum LibraryCommand {
     RemoveFolder(PathBuf),
     Rescan,
     SavePlayback(PersistedPlayback),
+    CreatePlaylist {
+        name: String,
+        entries: Vec<NewPlaylistEntry>,
+        open_after: bool,
+        toast: Option<String>,
+    },
+    RenamePlaylist {
+        id: PlaylistId,
+        name: String,
+    },
+    DeletePlaylist(PlaylistId),
+    AppendPlaylistEntries {
+        id: PlaylistId,
+        entries: Vec<NewPlaylistEntry>,
+        toast: Option<String>,
+    },
+    RemovePlaylistEntry {
+        id: PlaylistId,
+        position: usize,
+    },
+    MovePlaylistEntry {
+        id: PlaylistId,
+        from: usize,
+        to: usize,
+    },
+    ImportPlaylist(PathBuf),
+    ExportPlaylist {
+        id: PlaylistId,
+        path: PathBuf,
+    },
     Shutdown,
 }
 
@@ -371,7 +414,170 @@ fn run_library_worker(
             LibraryCommand::SavePlayback(pb) => {
                 let _ = save_playback_state(&mut lib, &pb);
             }
+            LibraryCommand::CreatePlaylist {
+                name,
+                entries,
+                open_after,
+                toast,
+            } => match lib.create_playlist(&name).and_then(|pl| {
+                if !entries.is_empty() {
+                    lib.set_playlist_entries(pl.id, &entries)?;
+                }
+                Ok(pl)
+            }) {
+                Ok(pl) => match load_snapshot(&lib) {
+                    Ok(snapshot) => {
+                        send_event(
+                            &bg_tx,
+                            &waker,
+                            BgEvent::PlaylistsUpdated {
+                                snapshot,
+                                open_playlist: open_after.then_some(pl.id),
+                                toast,
+                            },
+                        );
+                    }
+                    Err(err) => {
+                        send_event(
+                            &bg_tx,
+                            &waker,
+                            BgEvent::LibraryError(format!("Couldn't reload library: {err}")),
+                        );
+                    }
+                },
+                Err(err) => {
+                    send_event(
+                        &bg_tx,
+                        &waker,
+                        BgEvent::LibraryError(format!("Couldn't create playlist: {err}")),
+                    );
+                }
+            },
+            LibraryCommand::RenamePlaylist { id, name } => match lib.rename_playlist(id, &name) {
+                Ok(()) => emit_playlists_updated(&lib, &bg_tx, &waker, None, None),
+                Err(err) => {
+                    send_event(
+                        &bg_tx,
+                        &waker,
+                        BgEvent::LibraryError(format!("Couldn't rename playlist: {err}")),
+                    );
+                }
+            },
+            LibraryCommand::DeletePlaylist(id) => match lib.delete_playlist(id) {
+                Ok(()) => emit_playlists_updated(&lib, &bg_tx, &waker, None, None),
+                Err(err) => {
+                    send_event(
+                        &bg_tx,
+                        &waker,
+                        BgEvent::LibraryError(format!("Couldn't delete playlist: {err}")),
+                    );
+                }
+            },
+            LibraryCommand::AppendPlaylistEntries { id, entries, toast } => {
+                match lib.append_playlist_entries(id, &entries) {
+                    Ok(()) => emit_playlists_updated(&lib, &bg_tx, &waker, None, toast),
+                    Err(err) => {
+                        send_event(
+                            &bg_tx,
+                            &waker,
+                            BgEvent::LibraryError(format!("Couldn't add to playlist: {err}")),
+                        );
+                    }
+                }
+            }
+            LibraryCommand::RemovePlaylistEntry { id, position } => {
+                match lib.remove_playlist_entry(id, position) {
+                    Ok(()) => emit_playlists_updated(&lib, &bg_tx, &waker, None, None),
+                    Err(err) => {
+                        send_event(
+                            &bg_tx,
+                            &waker,
+                            BgEvent::LibraryError(format!("Couldn't remove from playlist: {err}")),
+                        );
+                    }
+                }
+            }
+            LibraryCommand::MovePlaylistEntry { id, from, to } => {
+                match lib.move_playlist_entry(id, from, to) {
+                    Ok(()) => emit_playlists_updated(&lib, &bg_tx, &waker, None, None),
+                    Err(err) => {
+                        send_event(
+                            &bg_tx,
+                            &waker,
+                            BgEvent::LibraryError(format!("Couldn't reorder playlist: {err}")),
+                        );
+                    }
+                }
+            }
+            LibraryCommand::ImportPlaylist(path) => match import_playlist_file(&mut lib, &path) {
+                Ok(report) => match load_snapshot(&lib) {
+                    Ok(snapshot) => {
+                        send_event(
+                            &bg_tx,
+                            &waker,
+                            BgEvent::PlaylistImported { snapshot, report },
+                        );
+                    }
+                    Err(err) => {
+                        send_event(
+                            &bg_tx,
+                            &waker,
+                            BgEvent::LibraryError(format!("Couldn't reload library: {err}")),
+                        );
+                    }
+                },
+                Err(err) => {
+                    send_event(
+                        &bg_tx,
+                        &waker,
+                        BgEvent::LibraryError(format!("Couldn't import playlist: {err}")),
+                    );
+                }
+            },
+            LibraryCommand::ExportPlaylist { id, path } => {
+                match export_playlist_file(&lib, id, &path) {
+                    Ok(()) => {
+                        send_event(&bg_tx, &waker, BgEvent::PlaylistExported { path });
+                    }
+                    Err(err) => {
+                        send_event(
+                            &bg_tx,
+                            &waker,
+                            BgEvent::LibraryError(format!("Couldn't export playlist: {err}")),
+                        );
+                    }
+                }
+            }
             LibraryCommand::Shutdown => break,
+        }
+    }
+}
+
+fn emit_playlists_updated(
+    lib: &Library,
+    bg_tx: &Sender<BgEvent>,
+    waker: &Waker,
+    open_playlist: Option<PlaylistId>,
+    toast: Option<String>,
+) {
+    match load_snapshot(lib) {
+        Ok(snapshot) => {
+            send_event(
+                bg_tx,
+                waker,
+                BgEvent::PlaylistsUpdated {
+                    snapshot,
+                    open_playlist,
+                    toast,
+                },
+            );
+        }
+        Err(err) => {
+            send_event(
+                bg_tx,
+                waker,
+                BgEvent::LibraryError(format!("Couldn't reload library: {err}")),
+            );
         }
     }
 }
