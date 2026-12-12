@@ -88,9 +88,16 @@ entry in the same commit.
   overlapped the title. Wrap it in a shrinkable row with `.width(None)`. *Confirmed at `384de28`.*
 - **The kit `TextInput` clear button is always drawn**, even when the field is empty. Add it only
   when there is text. *Confirmed at `384de28`.*
-- **`SortableList::new(id)` prefixes virtual item keys as `{id}-item-{item_id}`.** Headless
-  scripts and `Runtime::find` queries must target `{id}-item-{item_id}` (for example
-  `queue-item-q2`), not the bare `item_id`. *Confirmed at `384de28`.*
+- **`SortableList::new(id)` prefixes virtual item keys as `{id}-item-{item_id}` and animates
+  reordered rows on a spring.** Headless scripts and `Runtime::find` queries must target
+  `{id}-item-{item_id}` (for example `queue-item-q2` or `playlist-entries-item-p1`). After
+  reordering items in a headless `Runtime` test, call `rt.settle_all()` and an extra `rt.frame(...)`
+  before calling `rt.find(...)` and sending pointer events, or the hit test may land on the row's
+  mid-animation position. *Confirmed at `384de28`.*
+- **`MenuItem::submenu` state must be cleared by item callbacks alongside closing the menu.**
+  `Menu::surface_fill` propagates to open submenus automatically, and `Menu::on_close` closes open
+  submenus on dismissal, but picking an item (`on_select` / `on_select_tx`) does not close the menu
+  or reset submenu flags—clear both in one helper (`State::close_menu`). *Confirmed at `384de28`.*
 - **`Kit::popover_escape` defaults to `false`.** `Popover` ignores `Escape` unless
   `kit.popover_escape = true` is explicitly set when building the `Kit`. *Confirmed at `384de28`.*
 - **`rune_kit::Table` column header keys are `header/<col_id>`** (for example `header/album`), not
@@ -172,7 +179,15 @@ approach. Add a pattern when it first appears in the code.
   placeholders derived from `AlbumId`.
 - **Virtualized views:** `rune_kit::Table` for track lists, `El::virtual_rows` for Artists and
   Playlists, `El::virtual_grid` for the Albums cover grid, and `rune_kit::SortableList` with
-  `virtual_rows` for the reorderable Queue sheet.
+  `virtual_rows` for both the reorderable Queue sheet and Playlist detail view (using
+  `SortableItem::on_double_press` for playback and `on_secondary_press` on the inner row for the
+  context menu).
+- **Context menu submenus & native file dialogs:** `MenuItem::submenu(entries, open)` +
+  `.on_submenu(...)` inside `rune_kit::context_menu` powers the "Add to playlist" submenu (which
+  flips cleanly to the left inside small windows). Playlist import uses `Tx::open_file` with
+  `FileDialogOptions::filter(...)`, and export uses `Tx::save_file_with_filter` (`SaveFileChoice`
+  with `filter_index`) so `.wrenn` and `.m3u8` format selection works across platforms and headless
+  tests.
 - **Scenes:** `SCENES` in `crates/wrenn/src/main.rs` is a `&[Scene]`, where
   `Scene = (&'static str, fn(&mut State))` is what `AppSpec::scenes` takes. The alias keeps clippy's
   `type_complexity` lint quiet.

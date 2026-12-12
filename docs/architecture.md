@@ -8,8 +8,8 @@ It targets Linux first (KDE Plasma on Wayland), with macOS and Windows later.
 
 | Crate | Status | Holds | May depend on |
 |---|---|---|---|
-| `crates/wrenn-core` | implemented (library, scanner, queue, search) | Library model and SQLite index, incremental folder scanner and cover cache, play queue, in-memory search index, duration formatting (`.wrenn` playlist format still to add) | no UI, no audio, no platform crates |
-| `crates/wrenn` | implemented (real library, scanning, gapless playback, persistence, MPRIS) | The Rune app: Graphite/Neutral theme, bundled fonts, sharp-origami icons, embedded window icon, XDG/`--data-dir` data locations, background library loader & incremental scanner worker, lazy `MpvPlayer` audio wiring, lazy system media controls wiring, SQLite playback persistence, music folders popover & native folder picker, OS file drop & toasts, paper-sheets desktop views (Songs/Artists/Albums/Playlists, Now Playing, Queue, context menu, empty state), 23 scenes, interaction scripts, headless tests | `wrenn-core`, `wrenn-audio`, `wrenn-platform`, Rune (`rune`, `rune-kit`) |
+| `crates/wrenn-core` | implemented (library, scanner, queue, search, playlists) | Library model and SQLite index (schema v2 with `mbid`), incremental folder scanner and cover cache, play queue, in-memory search index, duration formatting, `.wrenn` v1 & M3U8 playlist format and resilient track matching | no UI, no audio, no platform crates |
+| `crates/wrenn` | implemented (real library, scanning, playlists, gapless playback, persistence, MPRIS) | The Rune app: Graphite/Neutral theme, bundled fonts, sharp-origami icons, embedded window icon, XDG/`--data-dir` data locations, background library/scanner/playlist worker, lazy `MpvPlayer` audio wiring, lazy system media controls wiring, SQLite playback persistence, music folders popover & native pickers, OS file drop (folders + playlists) & toasts, paper-sheets desktop/narrow/small views (Songs/Artists/Albums/Playlists CRUD & drag-reorder, Now Playing, Queue with Save as playlist, context menu with Add-to-playlist submenu, empty state), 26 scenes, interaction scripts, headless tests | `wrenn-core`, `wrenn-audio`, `wrenn-platform`, Rune (`rune`, `rune-kit`) |
 | `crates/wrenn-audio` | implemented (libmpv backend) | Object-safe `Player` trait, `PlayerEvent` stream, `MpvPlayer` background thread with gapless playback, CLI `play` example | `wrenn-core` types only (currently none) |
 | `crates/wrenn-platform` | implemented (system media controls / MPRIS) | Platform media controls wrapper (`MediaControls`, `Metadata`, `Playback`, `ControlEvent`) over `souvlaki` (`use_zbus` on Linux) | `wrenn-core` types only (currently none) |
 
@@ -40,9 +40,11 @@ threads) communicate over `std::sync::mpsc` channels and Rune's `Waker`:
   albums, artists, playlists, configured folders, and persisted playback state (`BgEvent::LibraryLoaded`),
   then runs an incremental background `wrenn_core::scan` writing cover thumbnails to
   `$XDG_CACHE_HOME/wrenn/covers/` (or `<data-dir>/covers/`). Afterwards it waits on
-  `LibraryCommand` (`AddFolders`, `RemoveFolder`, `Rescan`, `SavePlayback`, `Shutdown`). Every
-  outbound `BgEvent` (`LibraryLoaded`, `ScanStarted`, `ScanProgress`, `ScanFinished`,
-  `FoldersUpdated`, `LibraryError`) invokes Rune's `Waker` so the UI wakes on demand.
+  `LibraryCommand` (`AddFolders`, `RemoveFolder`, `Rescan`, `SavePlayback`, playlist CRUD,
+  `ImportPlaylist`, `ExportPlaylist`, `Shutdown`). Every outbound `BgEvent` (`LibraryLoaded`,
+  `ScanStarted`, `ScanProgress`, `ScanFinished`, `FoldersUpdated`, `PlaylistsUpdated`,
+  `PlaylistImported`, `PlaylistExported`, `LibraryError`) invokes Rune's `Waker` so the UI wakes on
+  demand.
 - **The player thread (`wrenn-mpv` in `crates/wrenn-audio`)** is initialized lazily off the UI
   thread (`wrenn-audio-init` sends `BgEvent::PlayerReady` or `BgEvent::PlayerInitFailed`), owns the
   shared `Arc<Mpv>` handle, blocks in `wait_event(-1.0)` when idle (woken by `user-data/wrenn-wake`

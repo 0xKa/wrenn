@@ -50,8 +50,11 @@ Current scenes in `SCENES`:
 | `artist` | Artist drill-down ("The Lanterns") |
 | `albums` | Albums virtualized cover grid |
 | `album` | Album drill-down ("Harbor") with header and tracks |
-| `playlists` | Playlists tab |
-| `playlist` | Playlist drill-down ("Late Night Paper") showing dimmed missing entries |
+| `playlists` | Playlists tab with New playlist, Import playlist, and per-row actions (follows `--theme`) |
+| `playlist` | Playlist drill-down ("Late Night Paper") showing header actions, reorderable entries, and dimmed missing entries (follows `--theme`) |
+| `playlist-menu` | Songs tab with track context menu and "Add to playlist" submenu open (follows `--theme`) |
+| `playlist-rename` | Playlists tab with inline rename `TextInput` open on "Late Night Paper" (follows `--theme`) |
+| `playlist-delete-confirm` | Playlists tab with the delete confirmation popover open on "Late Night Paper" (follows `--theme`) |
 | `menu` | Songs tab with track right-click context menu open |
 | `empty` | Empty library state with paper wren and "Add music folder" button (follows `--theme`) |
 | `empty-queue` | Library loaded with nothing playing and empty queue (verifies wrapped hint text) |

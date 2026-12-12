@@ -40,6 +40,9 @@ pub const SCENES: &[Scene] = &[
     ("album", scene_album),
     ("playlists", scene_playlists),
     ("playlist", scene_playlist),
+    ("playlist-menu", scene_playlist_menu),
+    ("playlist-rename", scene_playlist_rename),
+    ("playlist-delete-confirm", scene_playlist_delete_confirm),
     ("menu", scene_menu),
     ("empty", scene_empty),
     ("empty-queue", scene_empty_queue),
@@ -202,14 +205,38 @@ fn scene_album(s: &mut State) {
 
 fn scene_playlists(s: &mut State) {
     setup_showcase_playback(s);
-    s.dark_override = Some(true);
     s.set_view(View::Playlists);
 }
 
 fn scene_playlist(s: &mut State) {
     setup_showcase_playback(s);
-    s.dark_override = Some(true);
     s.set_view(View::Playlist(PlaylistId(1)));
+}
+
+fn scene_playlist_menu(s: &mut State) {
+    setup_showcase_playback(s);
+    s.small_show_queue = false;
+    if s.visible_tracks.len() > 4 {
+        let idx = s.visible_tracks[4];
+        let tid = s.tracks[idx].id;
+        s.table.select(s.track_keys[idx].clone());
+        s.menu_track = Some(tid);
+        s.menu_playlist_sub = true;
+        s.menu = Some(PointerPress { x: 140.0, y: 300.0 });
+    }
+}
+
+fn scene_playlist_rename(s: &mut State) {
+    setup_showcase_playback(s);
+    s.set_view(View::Playlists);
+    s.renaming_playlist = Some(PlaylistId(1));
+    s.rename_edit = TextEdit::new("Late Night Paper");
+}
+
+fn scene_playlist_delete_confirm(s: &mut State) {
+    setup_showcase_playback(s);
+    s.set_view(View::Playlists);
+    s.delete_confirm = Some((PlaylistId(1), "pl-delete-1".to_owned()));
 }
 
 fn scene_menu(s: &mut State) {
@@ -316,7 +343,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
-    use rune::{Env, FileDialogKind, Key, KeyEvent, Runtime};
+    use rune::{Env, FileDialogKind, Key, KeyEvent, Runtime, SaveFileChoice};
     use wrenn_audio::{Player, PlayerEvent};
     use wrenn_core::{Library, TrackId, scan};
 
@@ -1352,5 +1379,503 @@ mod tests {
         // Raise and Quit are accepted without panicking in headless Tx
         assert!(!s.apply_media_control(ControlEvent::Raise, &mut tx));
         assert!(!s.apply_media_control(ControlEvent::Quit, &mut tx));
+    }
+
+    #[test]
+    fn context_menu_add_to_playlist_appends_track_and_shows_toast() {
+        let mut s = State::demo();
+        setup_showcase_playback(&mut s);
+        let target_idx = s.visible_tracks[3];
+        let target_id = s.tracks[target_idx].id;
+        let target_key = s.track_keys[target_idx].clone();
+        let before_len = s.playlist_entries[&PlaylistId(1)].len();
+
+        let mut rt = headless_rt(s);
+        let (x, y) = rt.find(&target_key).expect("target row should be visible");
+        rt.secondary_down(x, y);
+        rt.secondary_up(x, y);
+        rt.frame(0.1);
+        assert!(rt.state.menu.is_some());
+
+        // Clicking "Add to playlist" opens its submenu immediately.
+        rt.click("ctx-add-playlist");
+        rt.frame(0.2);
+        assert!(
+            rt.state.menu_playlist_sub,
+            "Add to playlist submenu should open"
+        );
+
+        rt.click("ctx-add-pl-1");
+        rt.frame(0.3);
+
+        assert!(rt.state.menu.is_none());
+        assert!(!rt.state.menu_playlist_sub);
+        let entries = &rt.state.playlist_entries[&PlaylistId(1)];
+        assert_eq!(entries.len(), before_len + 1);
+        assert_eq!(entries.last().unwrap().track_id, Some(target_id));
+        assert_eq!(
+            rt.state.toast.as_ref().map(|t| t.message.as_str()),
+            Some("Added to Late Night Paper")
+        );
+    }
+
+    #[test]
+    fn playlist_inline_rename_and_delete_confirm_popover() {
+        let mut s = State::demo();
+        s.set_view(View::Playlists);
+        let mut rt = headless_rt(s);
+
+        // Start inline rename on playlist 1 ("Late Night Paper"), type new name, and press Enter.
+        rt.click("pl-rename-1");
+        rt.frame(0.05);
+        assert_eq!(rt.state.renaming_playlist, Some(PlaylistId(1)));
+
+        rt.state.rename_edit = TextEdit::new("Midnight Sketches");
+        rt.frame(0.1);
+        rt.click("playlist-rename-save");
+        rt.frame(0.15);
+
+        assert_eq!(rt.state.renaming_playlist, None);
+        assert_eq!(
+            rt.state.playlist(PlaylistId(1)).unwrap().name,
+            "Midnight Sketches"
+        );
+
+        // Delete playlist 2 via the confirmation popover.
+        let before_count = rt.state.playlists.len();
+        rt.click("pl-delete-2");
+        rt.frame(0.2);
+        assert_eq!(
+            rt.state.delete_confirm,
+            Some((PlaylistId(2), "pl-delete-2".to_owned()))
+        );
+        assert!(
+            rt.find("playlist-delete-confirm").is_some(),
+            "delete confirmation popover button should be mounted"
+        );
+
+        rt.click("playlist-delete-confirm");
+        rt.frame(0.25);
+
+        assert!(rt.state.delete_confirm.is_none());
+        assert_eq!(rt.state.playlists.len(), before_count - 1);
+        assert!(rt.state.playlist(PlaylistId(2)).is_none());
+    }
+
+    #[test]
+    fn save_queue_as_playlist_creates_playlist_from_queue() {
+        let mut s = State::demo();
+        let ids: Vec<TrackId> = s.tracks[0..4].iter().map(|t| t.id).collect();
+        s.replace_queue(ids.clone(), 0);
+        let before_playlists = s.playlists.len();
+
+        let mut rt = headless_rt(s);
+        rt.click("queue-save-playlist");
+        rt.frame(0.1);
+
+        assert_eq!(rt.state.playlists.len(), before_playlists + 1);
+        let saved = rt
+            .state
+            .playlists
+            .iter()
+            .find(|p| p.name == "Queue")
+            .expect("saved queue playlist should exist");
+        assert_eq!(saved.track_count, 4);
+        let saved_ids: Vec<Option<TrackId>> = rt.state.playlist_entries[&saved.id]
+            .iter()
+            .map(|e| e.track_id)
+            .collect();
+        assert_eq!(saved_ids, ids.into_iter().map(Some).collect::<Vec<_>>());
+        assert_eq!(
+            rt.state.toast.as_ref().map(|t| t.message.as_str()),
+            Some("Saved queue as Queue")
+        );
+    }
+
+    #[test]
+    fn playlist_detail_remove_entry_via_context_menu_and_reorder() {
+        let mut s = State::demo();
+        s.set_view(View::Playlist(PlaylistId(1)));
+        let initial_len = s.playlist_entries[&PlaylistId(1)].len();
+        let first_title = s.playlist_entries[&PlaylistId(1)][0].title.clone();
+        let second_title = s.playlist_entries[&PlaylistId(1)][1].title.clone();
+        let first_uid = s.playlist_entry_uids[&PlaylistId(1)][0].clone();
+
+        let mut rt = headless_rt(s);
+
+        // Move index 0 -> index 1 directly (SortableList on_move callback calls move_playlist_entry).
+        rt.state.move_playlist_entry(PlaylistId(1), 0, 1);
+        rt.frame(0.05);
+        rt.settle_all();
+        rt.frame(0.1);
+        assert_eq!(
+            rt.state.playlist_entries[&PlaylistId(1)][0].title,
+            second_title
+        );
+        assert_eq!(
+            rt.state.playlist_entries[&PlaylistId(1)][1].title,
+            first_title
+        );
+
+        // Right-click the moved item and choose "Remove from playlist".
+        let row_key = format!("playlist-entries-item-{first_uid}");
+        let (x, y) = rt
+            .find(&row_key)
+            .expect("sortable playlist entry row should be visible");
+        rt.secondary_down(x, y);
+        rt.secondary_up(x, y);
+        rt.frame(0.15);
+        assert!(rt.state.menu.is_some());
+        assert_eq!(rt.state.menu_playlist_entry, Some((PlaylistId(1), 1)));
+
+        rt.click("ctx-remove-from-playlist");
+        rt.frame(0.25);
+
+        assert!(rt.state.menu.is_none());
+        assert_eq!(
+            rt.state.playlist_entries[&PlaylistId(1)].len(),
+            initial_len - 1
+        );
+        assert!(
+            !rt.state.playlist_entries[&PlaylistId(1)]
+                .iter()
+                .any(|e| e.title == first_title)
+        );
+    }
+
+    #[test]
+    fn import_and_export_playlist_in_temp_data_dir_and_via_file_drop() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        let music_dir = tmp.path().join("music");
+        copy_dir_recursive(&fixtures_dir(), &music_dir);
+
+        let paths = DataPaths::from_data_dir(&data_dir);
+        let export_path = tmp.path().join("exports/road-trip.wrenn");
+        let drop_path = tmp.path().join("drops/portable.wrenn");
+
+        {
+            let mut lib = Library::open(&paths.db_path).unwrap();
+            lib.add_folder(&music_dir).unwrap();
+            scan(
+                std::slice::from_ref(&music_dir),
+                &mut lib,
+                &paths.covers_dir,
+                |_| {},
+            )
+            .unwrap();
+            let tracks = lib.all_tracks().unwrap();
+            let pl = lib.create_playlist("Road Trip").unwrap();
+            let entries: Vec<wrenn_core::NewPlaylistEntry> = tracks
+                .iter()
+                .take(2)
+                .map(wrenn_core::NewPlaylistEntry::from_track)
+                .collect();
+            lib.set_playlist_entries(pl.id, &entries).unwrap();
+
+            // Write a separate `.wrenn` file to test drag-and-drop import (1 matched + 1 missing).
+            let sunrise = tracks
+                .iter()
+                .find(|t| t.title == "Sunrise")
+                .expect("Sunrise fixture track");
+            fs::create_dir_all(drop_path.parent().unwrap()).unwrap();
+            let drop_json = format!(
+                r#"{{
+                    "format": "wrenn-playlist",
+                    "version": 1,
+                    "name": "Late night",
+                    "created": "2026-12-13T01:00:00Z",
+                    "updated": "2026-12-13T01:00:00Z",
+                    "tracks": [
+                        {{
+                            "path": "{}",
+                            "title": "Sunrise",
+                            "artist": "The Wrens",
+                            "album": "Morning Songs",
+                            "duration_ms": {}
+                        }},
+                        {{
+                            "path": "/missing/archive/ghost.flac",
+                            "title": "Ghost",
+                            "artist": "Nobody",
+                            "album": "Nowhere",
+                            "duration_ms": 180000
+                        }}
+                    ]
+                }}"#,
+                sunrise.path.display(),
+                sunrise.duration_ms
+            );
+            fs::write(&drop_path, drop_json).unwrap();
+        }
+
+        let state = State::for_backend(BackendConfig {
+            paths: paths.clone(),
+            audio: AudioBackendMode::Disabled,
+            media_controls: false,
+        });
+        let mut rt = headless_rt(state);
+        wait_until(&mut rt, Duration::from_secs(5), |s| {
+            !s.loading && s.scan_progress.is_none() && s.tracks.len() == 6 && s.playlists.len() == 1
+        });
+
+        rt.state.set_view(View::Playlists);
+        rt.frame(0.1);
+
+        // 1. Export playlist 1 via Export button -> save dialog -> background thread -> toast.
+        let pl_id = rt.state.playlists[0].id;
+        rt.click(&format!("pl-export-{}", pl_id.0));
+        rt.frame(0.15);
+
+        let (kind, opts) = rt
+            .file_dialog()
+            .expect("Export button should open Save dialog");
+        assert_eq!(kind, FileDialogKind::Save);
+        assert_eq!(opts.file_name.as_deref(), Some("Road Trip.wrenn"));
+        rt.resolve_file_dialog(Some(export_path.clone())).unwrap();
+        rt.frame(0.2);
+
+        wait_until(&mut rt, Duration::from_secs(5), |s| {
+            s.toast
+                .as_ref()
+                .is_some_and(|t| t.message.starts_with("Exported to "))
+        });
+        assert!(export_path.is_file(), "exported .wrenn file should exist");
+
+        // 2. Import the exported `.wrenn` file via the Import button -> open dialog -> background thread.
+        rt.state.toast = None;
+        rt.click("playlist-import-btn");
+        rt.frame(0.3);
+
+        let (kind, opts) = rt
+            .file_dialog()
+            .expect("Import button should open file dialog");
+        assert_eq!(kind, FileDialogKind::Open);
+        assert!(
+            opts.filters
+                .iter()
+                .any(|(_, exts)| exts.iter().any(|e| e == "wrenn")
+                    && exts.iter().any(|e| e == "m3u8"))
+        );
+        rt.resolve_file_dialog(Some(export_path)).unwrap();
+        rt.frame(0.35);
+
+        wait_until(&mut rt, Duration::from_secs(5), |s| {
+            s.playlists.len() == 2
+                && s.toast
+                    .as_ref()
+                    .is_some_and(|t| t.message == "Imported Road Trip: 2 songs")
+        });
+
+        // 3. Dropping a `.wrenn` file imports it instead of adding its parent folder.
+        let folders_before = rt.state.music_folders.clone();
+        rt.drop_files(vec![drop_path], None);
+        rt.frame(0.4);
+
+        wait_until(&mut rt, Duration::from_secs(5), |s| {
+            s.playlists.len() == 3
+                && s.toast
+                    .as_ref()
+                    .is_some_and(|t| t.message == "Imported Late night: 1 song, 1 missing")
+        });
+        assert_eq!(
+            rt.state.music_folders, folders_before,
+            "dropping a playlist file must not add its parent directory as a music folder"
+        );
+
+        let imported = rt
+            .state
+            .playlists
+            .iter()
+            .find(|p| p.name == "Late night")
+            .expect("dropped playlist should be imported");
+        let imported_entries = &rt.state.playlist_entries[&imported.id];
+        assert_eq!(imported_entries.len(), 2);
+        assert!(!imported_entries[0].is_missing());
+        assert!(imported_entries[1].is_missing());
+
+        // 4. Export as M3U8 via filter_index = Some(1) even when path ends with `.wrenn`.
+        rt.state.toast = None;
+        let m3u8_expected = tmp.path().join("exports/road-trip.m3u8");
+        rt.click(&format!("pl-export-{}", pl_id.0));
+        rt.frame(0.45);
+        rt.resolve_save_file_dialog(Some(SaveFileChoice {
+            path: tmp.path().join("exports/road-trip.wrenn"),
+            filter_index: Some(1),
+        }))
+        .unwrap();
+        rt.frame(0.5);
+        wait_until(&mut rt, Duration::from_secs(5), |s| {
+            s.toast
+                .as_ref()
+                .is_some_and(|t| t.message.contains("road-trip.m3u8"))
+        });
+        let m3u8_text = fs::read_to_string(&m3u8_expected).expect("exported .m3u8 file");
+        assert!(m3u8_text.starts_with("#EXTM3U"));
+
+        rt.state.flush_on_quit();
+    }
+
+    #[test]
+    fn context_menu_new_playlist_seeds_track_and_commits_on_enter() {
+        let mut s = State::demo();
+        setup_showcase_playback(&mut s);
+        let target_idx = s.visible_tracks[2];
+        let target_id = s.tracks[target_idx].id;
+        let target_key = s.track_keys[target_idx].clone();
+        let before_count = s.playlists.len();
+
+        let mut rt = headless_rt(s);
+        let (x, y) = rt.find(&target_key).expect("target row should be visible");
+        rt.secondary_down(x, y);
+        rt.secondary_up(x, y);
+        rt.frame(0.1);
+
+        rt.click("ctx-add-playlist");
+        rt.frame(0.2);
+        rt.click("ctx-add-pl-new");
+        rt.frame(0.3);
+
+        assert_eq!(rt.state.view, View::Playlists);
+        assert!(rt.state.creating_playlist);
+        assert_eq!(rt.state.new_playlist_seed_tracks, vec![target_id]);
+
+        for ch in "Morning Commute".chars() {
+            rt.key(key(Key::Text(ch.to_string())));
+        }
+        rt.frame(0.35);
+        rt.key(key(Key::Enter));
+        rt.frame(0.4);
+
+        assert!(!rt.state.creating_playlist);
+        assert_eq!(rt.state.playlists.len(), before_count + 1);
+        let created = rt
+            .state
+            .playlists
+            .iter()
+            .find(|p| p.name == "Morning Commute")
+            .expect("new playlist should be created");
+        assert_eq!(created.track_count, 1);
+        assert_eq!(
+            rt.state.playlist_entries[&created.id][0].track_id,
+            Some(target_id)
+        );
+        assert_eq!(
+            rt.state.toast.as_ref().map(|t| t.message.as_str()),
+            Some("Added to Morning Commute")
+        );
+    }
+
+    #[test]
+    fn missing_playlist_entry_is_skipped_by_playback_and_relinked_after_rescan() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        let music_dir = tmp.path().join("music");
+        let tagged_dir = music_dir.join("tagged");
+        fs::create_dir_all(&tagged_dir).unwrap();
+
+        // Start with only one audio file present; the second file will arrive before rescan.
+        let sunrise_src = fixtures_dir().join("tagged/01-sunrise.flac");
+        let cafe_src = fixtures_dir().join("tagged/02-cafe.mp3");
+        let sunrise_dst = tagged_dir.join("01-sunrise.flac");
+        let cafe_dst = tagged_dir.join("02-cafe.mp3");
+        fs::copy(&sunrise_src, &sunrise_dst).unwrap();
+
+        let paths = DataPaths::from_data_dir(&data_dir);
+        {
+            let mut lib = Library::open(&paths.db_path).unwrap();
+            lib.add_folder(&music_dir).unwrap();
+            scan(
+                std::slice::from_ref(&music_dir),
+                &mut lib,
+                &paths.covers_dir,
+                |_| {},
+            )
+            .unwrap();
+        }
+
+        let wrenn_path = tmp.path().join("relink-test.wrenn");
+        let wrenn_json = format!(
+            r#"{{
+                "format": "wrenn-playlist",
+                "version": 1,
+                "name": "Morning Mix",
+                "tracks": [
+                    {{
+                        "path": "{}",
+                        "title": "Sunrise",
+                        "artist": "The Wrens",
+                        "album": "Morning Songs",
+                        "duration_ms": 1000
+                    }},
+                    {{
+                        "path": "{}",
+                        "title": "Café",
+                        "artist": "The Wrens",
+                        "album": "Morning Songs",
+                        "duration_ms": 1000
+                    }}
+                ]
+            }}"#,
+            sunrise_dst.display(),
+            cafe_dst.display()
+        );
+        fs::write(&wrenn_path, wrenn_json).unwrap();
+
+        let state = State::for_backend(BackendConfig {
+            paths: paths.clone(),
+            audio: AudioBackendMode::Disabled,
+            media_controls: false,
+        });
+        let mut rt = headless_rt(state);
+        wait_until(&mut rt, Duration::from_secs(5), |s| {
+            !s.loading && s.scan_progress.is_none() && s.tracks.len() == 1
+        });
+
+        // Import the `.wrenn` file: 1 matched, 1 missing.
+        rt.drop_files(vec![wrenn_path], None);
+        rt.frame(0.1);
+        wait_until(&mut rt, Duration::from_secs(5), |s| {
+            s.playlists.len() == 1
+                && s.toast
+                    .as_ref()
+                    .is_some_and(|t| t.message == "Imported Morning Mix: 1 song, 1 missing")
+        });
+
+        let pl_id = rt.state.playlists[0].id;
+        assert_eq!(rt.state.playlist_entries[&pl_id].len(), 2);
+        assert!(!rt.state.playlist_entries[&pl_id][0].is_missing());
+        assert!(rt.state.playlist_entries[&pl_id][1].is_missing());
+
+        // Playing the playlist skips the missing entry.
+        rt.state.set_view(View::Playlists);
+        rt.frame(0.15);
+        rt.click(&format!("pl-play-{}", pl_id.0));
+        rt.frame(0.2);
+        assert_eq!(
+            rt.state.queue.len(),
+            1,
+            "missing entry should be skipped when playing a playlist"
+        );
+
+        // Add the missing file to the music folder and trigger a background rescan.
+        fs::copy(&cafe_src, &cafe_dst).unwrap();
+        rt.state.request_rescan();
+        rt.frame(0.25);
+
+        wait_until(&mut rt, Duration::from_secs(5), |s| {
+            s.tracks.len() == 2
+                && s.scan_progress.is_none()
+                && s.playlist_entries
+                    .get(&pl_id)
+                    .is_some_and(|entries| entries.len() == 2 && !entries[1].is_missing())
+        });
+
+        // After relinking, playing the playlist queues both tracks.
+        rt.click(&format!("pl-play-{}", pl_id.0));
+        rt.frame(0.3);
+        assert_eq!(rt.state.queue.len(), 2);
+
+        rt.state.flush_on_quit();
     }
 }
