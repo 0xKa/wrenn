@@ -1,0 +1,28 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Rune's forks. Cargo does not inherit [patch.crates-io] from dependencies, so they live here.
+# Never edit by hand: `rune pins sync --rev <sha>` keeps them on the same rev as Rune.
+[patch.crates-io]
+winit = { git = "https://github.com/anomalyco/rune", rev = "384de28a6701426f6754905c8a870b880692b5ca" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "384de28a6701426f6754905c8a870b880692b5ca" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "384de28a6701426f6754905c8a870b880692b5ca" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "384de28a6701426f6754905c8a870b880692b5ca" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "384de28a6701426f6754905c8a870b880692b5ca" }
+
+[profile.rune-hot]
+inherits = "dev"
+debug = 0
+incremental = true
+
+[profile.rune-hot.package.png]
+opt-level = 3
+
+[profile.rune-hot.package.fdeflate]
+opt-level = 3

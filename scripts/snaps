@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Renders every scene of the wrenn app headless to tmp/snaps/<scene>.png (no window opens).
+# Usage: scripts/snaps [scene...] [-- extra --snap flags, e.g. --size 900x600 --scale 2]
+set -euo pipefail
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$root"
+scenes=()
+extra=()
+while [[ $# -gt 0 ]]; do
+  if [[ "$1" == "--" ]]; then shift; extra=("$@"); break; fi
+  scenes+=("$1"); shift
+done
+nice -n 19 cargo build -q -p wrenn
+bin="target/debug/wrenn"
+if [[ ${#scenes[@]} -eq 0 ]]; then
+  mapfile -t scenes < <("$bin" --list-scenes)
+fi
+out="tmp/snaps"
+mkdir -p "$out"
+for scene in "${scenes[@]}"; do
+  [[ -z "$scene" ]] && continue
+  "$bin" --snap "$out/$scene.png" --scene "$scene" --settle --scale 1 "${extra[@]}"
+  echo "$out/$scene.png"
+done

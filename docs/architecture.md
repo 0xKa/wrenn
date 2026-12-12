@@ -1,0 +1,32 @@
+# Architecture
+
+Wrenn is a lightweight desktop music player for local files. It indexes a music library into
+SQLite, plays through a queue, and imports and exports playlists in its own `.wrenn` format.
+It targets Linux first (KDE Plasma on Wayland), with macOS and Windows later.
+
+## Crates
+
+| Crate | Status | Holds | May depend on |
+|---|---|---|---|
+| `crates/wrenn-core` | exists, empty | Library model and SQLite index, folder scanner, queue logic, `.wrenn` playlist format | no UI, no audio, no platform crates |
+| `crates/wrenn` | exists, placeholder window | The Rune app: views, app state, scenes, interaction scripts | `wrenn-core`, Rune, and the crates below once they exist |
+| `crates/wrenn-audio` | planned | A `Player` trait and its libmpv backend | `wrenn-core` types only |
+| `crates/wrenn-platform` | planned | Media keys and system media controls (MPRIS on Linux) | `wrenn-core` types only |
+
+Rules:
+
+- **Only `crates/wrenn` depends on Rune.** Rune changes daily. Keeping it out of every other crate
+  limits the damage an update can do, and keeps the rest of Wrenn portable to another UI framework.
+- **`wrenn-core` stays pure.** It must be fully testable with `cargo test`, with no window, no
+  audio device and no network.
+- Create a planned crate only when its first real code is written, and update this table then.
+
+## How it will run
+
+Three threads that pass messages over channels:
+
+- **The UI thread** runs Rune. It never blocks on disk or audio.
+- **The player thread** owns the audio backend and sends position and track-change events.
+- **The scanner thread** indexes music folders in the background and sends library updates.
+
+Update this section when the threads are built.

@@ -1,0 +1,61 @@
+# Checking UI changes
+
+Every UI change can be checked headless, without opening a window. Rune renders with its real
+renderer and layout engine on a virtual clock, with no display server.
+
+**Don't open Wrenn's window on the user's desktop to check a change.** The user tries it on the
+real desktop.
+
+## The tools
+
+Debug builds always include Rune's headless flags. Release builds include them only with the
+`tooling` feature (`cargo build --release -p wrenn --features tooling`).
+
+| Task | Command |
+|---|---|
+| Render every scene to `tmp/snaps/` | `scripts/snaps` |
+| Render some scenes, at another size | `scripts/snaps library queue -- --size 900x600` |
+| List the scenes | `target/debug/wrenn --list-scenes` |
+| Render one scene | `target/debug/wrenn --snap tmp/x.png --scene <name> --settle --scale 1` |
+| Dump layout, styles and the accessibility tree | `target/debug/wrenn --tree tmp/tree.json --scene <name> --settle` |
+| Replay an interaction script | `target/debug/wrenn --scene <name> --script crates/wrenn/scripts/<file>.json --snap tmp/after.png` |
+| Film an animation | `... --script <file> --frames 16 --every 0.02 --strip tmp/strip.png` |
+
+After rendering, **look at the PNG**. Check both themes and a narrow window (900×600) when the
+change affects layout.
+
+## Scenes
+
+A scene is a named starting state, defined in `SCENES` in `crates/wrenn/src/main.rs`. Each scene is
+a function that sets up `State`: a view selected, the queue open, a menu showing, the light theme.
+
+- Add a scene for every new screen or state that matters, in the same change that adds the state.
+- Scene names are short and lowercase, such as `library`, `queue`, `menu`, `light`.
+- Scenes are also the starting point for interaction scripts.
+
+## Interaction scripts
+
+Scripts in `crates/wrenn/scripts/*.json` replay clicks, drags, keys and typing against element
+keys, on the virtual clock, so they don't break when the layout moves and they give the same
+result on every run. Rune's script format is documented in its `crates/rune/README.md` under
+"Headless input scripts" (find it with `scripts/rune-src`). The pitfalls are in `docs/rune.md`.
+
+Give every element that a script, a test or a `--tree` query needs a stable `.key()`.
+
+## Tests
+
+Interaction tests that must keep passing go in `cargo test` using Rune's headless `Runtime`:
+create it with the view and a state, call `frame`, then drive it with `find`, `pointer_down`,
+`pointer_up`, key and text input, and assert on `state` and on element positions. The test in
+`crates/wrenn/src/main.rs` shows the shape. These tests run in CI.
+
+## When headless isn't enough
+
+Headless runs can't show:
+
+- a real drag and drop from the file manager
+- real GPU or Wayland presentation timing
+- IME input
+- how the window behaves under KDE (decorations, fractional scaling, tiling)
+
+Say in your report which of these a change touches, so the user can check them on the real desktop.

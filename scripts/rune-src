@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Prints the path of Rune's source checkout at the revision pinned in Cargo.lock.
+# Usage: rg -n 'fn virtual_rows' "$(scripts/rune-src)/crates"
+set -euo pipefail
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+rev="$(grep -m1 -oE 'git\+https://github\.com/anomalyco/rune\?rev=[0-9a-f]{40}' "$root/Cargo.lock" | grep -oE '[0-9a-f]{40}$' || true)"
+if [[ -z "$rev" ]]; then
+  echo "rune-src: no anomalyco/rune git dependency in Cargo.lock" >&2
+  exit 1
+fi
+short="${rev:0:7}"
+checkouts="${CARGO_HOME:-$HOME/.cargo}/git/checkouts"
+find_checkout() { compgen -G "$checkouts/rune-*/$short" | head -n1 || true; }
+dir="$(find_checkout)"
+if [[ -z "$dir" ]]; then
+  (cd "$root" && cargo fetch --locked >&2)
+  dir="$(find_checkout)"
+fi
+if [[ -z "$dir" ]]; then
+  echo "rune-src: no checkout for rev $rev under $checkouts" >&2
+  exit 1
+fi
+echo "$dir"

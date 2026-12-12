@@ -1,3 +1,8 @@
-.reda
+/target/
+tmp/
+.reda/
+
 AGENTS.md
-tmp
+CLAUDE.md
+.agents/
+.claude/skills/

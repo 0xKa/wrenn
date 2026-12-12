@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Read the Rune pin
+        id: pin
+        run: echo "rev=$(jq -r .rev .rune-pin.json)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache rune-cli
+        id: rune-cli
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/rune
+          key: rune-cli-${{ runner.os }}-${{ steps.pin.outputs.rev }}
+
+      - name: Install rune-cli
+        if: steps.rune-cli.outputs.cache-hit != 'true'
+        run: cargo install --locked --git https://github.com/anomalyco/rune --rev "${{ steps.pin.outputs.rev }}" rune-cli
+
+      - name: Formatting
+        run: cargo fmt --all --check
+
+      - name: Rune pins and cargo check
+        run: rune check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Tests
+        run: cargo test --workspace

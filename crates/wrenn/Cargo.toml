@@ -1,0 +1,16 @@
+[package]
+name = "wrenn"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[features]
+hot = ["rune/hot"]
+tooling = ["rune/tooling"]
+
+[dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "384de28a6701426f6754905c8a870b880692b5ca" }
+
+[package.metadata.rune.dev]
+patch = ["src/view.rs", "src/ui/**/*.rs"]
+bin = "wrenn"
