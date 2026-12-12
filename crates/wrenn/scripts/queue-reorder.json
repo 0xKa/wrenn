@@ -1,0 +1,6 @@
+{
+  "events": [
+    { "t": 0.10, "type": "drag", "key": "queue-item-q2", "dx": 0, "dy": 64, "dur": 0.40 },
+    { "t": 0.70, "type": "mark", "name": "reordered-queue" }
+  ]
+}

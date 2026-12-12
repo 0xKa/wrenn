@@ -39,8 +39,11 @@ Every panel is a sheet of paper resting on a desk. At the default 1280×800 wind
 - **Desk:** the window background. It holds the wordmark and the search field, and nothing else.
 - **Library sheet:** the largest sheet, on the left. Folder-style tabs on its top edge switch
   between Songs, Artists, Albums and Playlists. The active tab is joined to the sheet.
-- **Now-playing sheet:** top right, with the big cover, title, artist, seek bar and controls. Its
-  top-right corner is folded.
+- **Now-playing sheet:** top right, with the big cover, title, artist · album, seek bar, transport
+  controls, and a compact volume bar (mute toggle, slider, and mono percentage) below a hairline
+  divider. Its top-right corner is folded. On desktop widths between 1080 and 1160 px, the right
+  column tightens from 336 px to 312 px and the cover scales to keep both controls and three queue
+  rows visible without clipping.
 - **Queue sheet:** under the now-playing sheet, showing what's up next. It is drawn as the top of a
   small stack of sheets.
 - **No bottom bar.** The player lives in the now-playing sheet.

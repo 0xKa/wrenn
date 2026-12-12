@@ -79,6 +79,9 @@ entry in the same commit.
   overlapped the title. Wrap it in a shrinkable row with `.width(None)`. *Confirmed at `384de28`.*
 - **The kit `TextInput` clear button is always drawn**, even when the field is empty. Add it only
   when there is text. *Confirmed at `384de28`.*
+- **`SortableList::new(id)` prefixes virtual item keys as `{id}-item-{item_id}`.** Headless
+  scripts and `Runtime::find` queries must target `{id}-item-{item_id}` (for example
+  `queue-item-q2`), not the bare `item_id`. *Confirmed at `384de28`.*
 
 ### Layout
 
@@ -87,6 +90,23 @@ entry in the same commit.
 - **Virtual-row keys replace the row element's own `.key()`.** The key function's return value is
   what scripts and `--tree` see. Keys must be unique: repeated keys (for example album titles) get
   a runtime warning and are renamed. Build keys from IDs, such as `a{id}`. *Confirmed at `384de28`.*
+- **An inline `row()` child with negative horizontal margin (`mx`) is overdrawn by its following
+  sibling.** For slider knobs centered over a filled/unfilled track, render the track in one
+  pinned layer and the knob in a second layer on top rather than placing the knob inline between
+  the filled and remaining halves. *Confirmed at `384de28`.*
+- **`w_full()` combined with `mx(...)` overflows the parent by the margin.** Put horizontal
+  padding (`px(...)`) on the list container instead of horizontal margin on `w_full()` rows.
+  *Confirmed at `384de28`.*
+
+### Fonts and icons
+
+- **Variable fonts work natively via `AppSpec::fonts` and `AppSpec::families`.** Passing bundled
+  variable TTF bytes (`BricolageGrotesque[opsz,wdth,wght].ttf`, `SplineSansMono[wght].ttf`) with
+  `families: ("Bricolage Grotesque", "Spline Sans Mono")` renders distinct 400/500/600/700 weights
+  without needing static font instances. *Confirmed at `384de28`.*
+- **Multi-color `Icon::svg` literals containing `#hex` fills terminate `r#"..."#` at `"#`.** Use
+  `r##"..."##` raw string delimiters for SVG constants with `#` hex attributes. *Confirmed at
+  `384de28`.*
 
 ### Colors and theming
 
@@ -110,11 +130,34 @@ entry in the same commit.
 How Wrenn does common things in Rune, so new code copies existing code instead of inventing a new
 approach. Add a pattern when it first appears in the code.
 
-- **View and state:** the view is a plain function of `&State`. Handlers are closures that take
-  `&mut State`.
+- **View and state:** the view (`ui::view`) is a plain function of `&State`. Handlers are closures
+  that take `&mut State`.
+- **State and outbox (`crates/wrenn/src/state.rs`):** `State` holds `wrenn-core` domain types
+  (`Track`, `Album`, `Artist`, `Playlist`, `Queue`, `SearchIndex`), caches filtered/sorted row
+  index vectors (`recompute()` runs only when search, sort, view, or library data changes—never per
+  frame), and pushes playback commands (`PlayerCommand`) and host intents (`AppIntent`) into
+  outbox vectors for the audio/scanner integration layer to drain.
+- **Theme tokens and kit mapping (`crates/wrenn/src/theme.rs`):** `tokens(dark)` builds Graphite
+  (dark) and Neutral (light) tokens following `cx.system_dark()` with an optional
+  `State::dark_override` for scenes; `kit(dark)` maps those tokens onto `rune_kit::Kit`;
+  `paper_sheet` applies 3 px corners, layered drop shadows, and dark-mode top-edge highlights.
+- **Bundled fonts:** `BricolageGrotesque[opsz,wdth,wght].ttf` and `SplineSansMono[wght].ttf` live
+  in `assets/fonts/`, are embedded with `include_bytes!`, and are wired through `AppSpec::fonts`
+  and `AppSpec::families`.
+- **Icons (`crates/wrenn/src/icons.rs`):** sharp-origami `24×24` static `rune::Icon` constants
+  plus `Icon::svg` for the multi-color isometric paper wren mark.
+- **Covers (`crates/wrenn/src/ui/cover.rs`):** lazy decoding from `covers_dir/<hash>.jpg` via
+  `ImageCache` with a 240-entry FIFO cache, falling back to deterministic 135° `El::linear_gradient`
+  placeholders derived from `AlbumId`.
+- **Virtualized views:** `rune_kit::Table` for track lists, `El::virtual_rows` for Artists and
+  Playlists, `El::virtual_grid` for the Albums cover grid, and `rune_kit::SortableList` with
+  `virtual_rows` for the reorderable Queue sheet.
 - **Scenes:** `SCENES` in `crates/wrenn/src/main.rs` is a `&[Scene]`, where
   `Scene = (&'static str, fn(&mut State))` is what `AppSpec::scenes` takes. The alias keeps clippy's
   `type_complexity` lint quiet.
+- **Headless tests:** tests build a `Runtime` via
+  `App::new(app_spec()).with_state(...).on_key_capture(on_key).headless_runtime(...)` so global
+  shortcuts, bundled fonts, and view logic match production.
 - **Timers:** periodic work goes through `AppSpec::poll` plus `tx.wake_after(..)`. Headless runs
   use the virtual clock, so scripts stay deterministic.
 
