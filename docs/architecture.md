@@ -10,7 +10,7 @@ It targets Linux first (KDE Plasma on Wayland), with macOS and Windows later.
 |---|---|---|---|
 | `crates/wrenn-core` | implemented (library, scanner, queue, search) | Library model and SQLite index, incremental folder scanner and cover cache, play queue, in-memory search index, duration formatting (`.wrenn` playlist format still to add) | no UI, no audio, no platform crates |
 | `crates/wrenn` | exists, placeholder window | The Rune app: views, app state, scenes, interaction scripts | `wrenn-core`, Rune, and the crates below once they exist |
-| `crates/wrenn-audio` | planned | A `Player` trait and its libmpv backend | `wrenn-core` types only |
+| `crates/wrenn-audio` | implemented (libmpv backend) | Object-safe `Player` trait, `PlayerEvent` stream, `MpvPlayer` background thread with gapless playback, CLI `play` example | `wrenn-core` types only (currently none) |
 | `crates/wrenn-platform` | planned | Media keys and system media controls (MPRIS on Linux) | `wrenn-core` types only |
 
 Rules:
@@ -26,7 +26,7 @@ Rules:
 Three threads that pass messages over channels:
 
 - **The UI thread** runs Rune. It never blocks on disk or audio.
-- **The player thread** owns the audio backend and sends position and track-change events.
+- **The player thread** (`wrenn-mpv` in `crates/wrenn-audio`) owns the `libmpv` handle, receives non-blocking commands over an `mpsc` channel, pumps mpv events, and delivers `PlayerEvent` values (loaded duration, throttled position, play/pause, gapless track advances, end-of-playback, errors, volume/mute echoes) via a callback so the UI can wake its event loop. Dropping `MpvPlayer` sends `quit` and joins the thread cleanly.
 - **The scanner thread** indexes music folders in the background and sends library updates.
 
 Update this section when the threads are built.
