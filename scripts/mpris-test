@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Runs wrenn-platform's MPRIS integration tests on an isolated private D-Bus session bus.
+# Never touches the user's real session bus. See docs/platform.md.
+# Usage: scripts/mpris-test
+set -euo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$root"
+
+for tool in dbus-run-session playerctl; do
+  if ! command -v "$tool" >/dev/null 2>&1; then
+    echo "error: required tool '$tool' not found in PATH" >&2
+    exit 1
+  fi
+done
+
+nice -n 19 cargo test -p wrenn-platform --test mpris -j 4 --no-run
+exec env WRENN_MPRIS_PRIVATE_BUS=1 dbus-run-session -- \
+  nice -n 19 cargo test -p wrenn-platform --test mpris -j 4 -- --ignored --test-threads=1 --nocapture

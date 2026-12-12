@@ -14,10 +14,12 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png"]
 libmpv2 = { version = "7.0.1", default-features = false }
 lofty = "0.26"
 rusqlite = { version = "0.44", features = ["bundled"] }
+souvlaki = { version = "0.9", default-features = false, features = ["use_zbus"] }
 tempfile = "3.27"
 thiserror = "2.0"
 unicode-normalization = "0.1"
 walkdir = "2.5"
+zbus = "5"
 
 # Rune's forks. Cargo does not inherit [patch.crates-io] from dependencies, so they live here.
 # Never edit by hand: `rune pins sync --rev <sha>` keeps them on the same rev as Rune.
