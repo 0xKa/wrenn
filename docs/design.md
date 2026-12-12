@@ -13,7 +13,8 @@ designing or styling any UI, and update it when a decision changes.
 | Color scheme | **Graphite** (dark) and **Neutral** (light), with **deep amber** (`#F59E0B`) at medium loudness (below). | Two quiet neutrals let the sheets and cover art breathe, while one loud amber marks playback and selection cleanly. |
 | Typography | **Bricolage Grotesque** (UI & titles) + **Spline Sans Mono** (numbers & times), both bundled OFL. | Expressive, distinctive character that stays consistent across Linux, macOS and Windows; monospace keeps track numbers and durations aligned. |
 | Density | **Compact:** 13 px body, 32 px track rows. | Fits large local libraries cleanly without wasting vertical space. |
-| Narrow windows | **Push-docked side rail ↔ 88 px peeking strip** (below). | Keeps the two-column paper-sheets mental model with zero overlays or scrims, while letting the track table reclaim full 5-column width whenever the rail is tucked. |
+| Narrow windows | **Push-docked side rail ↔ 88 px peeking strip** (680–1080 px). | Keeps the two-column paper-sheets mental model with zero overlays or scrims, while letting the track table reclaim full 5-column width whenever the rail is tucked. |
+| Small windows | **Stacked sheets** (< 680 px, down to ~380 px). | Rotates the same two-sheet paper model from side-by-side into top-to-bottom with zero overlays or scrims. |
 
 ## Layout: paper sheets
 
@@ -51,7 +52,7 @@ Rules for the paper look:
 - **Sheets have small corner radii (about 3 px) and soft shadows,** so they read as paper rather
   than cards.
 
-### Narrow windows (below ~1080 px, down to 900×600)
+### Narrow windows (680–1080 px, e.g. 900×600)
 
 The right-hand now-playing and queue sheets stay docked beside the library sheet with no overlay or
 scrim, toggling between two side-by-side states (automatically tucked below ~1080 px wide, and
@@ -65,6 +66,16 @@ toggleable via a chevron on the sheet or a keyboard shortcut):
 - **Expanded (264 px tightened rail):** the right sheets widen into a compact two-sheet stack
   (168 px cover, full title/artist/album, full seek bar and shuffle/repeat controls, 3-item Up Next
   queue), while the library sheet narrows cleanly beside them and hides the `Album` column.
+
+### Small windows (< 680 px, down to ~380 px, e.g. 420×620)
+
+Below ~680 px wide, the two sheets stack vertically with no overlays or scrims:
+
+- **Top sheet (Now playing):** folded top-right corner, compact horizontal header (`74 px` cover
+  beside title, artist and album), full seek bar, and all five transport controls underneath.
+- **Bottom sheet (Queue / Library):** folder tabs along its top edge switch between `Up next`
+  (queue), `Songs`, `Albums` and `Playlists`, using compact two-line rows (title + artist/album,
+  right-aligned mono duration).
 
 ## Color scheme: Graphite, Neutral and deep amber
 
