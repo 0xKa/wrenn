@@ -24,8 +24,11 @@ Tables:
 | `playlist_entries` | Ordered entries (`(playlist_id, position)`). Stores a nullable `track_id` (`ON DELETE SET NULL`) plus a metadata snapshot (`path`, `title`, `artist`, `album`, `duration_ms`) so entries remain readable if their file disappears. Re-indexing a track at the same path re-links matching null entries automatically. |
 | `settings` | Key/value strings. `music_folders` stores the configured root directories as a JSON string array. |
 
-Batch writes (`upsert_tracks`, `upsert_covers_and_tracks`, `remove_missing_under`, playlist
-mutations) each run in a single transaction. `all_tracks()` loads the entire library in one query.
+Batch writes (`upsert_tracks`, `upsert_covers_and_tracks`, `remove_missing_under`, `remove_folder`,
+playlist mutations) each run in a single transaction. `all_tracks()` loads the entire library in
+one query. `add_folder(root)` and `remove_folder(root)` manage `music_folders`; `remove_folder`
+also removes tracks stored under that folder that are not covered by any remaining folder while
+keeping playlist entries readable with `track_id = NULL`.
 
 ## Scanner (`scanner`)
 
@@ -36,8 +39,9 @@ symlinks) and indexes files whose extension matches (case-insensitively):
 
 ### Safety and incremental rules
 
-- **Missing roots fail safely:** every root must exist and be a directory. If a root is missing
-  (such as an unmounted drive), `scan` returns `Error::Io` without removing that root's tracks.
+- **Missing roots are skipped safely:** if a root does not exist or is not a directory (such as an
+  unmounted drive), `scan` skips that root without deleting its tracks, records it in
+  `ScanReport::skipped_roots`, and still scans all other accessible roots.
 - **Unchanged files are skipped:** each file's `(file_size, mtime)` (with nanosecond `mtime`
   precision) is compared against the database. Matching files are counted as `unchanged` without
   re-reading tags.
@@ -90,6 +94,9 @@ Semantics:
   wraps at both ends (re-shuffling on forward wrap when shuffled, avoiding an immediate repeat of
   the last track when `len > 1`); `Repeat::One` stays on the current track for both `next()` and
   `prev()`.
+- `peek_next()` predicts the next track that `next()` will advance to without mutating the queue,
+  honoring `Repeat::One`, `Repeat::All` wraparound, and shuffled wraparound so gapless `set_next`
+  stays in sync with `Queue::next()`.
 - Enabling shuffle keeps the current track playing at `order[0]` and shuffles every other track
   into `order[1..]` using a seedable `fastrand::Rng`, so no track repeats until all tracks have
   played. Disabling shuffle restores `items` order from the current track onward.

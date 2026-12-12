@@ -347,6 +347,33 @@ impl Queue {
             .collect()
     }
 
+    /// Peeks at the track that [`Queue::next`] will advance to without mutating the queue.
+    ///
+    /// Honors [`Repeat::One`], [`Repeat::All`] wraparound, and shuffled wraparound (using a
+    /// cloned RNG so the returned track matches the subsequent [`Queue::next`] call).
+    pub fn peek_next(&self) -> Option<TrackId> {
+        if self.items.is_empty() {
+            return None;
+        }
+        let Some(pos) = self.order_pos else {
+            return self.order.first().map(|&idx| self.items[idx]);
+        };
+        match self.repeat {
+            Repeat::One => self.current(),
+            Repeat::Off => self.order.get(pos + 1).map(|&idx| self.items[idx]),
+            Repeat::All => {
+                if pos + 1 < self.order.len() {
+                    Some(self.items[self.order[pos + 1]])
+                } else if self.shuffle {
+                    let mut preview = self.clone();
+                    preview.next()
+                } else {
+                    Some(self.items[self.order[0]])
+                }
+            }
+        }
+    }
+
     fn rebuild_order(&mut self, current_item: Option<usize>) {
         let len = self.items.len();
         if len == 0 {
@@ -613,5 +640,37 @@ mod tests {
         assert_eq!(q.upcoming(), tracks(&[20]));
         assert_eq!(q.next(), Some(TrackId(20)));
         assert_eq!(q.next(), None);
+    }
+
+    #[test]
+    fn peek_next_matches_next_across_repeat_and_shuffle() {
+        let mut q = Queue::with_seed(77);
+        assert_eq!(q.peek_next(), None);
+        q.replace(tracks(&[1, 2, 3]), Some(0));
+
+        // Repeat::Off
+        assert_eq!(q.peek_next(), Some(TrackId(2)));
+        assert_eq!(q.next(), Some(TrackId(2)));
+        assert_eq!(q.peek_next(), Some(TrackId(3)));
+        assert_eq!(q.next(), Some(TrackId(3)));
+        assert_eq!(q.peek_next(), None);
+
+        // Repeat::One stays on current track.
+        q.set_repeat(Repeat::One);
+        assert_eq!(q.peek_next(), Some(TrackId(3)));
+        assert_eq!(q.next(), Some(TrackId(3)));
+
+        // Repeat::All wraps around.
+        q.set_repeat(Repeat::All);
+        assert_eq!(q.peek_next(), Some(TrackId(1)));
+        assert_eq!(q.next(), Some(TrackId(1)));
+
+        // Repeat::All + shuffle: peek_next predicts the reshuffled wrap track accurately.
+        q.set_shuffle(true);
+        for _ in 0..10 {
+            let predicted = q.peek_next();
+            let actual = q.next();
+            assert_eq!(predicted, actual);
+        }
     }
 }

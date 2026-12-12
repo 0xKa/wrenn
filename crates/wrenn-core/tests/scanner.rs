@@ -188,23 +188,31 @@ fn scans_fixtures_checks_tags_fallbacks_covers_and_incremental_rescan() {
 }
 
 #[test]
-fn scan_rejects_missing_root_without_deleting_library() {
+fn scan_skips_missing_root_without_deleting_its_tracks_and_scans_others() {
     let tmp = tempfile::tempdir().unwrap();
-    let music_root = tmp.path().join("music");
+    let root_a = tmp.path().join("drive-a");
+    let root_b = tmp.path().join("drive-b");
     let covers_dir = tmp.path().join("covers");
-    copy_dir_recursive(&fixtures_dir(), &music_root);
+    copy_dir_recursive(&fixtures_dir().join("tagged"), &root_a);
+    copy_dir_recursive(&fixtures_dir().join("untagged"), &root_b);
 
     let mut lib = Library::open_in_memory().unwrap();
-    let initial = scan(
-        std::slice::from_ref(&music_root),
+    let initial = scan(std::slice::from_ref(&root_a), &mut lib, &covers_dir, |_| {}).unwrap();
+    assert_eq!(initial.added, 2);
+    assert!(initial.skipped_roots.is_empty());
+
+    // Simulate drive-a being unmounted while drive-b is mounted.
+    fs::remove_dir_all(&root_a).unwrap();
+    let report = scan(
+        &[root_a.clone(), root_b.clone()],
         &mut lib,
         &covers_dir,
         |_| {},
     )
     .unwrap();
-    assert_eq!(initial.added, 6);
-
-    let missing_root = tmp.path().join("unmounted-drive");
-    assert!(scan(&[missing_root], &mut lib, &covers_dir, |_| {}).is_err());
-    assert_eq!(lib.all_tracks().unwrap().len(), 6);
+    assert_eq!(report.skipped_roots, vec![root_a]);
+    assert_eq!(report.added, 2);
+    assert_eq!(report.removed, 0);
+    // Tracks from the unmounted drive-a survive alongside the newly scanned drive-b tracks.
+    assert_eq!(lib.all_tracks().unwrap().len(), 4);
 }

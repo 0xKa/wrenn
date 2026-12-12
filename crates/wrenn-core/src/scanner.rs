@@ -13,7 +13,7 @@ use lofty::probe::Probe;
 use lofty::tag::{Accessor, ItemKey, Tag};
 use walkdir::WalkDir;
 
-use crate::error::{Error, Result};
+use crate::error::Result;
 use crate::library::Library;
 use crate::model::{
     CoverId, CoverInfo, FileState, NewTrack, UNKNOWN_ARTIST, fallback_album, fallback_title,
@@ -59,6 +59,9 @@ pub struct ScanReport {
     pub unchanged: usize,
     /// Number of audio files that could not be read or parsed.
     pub failed: usize,
+    /// Configured roots that were missing or not directories and were skipped without deleting
+    /// their existing tracks.
+    pub skipped_roots: Vec<PathBuf>,
     /// Wall-clock time taken by the scan.
     pub elapsed: Duration,
 }
@@ -78,10 +81,11 @@ pub fn is_supported_audio_path(path: &Path) -> bool {
 ///
 /// Files whose `(file_size, mtime)` match the last scan are skipped without re-reading tags.
 /// Unreadable or corrupt audio files are skipped and counted in [`ScanReport::failed`]. Tracks
-/// previously indexed under any root that are no longer present on disk are removed.
+/// previously indexed under an accessible root that are no longer present on disk are removed.
 ///
-/// Each root must exist and be a directory; if a root is missing (for example, an unmounted
-/// drive), `scan` returns an I/O error instead of deleting that root's tracks.
+/// If a root is missing or not a directory (for example, an unmounted drive), that root is skipped
+/// without deleting its existing tracks, reported in [`ScanReport::skipped_roots`], and the
+/// remaining roots are still scanned.
 pub fn scan(
     roots: &[PathBuf],
     lib: &mut Library,
@@ -91,18 +95,17 @@ pub fn scan(
     let started = Instant::now();
     fs::create_dir_all(covers_dir)?;
 
+    let mut accessible_roots = Vec::with_capacity(roots.len());
+    let mut skipped_roots = Vec::new();
     for root in roots {
-        let meta = fs::metadata(root)?;
-        if !meta.is_dir() {
-            return Err(Error::Io(std::io::Error::new(
-                std::io::ErrorKind::NotADirectory,
-                format!("scan root is not a directory: {}", root.display()),
-            )));
+        match fs::metadata(root) {
+            Ok(meta) if meta.is_dir() => accessible_roots.push(root),
+            _ => skipped_roots.push(root.clone()),
         }
     }
 
     let mut existing_states: HashMap<PathBuf, FileState> = HashMap::new();
-    for root in roots {
+    for root in &accessible_roots {
         existing_states.extend(lib.track_states_under(root)?);
     }
 
@@ -111,7 +114,7 @@ pub fn scan(
     let mut seen_candidates = HashSet::new();
     let mut failed = 0usize;
 
-    for root in roots {
+    for root in &accessible_roots {
         for entry in WalkDir::new(root).follow_links(false) {
             let Ok(entry) = entry else {
                 failed += 1;
@@ -199,7 +202,7 @@ pub fn scan(
     lib.upsert_covers_and_tracks(&covers, &to_upsert)?;
 
     let mut removed = 0usize;
-    for root in roots {
+    for root in &accessible_roots {
         removed += lib.remove_missing_under(root, &seen_candidates)?;
     }
 
@@ -209,6 +212,7 @@ pub fn scan(
         removed,
         unchanged,
         failed,
+        skipped_roots,
         elapsed: started.elapsed(),
     })
 }

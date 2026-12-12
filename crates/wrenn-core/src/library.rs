@@ -665,6 +665,71 @@ impl Library {
         let encoded = encode_json_string_array(&strings);
         self.set_setting(MUSIC_FOLDERS_KEY, &encoded)
     }
+
+    /// Adds `root` to the configured music folders if it is not already present.
+    ///
+    /// Returns `true` if the folder was newly added, or `false` if it was already configured.
+    pub fn add_folder(&mut self, root: &Path) -> Result<bool> {
+        let mut folders = self.music_folders()?;
+        if folders.iter().any(|existing| existing == root) {
+            return Ok(false);
+        }
+        folders.push(root.to_path_buf());
+        self.set_music_folders(&folders)?;
+        Ok(true)
+    }
+
+    /// Removes `root` from the configured music folders and deletes tracks stored under `root`
+    /// that are not covered by any remaining configured folder.
+    ///
+    /// Returns the number of removed tracks. Playlist entries referencing removed tracks keep
+    /// their stored metadata with `track_id` cleared to `None`.
+    pub fn remove_folder(&mut self, root: &Path) -> Result<usize> {
+        let mut folders = self.music_folders()?;
+        folders.retain(|existing| existing != root);
+
+        let mut folder_strings = Vec::with_capacity(folders.len());
+        for folder in &folders {
+            folder_strings.push(path_to_str(folder)?.to_owned());
+        }
+        let encoded = encode_json_string_array(&folder_strings);
+
+        let to_remove: Vec<i64> = {
+            let mut stmt = self.conn.prepare_cached("SELECT id, path FROM tracks")?;
+            let mut rows = stmt.query([])?;
+            let mut ids = Vec::new();
+            while let Some(row) = rows.next()? {
+                let id: i64 = row.get(0)?;
+                let path_str: String = row.get(1)?;
+                let path = Path::new(&path_str);
+                if path.starts_with(root) && !folders.iter().any(|kept| path.starts_with(kept)) {
+                    ids.push(id);
+                }
+            }
+            ids
+        };
+
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![MUSIC_FOLDERS_KEY, encoded],
+        )?;
+        if !to_remove.is_empty() {
+            {
+                let mut delete_track = tx.prepare_cached("DELETE FROM tracks WHERE id = ?1")?;
+                for id in &to_remove {
+                    delete_track.execute(params![id])?;
+                }
+            }
+            tx.execute(
+                "DELETE FROM albums WHERE id NOT IN (SELECT DISTINCT album_id FROM tracks)",
+                [],
+            )?;
+        }
+        tx.commit()?;
+        Ok(to_remove.len())
+    }
 }
 
 fn migrate(conn: &mut Connection) -> Result<()> {
@@ -1157,5 +1222,49 @@ mod tests {
 
         lib.set_music_folders(&[]).unwrap();
         assert!(lib.music_folders().unwrap().is_empty());
+    }
+
+    #[test]
+    fn add_and_remove_folder_updates_settings_and_deletes_only_uncovered_tracks() {
+        let mut lib = Library::open_in_memory().unwrap();
+        let jazz = PathBuf::from("/music/jazz");
+        let rock = PathBuf::from("/music/rock");
+
+        assert!(lib.add_folder(&jazz).unwrap());
+        assert!(!lib.add_folder(&jazz).unwrap());
+        assert!(lib.add_folder(&rock).unwrap());
+        assert_eq!(
+            lib.music_folders().unwrap(),
+            vec![jazz.clone(), rock.clone()]
+        );
+
+        let t1 = sample_track("/music/jazz/a.flac", "Blue", "Miles", "Kind");
+        let t2 = sample_track("/music/rock/b.flac", "Stone", "Stones", "Exile");
+        let t3 = sample_track("/music/jazz-extra/c.flac", "Extra", "Other", "Other");
+        let ids = lib.upsert_tracks(&[t1, t2, t3]).unwrap();
+
+        let pl = lib.create_playlist("Mix").unwrap();
+        let jazz_track = lib.track(ids[0]).unwrap().unwrap();
+        lib.set_playlist_entries(pl.id, &[NewPlaylistEntry::from_track(&jazz_track)])
+            .unwrap();
+
+        let removed = lib.remove_folder(&jazz).unwrap();
+        assert_eq!(removed, 1);
+        assert_eq!(lib.music_folders().unwrap(), vec![rock]);
+
+        let remaining: Vec<String> = lib
+            .all_tracks()
+            .unwrap()
+            .into_iter()
+            .map(|t| t.title)
+            .collect();
+        assert_eq!(remaining, vec!["Extra", "Stone"]);
+        assert_eq!(lib.albums().unwrap().len(), 2);
+
+        // Playlist entry preserves metadata with track_id cleared.
+        let entries = lib.playlist_entries(pl.id).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert!(entries[0].is_missing());
+        assert_eq!(entries[0].title, "Blue");
     }
 }
