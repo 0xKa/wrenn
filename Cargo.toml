@@ -9,6 +9,7 @@ publish = false
 
 [workspace.dependencies]
 blake3 = "1.8"
+fastrand = "2.5"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 lofty = "0.26"
 rusqlite = { version = "0.44", features = ["bundled"] }
