@@ -1,0 +1,491 @@
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver};
+use std::time::{Duration, Instant};
+
+use wrenn_audio::{MpvConfig, MpvPlayer, Player, PlayerEvent};
+
+const TIMEOUT: Duration = Duration::from_secs(5);
+
+fn core_fixture(rel: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../wrenn-core/tests/fixtures")
+        .join(rel)
+}
+
+fn audio_fixture(rel: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(rel)
+}
+
+fn headless_player() -> (MpvPlayer, Receiver<PlayerEvent>) {
+    let (tx, rx) = mpsc::channel();
+    let config = MpvConfig {
+        audio_output: Some("null".to_owned()),
+        ..MpvConfig::default()
+    };
+    let player = MpvPlayer::new(
+        config,
+        Box::new(move |event| {
+            let _ = tx.send(event);
+        }),
+    )
+    .expect("create headless MpvPlayer");
+    (player, rx)
+}
+
+fn wait_for<F>(rx: &Receiver<PlayerEvent>, timeout: Duration, mut pred: F) -> Vec<PlayerEvent>
+where
+    F: FnMut(&PlayerEvent) -> bool,
+{
+    let deadline = Instant::now() + timeout;
+    let mut seen = Vec::new();
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        assert!(
+            !remaining.is_zero(),
+            "timed out waiting for expected event; received so far: {seen:#?}"
+        );
+        match rx.recv_timeout(remaining) {
+            Ok(ev) => {
+                let matched = pred(&ev);
+                seen.push(ev);
+                if matched {
+                    return seen;
+                }
+            }
+            Err(err) => {
+                panic!("channel error ({err}) while waiting for event; received so far: {seen:#?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn player_trait_is_object_safe_and_send() {
+    let (player, _rx) = headless_player();
+    let boxed: Box<dyn Player> = Box::new(player);
+    fn assert_send<T: Send>(_: &T) {}
+    assert_send(&boxed);
+}
+
+#[test]
+fn load_plays_to_ended_with_sane_duration() {
+    let (player, rx) = headless_player();
+    // FLAC fixture with embedded cover PNG exercises `vid=no` + `audio-display=no`.
+    let flac = core_fixture("tagged/01-sunrise.flac");
+    assert!(flac.exists(), "fixture missing: {}", flac.display());
+
+    player.load(&flac, false);
+
+    let events = wait_for(&rx, TIMEOUT, |ev| matches!(ev, PlayerEvent::Ended));
+
+    let loaded_idx = events
+        .iter()
+        .position(|ev| match ev {
+            PlayerEvent::Loaded { path, duration_ms } => {
+                path == &flac && (200..=500).contains(duration_ms)
+            }
+            _ => false,
+        })
+        .unwrap_or_else(|| panic!("expected Loaded with ~300 ms duration, got: {events:#?}"));
+
+    let playing_idx = events
+        .iter()
+        .position(|ev| matches!(ev, PlayerEvent::Playing))
+        .unwrap_or_else(|| panic!("expected Playing event, got: {events:#?}"));
+
+    assert!(
+        loaded_idx < playing_idx,
+        "Loaded should precede Playing; events: {events:#?}"
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|ev| matches!(ev, PlayerEvent::Error { .. })),
+        "unexpected Error event: {events:#?}"
+    );
+}
+
+#[test]
+fn set_next_advances_gaplessly_then_ends() {
+    let (player, rx) = headless_player();
+    let track_a = core_fixture("tagged/01-sunrise.flac");
+    let track_b = core_fixture("tagged/02-cafe.mp3");
+    let track_c = core_fixture("untagged/plain-tone.wav");
+
+    player.load(&track_a, false);
+    player.set_next(Some(&track_b));
+
+    let first_leg = wait_for(
+        &rx,
+        TIMEOUT,
+        |ev| matches!(ev, PlayerEvent::TrackAdvanced { path } if path == &track_b),
+    );
+    assert!(
+        !first_leg.iter().any(|ev| matches!(ev, PlayerEvent::Ended)),
+        "Ended must not fire before gapless advance: {first_leg:#?}"
+    );
+
+    // Queue a third track once mpv advances to track B.
+    player.set_next(Some(&track_c));
+
+    let rest = wait_for(&rx, TIMEOUT, |ev| matches!(ev, PlayerEvent::Ended));
+    assert!(
+        rest.iter()
+            .any(|ev| matches!(ev, PlayerEvent::TrackAdvanced { path } if path == &track_c)),
+        "expected TrackAdvanced to track C, got: {rest:#?}"
+    );
+    assert!(
+        rest.iter()
+            .any(|ev| matches!(ev, PlayerEvent::Loaded { path, .. } if path == &track_b)),
+        "expected Loaded for track B, got: {rest:#?}"
+    );
+    assert!(
+        rest.iter()
+            .any(|ev| matches!(ev, PlayerEvent::Loaded { path, .. } if path == &track_c)),
+        "expected Loaded for track C, got: {rest:#?}"
+    );
+}
+
+#[test]
+fn set_next_can_repeat_same_file_gaplessly() {
+    let (player, rx) = headless_player();
+    let track = core_fixture("untagged/plain-tone.wav");
+
+    player.load(&track, false);
+    player.set_next(Some(&track));
+
+    let events = wait_for(&rx, TIMEOUT, |ev| matches!(ev, PlayerEvent::Ended));
+    assert!(
+        events
+            .iter()
+            .any(|ev| matches!(ev, PlayerEvent::TrackAdvanced { path } if path == &track)),
+        "expected TrackAdvanced for repeated track, got: {events:#?}"
+    );
+    let loaded_count = events
+        .iter()
+        .filter(|ev| matches!(ev, PlayerEvent::Loaded { path, .. } if path == &track))
+        .count();
+    assert_eq!(
+        loaded_count, 2,
+        "expected Loaded twice for repeated track, got: {events:#?}"
+    );
+}
+
+#[test]
+fn set_next_none_clears_preloaded_track() {
+    let (player, rx) = headless_player();
+    let track_a = audio_fixture("tone-3s.ogg");
+    let track_b = core_fixture("untagged/plain-tone.wav");
+
+    player.load(&track_a, false);
+    wait_for(&rx, TIMEOUT, |ev| matches!(ev, PlayerEvent::Playing));
+
+    player.set_next(Some(&track_b));
+    player.set_next(None);
+    // Seek near the end so the test finishes quickly.
+    player.seek(2_750);
+
+    let events = wait_for(&rx, TIMEOUT, |ev| matches!(ev, PlayerEvent::Ended));
+    assert!(
+        !events
+            .iter()
+            .any(|ev| matches!(ev, PlayerEvent::TrackAdvanced { .. })),
+        "cleared next track must not play: {events:#?}"
+    );
+}
+
+#[test]
+fn set_next_replaces_previous_next_track() {
+    let (player, rx) = headless_player();
+    let track_a = audio_fixture("tone-3s.ogg");
+    let track_b = core_fixture("tagged/02-cafe.mp3");
+    let track_c = core_fixture("untagged/plain-tone.wav");
+
+    player.load(&track_a, false);
+    wait_for(&rx, TIMEOUT, |ev| matches!(ev, PlayerEvent::Playing));
+
+    player.set_next(Some(&track_b));
+    player.set_next(Some(&track_c));
+    player.seek(2_750);
+
+    let events = wait_for(&rx, TIMEOUT, |ev| matches!(ev, PlayerEvent::Ended));
+    assert!(
+        events
+            .iter()
+            .any(|ev| matches!(ev, PlayerEvent::TrackAdvanced { path } if path == &track_c)),
+        "expected TrackAdvanced to replacement track C, got: {events:#?}"
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|ev| matches!(ev, PlayerEvent::TrackAdvanced { path } if path == &track_b)),
+        "replaced track B must not play: {events:#?}"
+    );
+}
+
+#[test]
+fn load_replaces_active_track_and_preloaded_next() {
+    let (player, rx) = headless_player();
+    let track_a = audio_fixture("tone-3s.ogg");
+    let track_b = core_fixture("untagged/plain-tone.wav");
+    let track_c = core_fixture("tagged/02-cafe.mp3");
+
+    player.load(&track_a, false);
+    wait_for(&rx, TIMEOUT, |ev| matches!(ev, PlayerEvent::Playing));
+    player.set_next(Some(&track_c));
+
+    // Loading track B must interrupt A and discard preloaded C without emitting Ended for A.
+    player.load(&track_b, false);
+    let events = wait_for(&rx, TIMEOUT, |ev| matches!(ev, PlayerEvent::Ended));
+    assert!(
+        events
+            .iter()
+            .any(|ev| matches!(ev, PlayerEvent::Loaded { path, .. } if path == &track_b)),
+        "expected Loaded for track B, got: {events:#?}"
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|ev| matches!(ev, PlayerEvent::TrackAdvanced { .. })),
+        "discarded track C must not play: {events:#?}"
+    );
+}
+
+#[test]
+fn corrupt_preloaded_next_emits_error_without_track_advanced() {
+    let (player, rx) = headless_player();
+    let valid = core_fixture("untagged/plain-tone.wav");
+    let corrupt = core_fixture("broken/corrupt.mp3");
+
+    player.load(&valid, false);
+    player.set_next(Some(&corrupt));
+
+    let events = wait_for(&rx, TIMEOUT, |ev| matches!(ev, PlayerEvent::Error { .. }));
+    assert!(
+        events
+            .iter()
+            .any(|ev| matches!(ev, PlayerEvent::Error { path, .. } if path == &corrupt)),
+        "expected Error for corrupt next track, got: {events:#?}"
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|ev| matches!(ev, PlayerEvent::TrackAdvanced { .. })),
+        "corrupt next track must not emit TrackAdvanced: {events:#?}"
+    );
+
+    // Player stays usable after a preloaded next track fails.
+    player.load(&valid, false);
+    wait_for(&rx, TIMEOUT, |ev| matches!(ev, PlayerEvent::Ended));
+}
+
+#[test]
+fn seek_emits_position_near_target_playing_and_paused() {
+    let (player, rx) = headless_player();
+    let tone = audio_fixture("tone-3s.ogg");
+    assert!(tone.exists(), "fixture missing: {}", tone.display());
+
+    // Start paused so we can test paused seek first.
+    player.load(&tone, true);
+    let loaded_events = wait_for(&rx, TIMEOUT, |ev| matches!(ev, PlayerEvent::Paused));
+    assert!(
+        loaded_events.iter().any(
+            |ev| matches!(ev, PlayerEvent::Loaded { duration_ms, .. } if (2_800..=3_200).contains(duration_ms))
+        ),
+        "expected ~3000 ms duration, got: {loaded_events:#?}"
+    );
+
+    // Seek while paused.
+    player.seek(1_500);
+    let paused_seek = wait_for(&rx, TIMEOUT, |ev| matches!(ev, PlayerEvent::Position(_)));
+    let pos_ms = paused_seek
+        .iter()
+        .rev()
+        .find_map(|ev| match ev {
+            PlayerEvent::Position(ms) => Some(*ms),
+            _ => None,
+        })
+        .unwrap();
+    assert!(
+        (1_300..=1_750).contains(&pos_ms),
+        "expected paused seek Position near 1500 ms, got {pos_ms} ms"
+    );
+
+    // Resume and seek while playing.
+    player.play();
+    wait_for(&rx, TIMEOUT, |ev| matches!(ev, PlayerEvent::Playing));
+
+    player.seek(2_200);
+    let playing_seek = wait_for(
+        &rx,
+        TIMEOUT,
+        |ev| matches!(ev, PlayerEvent::Position(ms) if (2_000..=2_550).contains(ms)),
+    );
+    assert!(!playing_seek.is_empty());
+}
+
+#[test]
+fn pause_resume_toggle_and_stop() {
+    let (player, rx) = headless_player();
+    let tone = audio_fixture("tone-3s.ogg");
+
+    player.load(&tone, false);
+    wait_for(&rx, TIMEOUT, |ev| matches!(ev, PlayerEvent::Playing));
+
+    player.pause();
+    wait_for(&rx, TIMEOUT, |ev| matches!(ev, PlayerEvent::Paused));
+
+    // While paused, playback must not advance to Ended.
+    let quiet = rx.recv_timeout(Duration::from_millis(350));
+    assert!(
+        !matches!(quiet, Ok(PlayerEvent::Ended)),
+        "paused track should not end"
+    );
+
+    player.toggle();
+    wait_for(&rx, TIMEOUT, |ev| matches!(ev, PlayerEvent::Playing));
+
+    player.toggle();
+    wait_for(&rx, TIMEOUT, |ev| matches!(ev, PlayerEvent::Paused));
+
+    player.play();
+    wait_for(&rx, TIMEOUT, |ev| matches!(ev, PlayerEvent::Playing));
+
+    player.stop();
+    // Stop must not emit Ended; verify player stays usable afterwards.
+    let short = core_fixture("untagged/plain-tone.wav");
+    player.load(&short, false);
+    let events = wait_for(&rx, TIMEOUT, |ev| matches!(ev, PlayerEvent::Ended));
+    assert!(
+        events
+            .iter()
+            .any(|ev| matches!(ev, PlayerEvent::Loaded { path, .. } if path == &short)),
+        "expected Loaded after stop + load, got: {events:#?}"
+    );
+}
+
+#[test]
+fn volume_and_mute_echo_changes() {
+    let (player, rx) = headless_player();
+
+    player.set_volume(65);
+    wait_for(&rx, TIMEOUT, |ev| matches!(ev, PlayerEvent::Volume(65)));
+
+    // Values above 100 are clamped to 100.
+    player.set_volume(150);
+    wait_for(&rx, TIMEOUT, |ev| matches!(ev, PlayerEvent::Volume(100)));
+
+    player.set_muted(true);
+    wait_for(&rx, TIMEOUT, |ev| matches!(ev, PlayerEvent::Muted(true)));
+
+    player.set_muted(false);
+    wait_for(&rx, TIMEOUT, |ev| matches!(ev, PlayerEvent::Muted(false)));
+}
+
+#[test]
+fn position_updates_are_throttled_while_playing() {
+    let (player, rx) = headless_player();
+    let tone = audio_fixture("tone-3s.ogg");
+
+    player.load(&tone, false);
+    wait_for(&rx, TIMEOUT, |ev| matches!(ev, PlayerEvent::Playing));
+
+    let window = Duration::from_millis(900);
+    let start = Instant::now();
+    let mut positions = Vec::new();
+    while start.elapsed() < window {
+        let rem = window.saturating_sub(start.elapsed());
+        if rem.is_zero() {
+            break;
+        }
+        match rx.recv_timeout(rem) {
+            Ok(PlayerEvent::Position(ms)) => positions.push(ms),
+            Ok(_) => {}
+            Err(_) => break,
+        }
+    }
+
+    assert!(
+        !positions.is_empty(),
+        "expected at least one Position event while playing"
+    );
+    // At ~5/sec max over 0.9 s, we expect at most ~6 events (generous bound for timing jitter).
+    assert!(
+        positions.len() <= 7,
+        "Position events were not throttled (got {} in 900 ms): {positions:?}",
+        positions.len()
+    );
+}
+
+#[test]
+fn missing_and_corrupt_files_emit_error_and_player_recovers() {
+    let (player, rx) = headless_player();
+    let missing = Path::new("/nonexistent/wrenn-audio-test-missing-file.flac");
+    let corrupt = core_fixture("broken/corrupt.mp3");
+    let valid = core_fixture("untagged/plain-tone.wav");
+
+    player.load(missing, false);
+    let missing_events = wait_for(&rx, TIMEOUT, |ev| matches!(ev, PlayerEvent::Error { .. }));
+    assert!(
+        missing_events
+            .iter()
+            .any(|ev| matches!(ev, PlayerEvent::Error { path, message } if path == missing && !message.is_empty())),
+        "expected Error for missing file, got: {missing_events:#?}"
+    );
+    assert!(
+        !missing_events
+            .iter()
+            .any(|ev| matches!(ev, PlayerEvent::Ended)),
+        "missing file must not emit Ended: {missing_events:#?}"
+    );
+
+    player.load(&corrupt, false);
+    let corrupt_events = wait_for(&rx, TIMEOUT, |ev| matches!(ev, PlayerEvent::Error { .. }));
+    assert!(
+        corrupt_events
+            .iter()
+            .any(|ev| matches!(ev, PlayerEvent::Error { path, message } if path == &corrupt && !message.is_empty())),
+        "expected Error for corrupt file, got: {corrupt_events:#?}"
+    );
+
+    // Player must not get stuck; loading a valid file afterwards must play to Ended.
+    player.load(&valid, false);
+    let recovery = wait_for(&rx, TIMEOUT, |ev| matches!(ev, PlayerEvent::Ended));
+    assert!(
+        recovery
+            .iter()
+            .any(|ev| matches!(ev, PlayerEvent::Loaded { path, .. } if path == &valid)),
+        "player did not recover after errors: {recovery:#?}"
+    );
+}
+
+#[test]
+fn drop_shuts_down_cleanly_while_playing_and_idle() {
+    // Drop while idle.
+    {
+        let (player, _rx) = headless_player();
+        let start = Instant::now();
+        drop(player);
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "dropping idle player took too long"
+        );
+    }
+
+    // Drop mid-playback.
+    {
+        let (player, rx) = headless_player();
+        let tone = audio_fixture("tone-3s.ogg");
+        player.load(&tone, false);
+        wait_for(&rx, TIMEOUT, |ev| matches!(ev, PlayerEvent::Playing));
+
+        let start = Instant::now();
+        drop(player);
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "dropping playing player took too long"
+        );
+    }
+}

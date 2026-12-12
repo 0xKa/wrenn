@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
-# Generates tiny synthetic audio test fixtures for wrenn-core using ffmpeg.
+# Generates tiny synthetic audio test fixtures for wrenn-core and wrenn-audio using ffmpeg.
 # Usage: scripts/fixtures
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 out="$root/crates/wrenn-core/tests/fixtures"
+audio_out="$root/crates/wrenn-audio/tests/fixtures"
 
-rm -rf "$out"
-mkdir -p "$out/tagged" "$out/folder-cover" "$out/untagged" "$out/broken"
+rm -rf "$out" "$audio_out"
+mkdir -p "$out/tagged" "$out/folder-cover" "$out/untagged" "$out/broken" "$audio_out"
 
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
@@ -100,6 +101,15 @@ for _ in 1 2 3; do
     >> "$out/broken/corrupt.mp3"
 done
 
+# 8. 3-second mono Ogg Vorbis tone for wrenn-audio seek/pause/throttling tests (~10 KB).
+ffmpeg -hide_banner -loglevel error -y \
+  -f lavfi -i "sine=frequency=440:sample_rate=22050:duration=3.0" \
+  -ac 1 -c:a libvorbis -q:a 1 -map_metadata -1 -fflags +bitexact \
+  "$audio_out/tone-3s.ogg"
+
 echo "Generated fixtures under $out:"
 du -sh "$out"
 find "$out" -type f | sort | xargs ls -lh
+echo "Generated fixtures under $audio_out:"
+du -sh "$audio_out"
+find "$audio_out" -type f | sort | xargs ls -lh
