@@ -11,6 +11,7 @@ pub mod library;
 pub mod model;
 pub mod queue;
 pub mod scanner;
+pub mod search;
 
 pub use duration::format_duration;
 pub use error::{Error, Result};
@@ -21,3 +22,4 @@ pub use model::{
 };
 pub use queue::{Queue, Repeat};
 pub use scanner::{SUPPORTED_EXTENSIONS, ScanProgress, ScanReport, is_supported_audio_path, scan};
+pub use search::{SearchIndex, fold_for_search};
