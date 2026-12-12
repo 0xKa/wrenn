@@ -10,6 +10,7 @@ designing or styling any UI, and update it when a decision changes.
 | Overall look | Wrenn's own look, not native Breeze. It follows the system light or dark setting. | One identity on Linux, macOS and Windows, while still respecting the user's theme choice. |
 | App icon | The isometric white paper wren. See `docs/icon.md`. | |
 | Main layout | **Paper sheets** (below). | It carries the origami icon into the whole UI, while keeping a familiar library-plus-player structure. |
+| Color scheme | **Graphite** (dark) and **Neutral** (light), with **deep amber** (`#F59E0B`) at medium loudness (below). | Two quiet neutrals let the sheets and cover art breathe, while one loud amber marks playback and selection cleanly. |
 
 ## Layout: paper sheets
 
@@ -47,9 +48,42 @@ Rules for the paper look:
 - **Sheets have small corner radii (about 3 px) and soft shadows,** so they read as paper rather
   than cards.
 
+## Color scheme: Graphite, Neutral and deep amber
+
+Two neutral palettes — **Graphite** in dark mode and **Neutral** in light mode — paired with one
+loud accent, **deep amber** (`#F59E0B`), at medium loudness. Starting tokens (exact shadow, border
+and tint values will be fine-tuned once rendered in Rune):
+
+| Role | Dark (Graphite) | Light (Neutral) | Notes |
+|---|---|---|---|
+| Desk | `#131313` | `#E8E8E5` | Window background behind the sheets. |
+| Paper | `#242424` | `#FBFBF9` | Sheet surface and active folder tab. |
+| Ink | `#EDEDEA` | `#131313` | Primary text and icons. |
+| Muted ink | `#979795` | `#80807F` | Secondary text, column headers, timestamps, inactive tabs. |
+| Inactive tab / search | `#1C1C1C` | `#F1F1EE` | Sits between desk and paper. |
+| Hairline / divider | `#383838` | `#E6E6E4` | Table header rule and seek track background. |
+| Folded corner | `#3C3C3C` | `#D3D3D0` | The folded triangle on the now-playing sheet. |
+| Row hover | `#2E2E2E` | `#F1F1EF` | Subtle neutral highlight on hovered rows. |
+| Accent | `#F59E0B` | `#F59E0B` | Deep amber. |
+| Accent icon / text | `#F59E0B` | `#96640E` | Darkened in light mode for small icons on paper. |
+| On-accent ink | `#131313` | `#131313` | Icon/glyph color on filled amber controls (play button). |
+| Row selection | `#523F1E` | `#F9E3BB` | Accent mixed into paper (22% dark, 26% light). |
+
+Rules for using amber and elevation:
+
+- **Medium loudness.** Deep amber marks the play/pause button, the active folder tab's top stripe
+  (3 px), the seek bar, active transport toggles (such as repeat), the playing row's left edge bar,
+  and the selected-row tint. The now-playing sheet stays paper rather than solid amber.
+- **No amber body text in light mode.** Raw `#F59E0B` on `#FBFBF9` has too little contrast. In
+  light mode, the playing row uses bold primary ink (`#131313`) with the amber left edge bar, and
+  small accent icons use the darkened amber (`#96640E`). In dark mode, `#F59E0B` reads cleanly on
+  `#242424`.
+- **Dark-mode elevation.** To keep dark sheets reading as layered paper instead of flat cards,
+  Graphite pairs a clear desk-to-paper step (`#131313` to `#242424`) with heavier drop shadows and
+  a faint light edge along each sheet (`#EDEDEA` at ~7% along the top, ~3.5% inner border).
+
 ## Open
 
-- **Colors** in light and dark, and what "paper on a desk" looks like in dark mode.
 - **Typography,** and fixed-width digits for times and durations.
 - **Density:** row height and spacing. The spike used 32 px rows.
 - **UI icon set.**
@@ -72,5 +106,5 @@ layout needs works:
 | Cover placeholder gradients | `El::linear_gradient(angle, stops)` | Works |
 
 **Dark mode needs its own elevation.** With dark paper on a dark desk, the same shadows almost
-disappear, so the sheets only separate by fill color. The color step must solve this, for example
-with a larger paper-to-desk contrast, stronger shadows, or a thin light edge on each sheet.
+disappear, so the sheets only separate by fill color. The Graphite dark palette above addresses this
+with a clear `#131313` → `#242424` step, heavier shadows, and a faint light edge on each sheet.
