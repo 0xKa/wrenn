@@ -11,6 +11,8 @@ designing or styling any UI, and update it when a decision changes.
 | App icon | The isometric white paper wren. See `docs/icon.md`. | |
 | Main layout | **Paper sheets** (below). | It carries the origami icon into the whole UI, while keeping a familiar library-plus-player structure. |
 | Color scheme | **Graphite** (dark) and **Neutral** (light), with **deep amber** (`#F59E0B`) at medium loudness (below). | Two quiet neutrals let the sheets and cover art breathe, while one loud amber marks playback and selection cleanly. |
+| Typography | **Bricolage Grotesque** (UI & titles) + **Spline Sans Mono** (numbers & times), both bundled OFL. | Expressive, distinctive character that stays consistent across Linux, macOS and Windows; monospace keeps track numbers and durations aligned. |
+| Density | **Compact:** 13 px body, 32 px track rows. | Fits large local libraries cleanly without wasting vertical space. |
 
 ## Layout: paper sheets
 
@@ -82,10 +84,29 @@ Rules for using amber and elevation:
   Graphite pairs a clear desk-to-paper step (`#131313` to `#242424`) with heavier drop shadows and
   a faint light edge along each sheet (`#EDEDEA` at ~7% along the top, ~3.5% inner border).
 
+## Typography and density
+
+Bundled OFL fonts loaded via `AppSpec::fonts` so Wrenn renders identically on Linux, macOS and
+Windows:
+
+- **Primary (UI, tables, headings):** **Bricolage Grotesque** (weights 400, 500, 600, 700).
+- **Monospace (numbers & times):** **Spline Sans Mono** (weights 400, 500) — used for track `#`,
+  track and queue durations, seek timestamps, and queue counts.
+
+Starting scale and density (compact):
+
+| Role | Font | Size | Weight | Notes |
+|---|---|---|---|---|
+| Wordmark | Bricolage Grotesque | 16 px | 700 | Tight tracking (`-0.02 em`). |
+| Now-playing title | Bricolage Grotesque | 19 px | 700 | Tight tracking (`-0.02 em`), 1.2 line height. |
+| Folder tabs | Bricolage Grotesque | 13 px | 500 / 700 | 700 on the active tab. |
+| Body / table cells | Bricolage Grotesque | 13 px | 400 / 700 | 700 on the playing track title; 32 px row height. |
+| Section & column headers | Bricolage Grotesque | 11 px | 600 | Uppercase, `+0.05 em` tracking, muted ink. |
+| Secondary metadata | Bricolage Grotesque | 11.5–13 px | 400 | Artist/album subtitles, muted ink. |
+| Numbers & durations | Spline Sans Mono | 11.5–12 px | 400 | Tabular alignment (`'tnum' 1`); right-aligned in time columns. |
+
 ## Open
 
-- **Typography,** and fixed-width digits for times and durations.
-- **Density:** row height and spacing. The spike used 32 px rows.
 - **UI icon set.**
 - **Narrow windows.** The minimum is 900×600, where the right-hand sheets don't fit beside the
   library sheet. They need to collapse, for example into a bottom strip or a slide-in panel.
