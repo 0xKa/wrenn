@@ -1,6 +1,19 @@
-//! Wrenn's core: the music library, the play queue and the `.wrenn` playlist format.
+//! Wrenn's core: the music library, folder scanner, play queue, search index, and helpers.
 //!
-//! This crate has no UI or audio dependencies. Everything here must be testable with plain
-//! `cargo test`.
+//! This crate has no UI, audio, or platform dependencies. Everything here must be testable with
+//! plain `cargo test`.
 
 #![forbid(unsafe_code)]
+
+pub mod duration;
+pub mod error;
+pub mod library;
+pub mod model;
+
+pub use duration::format_duration;
+pub use error::{Error, Result};
+pub use library::Library;
+pub use model::{
+    Album, AlbumId, Artist, CoverId, CoverInfo, FileState, NewPlaylistEntry, NewTrack, Playlist,
+    PlaylistEntry, PlaylistId, Track, TrackId, UNKNOWN_ALBUM, UNKNOWN_ARTIST, UNKNOWN_TITLE,
+};

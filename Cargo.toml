@@ -7,6 +7,11 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 
+[workspace.dependencies]
+rusqlite = { version = "0.44", features = ["bundled"] }
+tempfile = "3.27"
+thiserror = "2.0"
+
 # Rune's forks. Cargo does not inherit [patch.crates-io] from dependencies, so they live here.
 # Never edit by hand: `rune pins sync --rev <sha>` keeps them on the same rev as Rune.
 [patch.crates-io]
