@@ -11,8 +11,8 @@ use rune_kit::{SortDir, SortableState, TableState};
 use wrenn_audio::{Player, PlayerEvent};
 use wrenn_core::{
     Album, AlbumId, Artist, CoverId, ImportReport, NewPlaylistEntry, Playlist, PlaylistEntry,
-    PlaylistId, Queue, Repeat, SearchIndex, Track, TrackId, fold_for_search,
-    is_supported_playlist_path,
+    PlaylistId, Queue, Repeat, SearchIndex, Track, TrackId, TrackSortColumn, fold_for_search,
+    is_supported_playlist_path, sort_track_indices,
 };
 use wrenn_platform::{
     ControlEvent, MediaControls, Metadata as MediaMetadata, Playback as MediaPlayback,
@@ -22,7 +22,8 @@ use crate::demo;
 use crate::paths::{dropped_paths_to_folders, short_folder_label, tilde_path};
 use crate::persistence::{PersistedPlayback, save_playback_state_to_db};
 use crate::worker::{
-    BackendConfig, BackendHandles, BgEvent, LibraryCommand, LibrarySnapshot, spawn_backend,
+    BackendConfig, BackendHandles, BgEvent, LibraryCommand, LibrarySnapshot, PlaylistsSnapshot,
+    PreparedLibrary, spawn_backend,
 };
 
 /// Maximum number of decoded cover images retained in memory at once.
@@ -169,15 +170,20 @@ enum MediaStatusKind {
 
 /// Root UI state for Wrenn.
 pub struct State {
-    // Library data (wrenn-core domain types)
+    // Library data (wrenn-core domain types + precomputed UI lookup tables)
     pub tracks: Vec<Track>,
     pub track_keys: Vec<String>,
+    pub track_durations: Vec<String>,
     pub track_index: HashMap<TrackId, usize>,
     pub track_album: HashMap<TrackId, AlbumId>,
     pub albums: Vec<Album>,
+    pub album_keys: Vec<String>,
+    pub album_search_keys: Vec<String>,
     pub album_index: HashMap<AlbumId, usize>,
     pub album_tracks: HashMap<AlbumId, Vec<usize>>,
     pub artists: Vec<Artist>,
+    pub artist_keys: Vec<String>,
+    pub artist_search_keys: Vec<String>,
     pub artist_tracks: HashMap<String, Vec<usize>>,
     pub playlists: Vec<Playlist>,
     pub playlist_entries: HashMap<PlaylistId, Vec<PlaylistEntry>>,
@@ -203,8 +209,9 @@ pub struct State {
 
     // Play queue & now-playing state
     pub queue: Queue,
-    /// Stable unique keys parallel to `queue.items()` so `SortableList` never sees duplicate keys.
-    pub queue_uids: Vec<String>,
+    /// Stable unique numeric IDs parallel to `queue.items()` so `SortableList` never sees
+    /// duplicate keys while replacing a 50k-track queue allocates zero per-item Strings.
+    pub queue_uids: Vec<u64>,
     next_queue_uid: u64,
     pub qsort: SortableState,
     pub current_track: Option<TrackId>,
@@ -292,12 +299,17 @@ impl State {
         Self {
             tracks: Vec::new(),
             track_keys: Vec::new(),
+            track_durations: Vec::new(),
             track_index: HashMap::new(),
             track_album: HashMap::new(),
             albums: Vec::new(),
+            album_keys: Vec::new(),
+            album_search_keys: Vec::new(),
             album_index: HashMap::new(),
             album_tracks: HashMap::new(),
             artists: Vec::new(),
+            artist_keys: Vec::new(),
+            artist_search_keys: Vec::new(),
             artist_tracks: HashMap::new(),
             playlists: Vec::new(),
             playlist_entries: HashMap::new(),
@@ -433,48 +445,47 @@ impl State {
         playlists: Vec<Playlist>,
         playlist_entries: HashMap<PlaylistId, Vec<PlaylistEntry>>,
     ) {
-        let search_index = SearchIndex::new(&tracks);
-        let track_keys: Vec<String> = tracks.iter().map(|t| format!("t{}", t.id.0)).collect();
-        let mut track_index = HashMap::with_capacity(tracks.len());
-        for (i, t) in tracks.iter().enumerate() {
-            track_index.insert(t.id, i);
-        }
+        let prepared = PreparedLibrary::build(tracks, albums, artists, playlists, playlist_entries);
+        self.apply_prepared_library(prepared);
+    }
 
-        let mut album_index = HashMap::with_capacity(albums.len());
-        let mut album_lookup: HashMap<(&str, &str), AlbumId> = HashMap::with_capacity(albums.len());
-        for (i, a) in albums.iter().enumerate() {
-            album_index.insert(a.id, i);
-            album_lookup.insert((a.title.as_str(), a.album_artist.as_str()), a.id);
-        }
+    /// Installs a pre-indexed [`PreparedLibrary`] built off the UI thread in O(1) time.
+    pub fn apply_prepared_library(&mut self, prepared: PreparedLibrary) {
+        let entry_uids =
+            self.reconcile_playlist_uids(&prepared.playlists, &prepared.playlist_entries);
 
-        let mut track_album = HashMap::with_capacity(tracks.len());
-        let mut album_tracks: HashMap<AlbumId, Vec<usize>> = HashMap::with_capacity(albums.len());
-        let mut artist_tracks: HashMap<String, Vec<usize>> = HashMap::with_capacity(artists.len());
+        self.tracks = prepared.tracks;
+        self.track_keys = prepared.track_keys;
+        self.track_durations = prepared.track_durations;
+        self.track_index = prepared.track_index;
+        self.track_album = prepared.track_album;
+        self.albums = prepared.albums;
+        self.album_keys = prepared.album_keys;
+        self.album_search_keys = prepared.album_search_keys;
+        self.album_index = prepared.album_index;
+        self.album_tracks = prepared.album_tracks;
+        self.artists = prepared.artists;
+        self.artist_keys = prepared.artist_keys;
+        self.artist_search_keys = prepared.artist_search_keys;
+        self.artist_tracks = prepared.artist_tracks;
+        self.playlists = prepared.playlists;
+        self.playlist_entries = prepared.playlist_entries;
+        self.playlist_entry_uids = entry_uids;
+        self.search_index = prepared.search_index;
+        self.recompute();
+    }
 
-        for (i, tr) in tracks.iter().enumerate() {
-            if let Some(&aid) = album_lookup.get(&(tr.album.as_str(), tr.album_artist.as_str())) {
-                track_album.insert(tr.id, aid);
-                album_tracks.entry(aid).or_default().push(i);
-            }
-            artist_tracks.entry(tr.artist.clone()).or_default().push(i);
-        }
-        for list in album_tracks.values_mut() {
-            list.sort_by_key(|&i| {
-                let t = &tracks[i];
-                (
-                    t.disc_no.unwrap_or(1),
-                    t.track_no.unwrap_or(u32::MAX),
-                    t.id.0,
-                )
-            });
-        }
-
+    fn reconcile_playlist_uids(
+        &mut self,
+        playlists: &[Playlist],
+        playlist_entries: &HashMap<PlaylistId, Vec<PlaylistEntry>>,
+    ) -> HashMap<PlaylistId, Vec<String>> {
         let max_pl_id = playlists.iter().map(|p| p.id.0).max().unwrap_or(0);
         if max_pl_id >= self.next_local_playlist_id {
             self.next_local_playlist_id = max_pl_id + 1;
         }
         let mut entry_uids = HashMap::with_capacity(playlist_entries.len());
-        for (&pid, entries) in &playlist_entries {
+        for (&pid, entries) in playlist_entries {
             let unchanged = self.playlist_entries.get(&pid).is_some_and(|old| {
                 old.len() == entries.len()
                     && old
@@ -494,21 +505,28 @@ impl State {
                 entry_uids.insert(pid, uids);
             }
         }
+        entry_uids
+    }
 
-        self.tracks = tracks;
-        self.track_keys = track_keys;
-        self.track_index = track_index;
-        self.track_album = track_album;
-        self.albums = albums;
-        self.album_index = album_index;
-        self.album_tracks = album_tracks;
-        self.artists = artists;
-        self.artist_tracks = artist_tracks;
-        self.playlists = playlists;
-        self.playlist_entries = playlist_entries;
+    /// Updates only playlist state from a lightweight background [`PlaylistsSnapshot`] without
+    /// touching tracks, albums, artists, or the search index.
+    pub fn refresh_playlists(&mut self, pl: PlaylistsSnapshot) {
+        let entry_uids = self.reconcile_playlist_uids(&pl.playlists, &pl.playlist_entries);
+        self.playlists = pl.playlists;
+        self.playlist_entries = pl.playlist_entries;
         self.playlist_entry_uids = entry_uids;
-        self.search_index = search_index;
-        self.recompute();
+
+        if let View::Playlist(pid) = self.view
+            && self.playlist(pid).is_none()
+        {
+            self.view = View::Playlists;
+        }
+
+        let raw_q = self.search.text.trim();
+        let folded_q = fold_for_search(raw_q);
+        let tokens: Vec<&str> = folded_q.split_whitespace().collect();
+        self.recompute_playlists(&tokens);
+        self.recompute_playlist_entries(&tokens);
     }
 
     /// Applies the initial library snapshot loaded from SQLite and restores persisted playback
@@ -520,13 +538,7 @@ impl State {
     ) {
         self.loading = false;
         self.music_folders = snapshot.folders;
-        self.set_library(
-            snapshot.tracks,
-            snapshot.albums,
-            snapshot.artists,
-            snapshot.playlists,
-            snapshot.playlist_entries,
-        );
+        self.apply_prepared_library(snapshot.prepared);
         self.restore_playback(persisted);
     }
 
@@ -538,13 +550,7 @@ impl State {
 
         let selected_keys: Vec<String> = self.table.selected().map(str::to_owned).collect();
 
-        self.set_library(
-            snapshot.tracks,
-            snapshot.albums,
-            snapshot.artists,
-            snapshot.playlists,
-            snapshot.playlist_entries,
-        );
+        self.apply_prepared_library(snapshot.prepared);
 
         // Fall back gracefully if a drilled-in artist/album/playlist disappeared.
         match &self.view {
@@ -745,7 +751,8 @@ impl State {
         self.menu_playlist_entry = None;
     }
 
-    /// Switches to `view`, clears table selection and open overlays, and refreshes cached rows.
+    /// Switches to `view`, clears table selection and open overlays, and refreshes cached rows
+    /// for the newly active view.
     pub fn set_view(&mut self, view: View) {
         self.small_show_queue = false;
         if self.view != view {
@@ -756,7 +763,7 @@ impl State {
             self.new_playlist_seed_tracks.clear();
             self.renaming_playlist = None;
             self.delete_confirm = None;
-            self.recompute();
+            self.recompute_active_view();
         }
     }
 
@@ -771,24 +778,48 @@ impl State {
         self.set_view(target);
     }
 
-    /// Sets the active table sort and recomputes visible tracks.
+    /// Sets the active table sort and re-sorts only the cached visible track rows.
     pub fn set_sort(&mut self, col: String, dir: SortDir) {
         self.sort = Some((col, dir));
-        self.recompute();
+        self.sort_visible_tracks();
     }
 
-    /// Recomputes cached filtered and sorted row vectors. Call only when inputs change.
+    /// Recomputes only the cached visible list needed by the currently active view.
+    fn recompute_active_view(&mut self) {
+        let raw_q = self.search.text.trim().to_owned();
+        let folded_q = fold_for_search(&raw_q);
+        let tokens: Vec<&str> = folded_q.split_whitespace().collect();
+        match self.view {
+            View::Songs | View::Artist(_) | View::Album(_) => {
+                self.recompute_tracks(&raw_q, tokens.is_empty());
+            }
+            View::Artists => self.recompute_artists(&tokens),
+            View::Albums => self.recompute_albums(&tokens),
+            View::Playlists => self.recompute_playlists(&tokens),
+            View::Playlist(_) => self.recompute_playlist_entries(&tokens),
+        }
+    }
+
+    /// Recomputes all cached filtered and sorted row vectors. Call only when search or library
+    /// data changes.
     pub fn recompute(&mut self) {
-        let raw_q = self.search.text.trim();
-        let folded_q = fold_for_search(raw_q);
+        let raw_q = self.search.text.trim().to_owned();
+        let folded_q = fold_for_search(&raw_q);
         let tokens: Vec<&str> = folded_q.split_whitespace().collect();
 
-        // 1. Track list for Songs / Artist / Album views.
-        let mut rows: Vec<usize> = match &self.view {
+        self.recompute_tracks(&raw_q, tokens.is_empty());
+        self.recompute_artists(&tokens);
+        self.recompute_albums(&tokens);
+        self.recompute_playlists(&tokens);
+        self.recompute_playlist_entries(&tokens);
+    }
+
+    fn recompute_tracks(&mut self, raw_q: &str, empty_query: bool) {
+        let rows: Vec<usize> = match &self.view {
             View::Songs => self.search_index.filter(raw_q),
             View::Artist(name) => {
                 let base = self.artist_tracks.get(name).cloned().unwrap_or_default();
-                if tokens.is_empty() {
+                if empty_query {
                     base
                 } else {
                     let hits: HashSet<usize> =
@@ -798,7 +829,7 @@ impl State {
             }
             View::Album(id) => {
                 let base = self.album_tracks.get(id).cloned().unwrap_or_default();
-                if tokens.is_empty() {
+                if empty_query {
                     base
                 } else {
                     let hits: HashSet<usize> =
@@ -808,89 +839,53 @@ impl State {
             }
             View::Artists | View::Albums | View::Playlists | View::Playlist(_) => Vec::new(),
         };
-
-        if let Some((col, dir)) = &self.sort {
-            let tracks = &self.tracks;
-            match col.as_str() {
-                "num" => rows.sort_by(|&a, &b| {
-                    let ka = (
-                        tracks[a].disc_no.unwrap_or(1),
-                        tracks[a].track_no.unwrap_or(u32::MAX),
-                        a,
-                    );
-                    let kb = (
-                        tracks[b].disc_no.unwrap_or(1),
-                        tracks[b].track_no.unwrap_or(u32::MAX),
-                        b,
-                    );
-                    dir.apply(ka.cmp(&kb))
-                }),
-                "title" => rows.sort_by(|&a, &b| {
-                    dir.apply(
-                        tracks[a]
-                            .title
-                            .to_lowercase()
-                            .cmp(&tracks[b].title.to_lowercase()),
-                    )
-                }),
-                "artist" => rows.sort_by(|&a, &b| {
-                    dir.apply(
-                        tracks[a]
-                            .artist
-                            .to_lowercase()
-                            .cmp(&tracks[b].artist.to_lowercase()),
-                    )
-                }),
-                "album" => rows.sort_by(|&a, &b| {
-                    dir.apply(
-                        tracks[a]
-                            .album
-                            .to_lowercase()
-                            .cmp(&tracks[b].album.to_lowercase()),
-                    )
-                }),
-                "time" => rows
-                    .sort_by(|&a, &b| dir.apply(tracks[a].duration_ms.cmp(&tracks[b].duration_ms))),
-                _ => {}
-            }
-        }
         self.visible_tracks = rows;
+        self.sort_visible_tracks();
+    }
 
-        // 2. Artists list.
+    fn sort_visible_tracks(&mut self) {
+        let Some((col, dir)) = &self.sort else {
+            return;
+        };
+        let sort_col = match col.as_str() {
+            "num" => TrackSortColumn::Number,
+            "title" => TrackSortColumn::Title,
+            "artist" => TrackSortColumn::Artist,
+            "album" => TrackSortColumn::Album,
+            "time" => TrackSortColumn::Duration,
+            _ => return,
+        };
+        let descending = matches!(dir, SortDir::Descending);
+        sort_track_indices(&self.tracks, &mut self.visible_tracks, sort_col, descending);
+    }
+
+    fn recompute_artists(&mut self, tokens: &[&str]) {
         self.visible_artists = if tokens.is_empty() {
             (0..self.artists.len()).collect()
         } else {
-            self.artists
+            self.artist_search_keys
                 .iter()
                 .enumerate()
-                .filter(|(_, a)| {
-                    let hay = fold_for_search(&a.name);
-                    tokens.iter().all(|tok| hay.contains(tok))
-                })
+                .filter(|(_, hay)| tokens.iter().all(|tok| hay.contains(tok)))
                 .map(|(i, _)| i)
                 .collect()
         };
+    }
 
-        // 3. Albums grid.
+    fn recompute_albums(&mut self, tokens: &[&str]) {
         self.visible_albums = if tokens.is_empty() {
             (0..self.albums.len()).collect()
         } else {
-            self.albums
+            self.album_search_keys
                 .iter()
                 .enumerate()
-                .filter(|(_, a)| {
-                    let hay = format!(
-                        "{}\0{}",
-                        fold_for_search(&a.title),
-                        fold_for_search(&a.album_artist)
-                    );
-                    tokens.iter().all(|tok| hay.contains(tok))
-                })
+                .filter(|(_, hay)| tokens.iter().all(|tok| hay.contains(tok)))
                 .map(|(i, _)| i)
                 .collect()
         };
+    }
 
-        // 4. Playlists list & active playlist entries.
+    fn recompute_playlists(&mut self, tokens: &[&str]) {
         self.visible_playlists = if tokens.is_empty() {
             (0..self.playlists.len()).collect()
         } else {
@@ -904,7 +899,9 @@ impl State {
                 .map(|(i, _)| i)
                 .collect()
         };
+    }
 
+    fn recompute_playlist_entries(&mut self, tokens: &[&str]) {
         self.visible_playlist_entries = if let View::Playlist(pid) = self.view {
             let entries = self
                 .playlist_entries
@@ -935,10 +932,10 @@ impl State {
 
     // ---- Playback & Queue ------------------------------------------------------------------
 
-    fn alloc_queue_uid(&mut self) -> String {
+    fn alloc_queue_uid(&mut self) -> u64 {
         let uid = self.next_queue_uid;
         self.next_queue_uid += 1;
-        format!("q{uid}")
+        uid
     }
 
     fn alloc_playlist_uid(&mut self) -> String {
@@ -2027,7 +2024,9 @@ impl State {
                 }
                 BgEvent::ScanFinished { snapshot, report } => {
                     self.scan_progress = None;
-                    self.refresh_library(snapshot);
+                    if let Some(snapshot) = snapshot {
+                        self.refresh_library(snapshot);
+                    }
                     if let Some(first_skipped) = report.skipped_roots.first() {
                         let msg = if report.skipped_roots.len() == 1 {
                             format!(
@@ -2046,11 +2045,11 @@ impl State {
                     changed = true;
                 }
                 BgEvent::PlaylistsUpdated {
-                    snapshot,
+                    playlists,
                     open_playlist,
                     toast,
                 } => {
-                    self.refresh_library(snapshot);
+                    self.refresh_playlists(playlists);
                     if let Some(pid) = open_playlist {
                         self.set_view(View::Playlist(pid));
                     }
@@ -2059,8 +2058,8 @@ impl State {
                     }
                     changed = true;
                 }
-                BgEvent::PlaylistImported { snapshot, report } => {
-                    self.refresh_library(snapshot);
+                BgEvent::PlaylistImported { playlists, report } => {
+                    self.refresh_playlists(playlists);
                     self.show_toast(format_import_toast(&report), false);
                     changed = true;
                 }

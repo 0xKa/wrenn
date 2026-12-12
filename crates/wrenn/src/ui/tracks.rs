@@ -7,7 +7,7 @@ use rune::{
     icon, row, text,
 };
 use rune_kit::{Cell, Kit, Table, TableColumn, TableStyle};
-use wrenn_core::{TrackId, format_duration};
+use wrenn_core::TrackId;
 
 use super::menu;
 use crate::icons;
@@ -97,7 +97,8 @@ pub fn table(
                 .sortable(),
         )
         .cell(move |s: &State, i, col_id| {
-            let tr = &s.tracks[s.visible_tracks[i]];
+            let idx = s.visible_tracks[i];
+            let tr = &s.tracks[idx];
             let is_playing = s.current_track == Some(tr.id);
             match col_id {
                 "num" => {
@@ -131,14 +132,13 @@ pub fn table(
                 }
                 "artist" => Cell::text(&tr.artist),
                 "album" => Cell::text(&tr.album),
-                _ => Cell::text(format_duration(tr.duration_ms)).mono().muted(),
+                _ => Cell::text(&s.track_durations[idx]).mono().muted(),
             }
         })
         .row(move |s: &State, i, row_el: El| {
             let idx = s.visible_tracks[i];
             let tr_id = s.tracks[idx].id;
-            let row_key = s.track_keys[idx].clone();
-            let is_selected = s.table.is_selected(&row_key);
+            let is_selected = s.table.is_selected(&s.track_keys[idx]);
             let is_playing = s.current_track == Some(tr_id);
 
             // Pitfall: override kit table hover color (stripe.mix(selected, 0.5)) with Wrenn's hover token.
@@ -158,8 +158,11 @@ pub fn table(
                 });
             }
             r.on_secondary_press(move |s: &mut State, p: PointerPress, _tx: &mut Tx| {
-                if !s.table.is_selected(&row_key) {
-                    s.table.select(row_key.clone());
+                if let Some(&tidx) = s.track_index.get(&tr_id) {
+                    let row_key = &s.track_keys[tidx];
+                    if !s.table.is_selected(row_key) {
+                        s.table.select(row_key.clone());
+                    }
                 }
                 s.menu_track = Some(tr_id);
                 s.menu_playlist_entry = None;
@@ -213,10 +216,7 @@ pub fn compact_list(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> El {
                 let idx = s.visible_tracks[i];
                 let tr = &s.tracks[idx];
                 let tr_id = tr.id;
-                let row_key = s.track_keys[idx].clone();
-                let click_key = row_key.clone();
-                let ctx_key = row_key.clone();
-                let is_selected = s.table.is_selected(&row_key);
+                let is_selected = s.table.is_selected(&s.track_keys[idx]);
                 let is_playing = s.current_track == Some(tr_id);
 
                 let num_cell = if is_playing {
@@ -261,14 +261,19 @@ pub fn compact_list(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> El {
                     .hover_fill(if is_selected { tk.selected } else { tk.hover })
                     .cursor(Cursor::Pointer)
                     .on_press(move |s: &mut State| {
-                        s.table.select(click_key.clone());
+                        if let Some(&tidx) = s.track_index.get(&tr_id) {
+                            s.table.select(s.track_keys[tidx].clone());
+                        }
                     })
                     .on_double_press(move |s: &mut State| {
                         s.play_from_visible(tr_id);
                     })
                     .on_secondary_press(move |s: &mut State, p: PointerPress, _tx: &mut Tx| {
-                        if !s.table.is_selected(&ctx_key) {
-                            s.table.select(ctx_key.clone());
+                        if let Some(&tidx) = s.track_index.get(&tr_id) {
+                            let key = &s.track_keys[tidx];
+                            if !s.table.is_selected(key) {
+                                s.table.select(key.clone());
+                            }
                         }
                         s.menu_track = Some(tr_id);
                         s.menu_playlist_entry = None;
@@ -302,7 +307,7 @@ pub fn compact_list(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> El {
                             ),
                     )
                     .child(
-                        text(format_duration(tr.duration_ms))
+                        text(s.track_durations[idx].as_str())
                             .font(theme::MONO_SM)
                             .color(tk.muted),
                     );

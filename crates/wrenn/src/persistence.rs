@@ -1,5 +1,6 @@
 //! Persistence of playback state (queue, position, volume, mute, shuffle, repeat) in SQLite.
 
+use std::fmt::Write as _;
 use std::path::Path;
 
 use wrenn_core::{Library, Repeat, TrackId};
@@ -35,32 +36,32 @@ impl Default for PersistedPlayback {
 impl PersistedPlayback {
     /// Serializes the snapshot as a compact, human-readable `key=value` block.
     pub fn encode(&self) -> String {
-        let mut out = String::new();
+        let mut out = String::with_capacity(self.queue.len() * 6 + 128);
         out.push_str("queue=");
         for (i, id) in self.queue.iter().enumerate() {
             if i > 0 {
                 out.push(',');
             }
-            out.push_str(&id.0.to_string());
+            let _ = write!(out, "{}", id.0);
         }
         out.push('\n');
 
         out.push_str("index=");
         if let Some(idx) = self.current_index {
-            out.push_str(&idx.to_string());
+            let _ = write!(out, "{idx}");
         }
         out.push('\n');
 
-        out.push_str(&format!("position_ms={}\n", self.position_ms));
-        out.push_str(&format!("volume={}\n", self.volume.min(100)));
-        out.push_str(&format!("muted={}\n", self.muted));
-        out.push_str(&format!("shuffle={}\n", self.shuffle));
+        let _ = writeln!(out, "position_ms={}", self.position_ms);
+        let _ = writeln!(out, "volume={}", self.volume.min(100));
+        let _ = writeln!(out, "muted={}", self.muted);
+        let _ = writeln!(out, "shuffle={}", self.shuffle);
         let repeat = match self.repeat {
             Repeat::Off => "off",
             Repeat::All => "all",
             Repeat::One => "one",
         };
-        out.push_str(&format!("repeat={repeat}\n"));
+        let _ = writeln!(out, "repeat={repeat}");
         out
     }
 

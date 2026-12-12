@@ -975,11 +975,13 @@ mod tests {
 
         // Simulate a rescan snapshot with the same TrackIds intact.
         let snapshot = worker::LibrarySnapshot {
-            tracks: s.tracks.clone(),
-            albums: s.albums.clone(),
-            artists: s.artists.clone(),
-            playlists: s.playlists.clone(),
-            playlist_entries: s.playlist_entries.clone(),
+            prepared: worker::PreparedLibrary::build(
+                s.tracks.clone(),
+                s.albums.clone(),
+                s.artists.clone(),
+                s.playlists.clone(),
+                s.playlist_entries.clone(),
+            ),
             folders: vec![PathBuf::from("/music/main")],
         };
         s.refresh_library(snapshot);

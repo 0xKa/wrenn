@@ -1,10 +1,7 @@
 //! Queue paper sheets across Desktop, Narrow (tucked & expanded), and Small bottom-sheet tab.
 
-use std::borrow::Cow;
-
 use rune::{Align, Cursor, El, Shadow, col, el, icon, row, text};
 use rune_kit::{Kit, SortableItem, SortableList, SortableMove};
-use wrenn_core::format_duration;
 
 use super::cover::cover;
 use crate::icons;
@@ -142,7 +139,6 @@ pub fn narrow_tucked(s: &State, t: &Tokens) -> El {
                 .color(t.muted),
         );
 
-    let upcoming_ids = s.queue.upcoming();
     let mut covers = col()
         .key("queue-peek-covers")
         .w_full()
@@ -151,7 +147,17 @@ pub fn narrow_tucked(s: &State, t: &Tokens) -> El {
         .gap(8.0)
         .center_y();
 
-    if upcoming_ids.is_empty() {
+    let mut peek_count = 0usize;
+    for (idx, tid) in s.queue.upcoming_iter().take(3).enumerate() {
+        let aid = s.album_for_track(tid);
+        let cid = s.track(tid).and_then(|tr| tr.cover.as_ref());
+        covers = covers.child(
+            el().key(format!("queue-peek-art-{idx}"))
+                .child(cover(s, aid, cid, 36.0, 3.0, t)),
+        );
+        peek_count += 1;
+    }
+    if peek_count == 0 {
         covers = covers.pt(6.0).child(
             text("Empty")
                 .key("queue-empty")
@@ -161,15 +167,6 @@ pub fn narrow_tucked(s: &State, t: &Tokens) -> El {
                 .wrap()
                 .align(Align::Center),
         );
-    } else {
-        for (idx, &tid) in upcoming_ids.iter().take(3).enumerate() {
-            let aid = s.album_for_track(tid);
-            let cid = s.track(tid).and_then(|tr| tr.cover.as_ref());
-            covers = covers.child(
-                el().key(format!("queue-peek-art-{idx}"))
-                    .child(cover(s, aid, cid, 36.0, 3.0, t)),
-            );
-        }
     }
 
     let back_sheet = theme::paper_sheet_corners(
@@ -265,7 +262,7 @@ pub fn upcoming_display_count(s: &State) -> usize {
     if s.queue.is_empty() {
         0
     } else {
-        s.queue.upcoming().len()
+        s.queue.upcoming_len()
     }
 }
 
@@ -302,28 +299,36 @@ fn sortable_queue_body(
         .virtual_rows(
             s.queue.len(),
             row_h,
-            |s: &State, i| Cow::Borrowed(s.queue_uids[i].as_str()),
+            |s: &State, i| format!("q{}", s.queue_uids[i]).into(),
             move |s: &State, i| {
                 let tid = s.queue.items()[i];
                 let is_current = s.queue.current_index() == Some(i);
-                let uid = s.queue_uids[i].clone();
-                let (title, subtitle, dur, album_id, cover_id) = match s.track(tid) {
-                    Some(tr) => {
-                        let sub = if show_album_in_sub && !tr.album.is_empty() {
-                            format!("{} · {}", tr.artist, tr.album)
-                        } else {
-                            tr.artist.clone()
-                        };
-                        (
-                            tr.title.clone(),
-                            sub,
-                            tr.duration_ms,
-                            s.album_for_track(tid),
-                            tr.cover.as_ref(),
-                        )
-                    }
-                    None => ("Unknown track".to_owned(), String::new(), 0, None, None),
-                };
+                let uid = format!("q{}", s.queue_uids[i]);
+                let (title, subtitle, dur_label, album_id, cover_id) =
+                    match s.track_index.get(&tid).copied() {
+                        Some(tidx) => {
+                            let tr = &s.tracks[tidx];
+                            let sub = if show_album_in_sub && !tr.album.is_empty() {
+                                format!("{} · {}", tr.artist, tr.album)
+                            } else {
+                                tr.artist.clone()
+                            };
+                            (
+                                tr.title.clone(),
+                                sub,
+                                s.track_durations[tidx].as_str(),
+                                s.album_for_track(tid),
+                                tr.cover.as_ref(),
+                            )
+                        }
+                        None => (
+                            "Unknown track".to_owned(),
+                            String::new(),
+                            "0:00",
+                            None,
+                            None,
+                        ),
+                    };
 
                 let remove_btn = el()
                     .key(format!("q-remove-{uid}"))
@@ -381,11 +386,7 @@ fn sortable_queue_body(
                                     .w_full(),
                             ),
                     )
-                    .child(
-                        text(format_duration(dur))
-                            .font(theme::MONO_SM)
-                            .color(tk.muted),
-                    )
+                    .child(text(dur_label).font(theme::MONO_SM).color(tk.muted))
                     .child(remove_btn);
 
                 if is_current {

@@ -2,6 +2,8 @@
 //!
 //! All colors, shadows, and typography rules follow `docs/design.md`.
 
+use std::sync::OnceLock;
+
 use rune::{Color, El, Shadow, TextStyle};
 use rune_kit::{Kit, PaletteSeed};
 
@@ -101,10 +103,18 @@ pub struct Tokens {
     pub shadow_ambient: Shadow,
 }
 
-/// Returns the design tokens for dark (Graphite) or light (Neutral) mode.
-///
-/// `Color::srgb` converts to linear space and is not `const`, so tokens are constructed on call.
+/// Returns the design tokens for dark (Graphite) or light (Neutral) mode (cached once per theme).
 pub fn tokens(dark: bool) -> Tokens {
+    static DARK: OnceLock<Tokens> = OnceLock::new();
+    static LIGHT: OnceLock<Tokens> = OnceLock::new();
+    if dark {
+        *DARK.get_or_init(|| build_tokens(true))
+    } else {
+        *LIGHT.get_or_init(|| build_tokens(false))
+    }
+}
+
+fn build_tokens(dark: bool) -> Tokens {
     if dark {
         let ink = Color::srgb(0xEDEDEA);
         let black = Color::srgb(0x000000);
@@ -221,8 +231,19 @@ pub fn paper_sheet_corners(el: El, t: &Tokens, corners: [f32; 4]) -> El {
     e
 }
 
-/// Builds a `rune-kit` `Kit` whose semantic palette matches Wrenn's Graphite/Neutral tokens.
-pub fn kit(dark: bool) -> Kit {
+/// Returns the cached `rune-kit` `Kit` whose semantic palette matches Wrenn's Graphite/Neutral
+/// tokens, avoiding rebuilding the palette and OKLab color ramps on every frame.
+pub fn kit(dark: bool) -> &'static Kit {
+    static DARK: OnceLock<Kit> = OnceLock::new();
+    static LIGHT: OnceLock<Kit> = OnceLock::new();
+    if dark {
+        DARK.get_or_init(|| build_kit(true))
+    } else {
+        LIGHT.get_or_init(|| build_kit(false))
+    }
+}
+
+fn build_kit(dark: bool) -> Kit {
     let t = tokens(dark);
     let mut k = Kit::from_palette(PaletteSeed {
         bg: t.paper,

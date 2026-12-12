@@ -12,8 +12,9 @@ use std::time::{Duration, Instant};
 use rune::Waker;
 use wrenn_audio::{MpvConfig, MpvPlayer, Player, PlayerEvent};
 use wrenn_core::{
-    Album, Artist, ImportReport, Library, NewPlaylistEntry, Playlist, PlaylistEntry, PlaylistId,
-    ScanReport, Track, export_playlist_file, import_playlist_file, scan,
+    Album, AlbumId, Artist, ImportReport, Library, NewPlaylistEntry, Playlist, PlaylistEntry,
+    PlaylistId, ScanReport, SearchIndex, Track, TrackId, export_playlist_file, fold_for_search,
+    format_duration, import_playlist_file, scan,
 };
 use wrenn_platform::{Config as MediaControlsConfig, ControlEvent, MediaControls};
 
@@ -23,14 +24,128 @@ use crate::persistence::{PersistedPlayback, load_playback_state, save_playback_s
 /// Minimum interval between `ScanProgress` UI wakeups so large scans keep the UI responsive.
 const PROGRESS_EMIT_INTERVAL: Duration = Duration::from_millis(50);
 
-/// Complete library snapshot loaded from SQLite on the background worker thread.
-pub struct LibrarySnapshot {
+/// Pre-indexed library payload built off the UI thread so applying a 50k-track library snapshot
+/// on the UI thread is O(1) without causing a frame hitch.
+pub struct PreparedLibrary {
     pub tracks: Vec<Track>,
+    pub track_keys: Vec<String>,
+    pub track_durations: Vec<String>,
+    pub track_index: HashMap<TrackId, usize>,
+    pub track_album: HashMap<TrackId, AlbumId>,
     pub albums: Vec<Album>,
+    pub album_keys: Vec<String>,
+    pub album_search_keys: Vec<String>,
+    pub album_index: HashMap<AlbumId, usize>,
+    pub album_tracks: HashMap<AlbumId, Vec<usize>>,
     pub artists: Vec<Artist>,
+    pub artist_keys: Vec<String>,
+    pub artist_search_keys: Vec<String>,
+    pub artist_tracks: HashMap<String, Vec<usize>>,
     pub playlists: Vec<Playlist>,
     pub playlist_entries: HashMap<PlaylistId, Vec<PlaylistEntry>>,
+    pub search_index: SearchIndex,
+}
+
+impl PreparedLibrary {
+    /// Builds all lookup maps, cached keys/durations, and search indices for a library snapshot.
+    pub fn build(
+        tracks: Vec<Track>,
+        albums: Vec<Album>,
+        artists: Vec<Artist>,
+        playlists: Vec<Playlist>,
+        playlist_entries: HashMap<PlaylistId, Vec<PlaylistEntry>>,
+    ) -> Self {
+        let search_index = SearchIndex::new(&tracks);
+        let mut track_keys = Vec::with_capacity(tracks.len());
+        let mut track_durations = Vec::with_capacity(tracks.len());
+        let mut track_index = HashMap::with_capacity(tracks.len());
+        for (i, t) in tracks.iter().enumerate() {
+            track_keys.push(format!("t{}", t.id.0));
+            track_durations.push(format_duration(t.duration_ms));
+            track_index.insert(t.id, i);
+        }
+
+        let mut album_keys = Vec::with_capacity(albums.len());
+        let mut album_search_keys = Vec::with_capacity(albums.len());
+        let mut album_index = HashMap::with_capacity(albums.len());
+        let mut album_lookup: HashMap<(&str, &str), AlbumId> = HashMap::with_capacity(albums.len());
+        for (i, a) in albums.iter().enumerate() {
+            album_keys.push(format!("alb{}", a.id.0));
+            album_search_keys.push(format!(
+                "{}\0{}",
+                fold_for_search(&a.title),
+                fold_for_search(&a.album_artist)
+            ));
+            album_index.insert(a.id, i);
+            album_lookup.insert((a.title.as_str(), a.album_artist.as_str()), a.id);
+        }
+
+        let mut artist_keys = Vec::with_capacity(artists.len());
+        let mut artist_search_keys = Vec::with_capacity(artists.len());
+        for (i, a) in artists.iter().enumerate() {
+            artist_keys.push(format!("ar{i}"));
+            artist_search_keys.push(fold_for_search(&a.name));
+        }
+
+        let mut track_album = HashMap::with_capacity(tracks.len());
+        let mut album_tracks: HashMap<AlbumId, Vec<usize>> = HashMap::with_capacity(albums.len());
+        let mut artist_tracks: HashMap<String, Vec<usize>> = HashMap::with_capacity(artists.len());
+
+        for (i, tr) in tracks.iter().enumerate() {
+            if let Some(&aid) = album_lookup.get(&(tr.album.as_str(), tr.album_artist.as_str())) {
+                track_album.insert(tr.id, aid);
+                album_tracks.entry(aid).or_default().push(i);
+            }
+            if let Some(list) = artist_tracks.get_mut(&tr.artist) {
+                list.push(i);
+            } else {
+                artist_tracks.insert(tr.artist.clone(), vec![i]);
+            }
+        }
+        for list in album_tracks.values_mut() {
+            list.sort_by_key(|&i| {
+                let t = &tracks[i];
+                (
+                    t.disc_no.unwrap_or(1),
+                    t.track_no.unwrap_or(u32::MAX),
+                    t.id.0,
+                )
+            });
+        }
+
+        Self {
+            tracks,
+            track_keys,
+            track_durations,
+            track_index,
+            track_album,
+            albums,
+            album_keys,
+            album_search_keys,
+            album_index,
+            album_tracks,
+            artists,
+            artist_keys,
+            artist_search_keys,
+            artist_tracks,
+            playlists,
+            playlist_entries,
+            search_index,
+        }
+    }
+}
+
+/// Complete pre-indexed library snapshot loaded from SQLite on the background worker thread.
+pub struct LibrarySnapshot {
+    pub prepared: PreparedLibrary,
     pub folders: Vec<PathBuf>,
+}
+
+/// Lightweight playlists-only snapshot used after playlist CRUD or import so large track libraries
+/// are never reloaded from SQLite when only playlists changed.
+pub struct PlaylistsSnapshot {
+    pub playlists: Vec<Playlist>,
+    pub playlist_entries: HashMap<PlaylistId, Vec<PlaylistEntry>>,
 }
 
 /// Messages delivered from background threads (`wrenn-library`, `wrenn-mpv`, `wrenn-audio-init`,
@@ -47,19 +162,20 @@ pub enum BgEvent {
         total: usize,
     },
     ScanFinished {
-        snapshot: LibrarySnapshot,
+        /// `None` when the incremental scan found zero added, updated, or removed tracks.
+        snapshot: Option<LibrarySnapshot>,
         report: ScanReport,
     },
     FoldersUpdated {
         snapshot: LibrarySnapshot,
     },
     PlaylistsUpdated {
-        snapshot: LibrarySnapshot,
+        playlists: PlaylistsSnapshot,
         open_playlist: Option<PlaylistId>,
         toast: Option<String>,
     },
     PlaylistImported {
-        snapshot: LibrarySnapshot,
+        playlists: PlaylistsSnapshot,
         report: ImportReport,
     },
     PlaylistExported {
@@ -232,24 +348,27 @@ fn send_event(tx: &Sender<BgEvent>, waker: &Waker, ev: BgEvent) {
     waker();
 }
 
-fn load_snapshot(lib: &Library) -> wrenn_core::Result<LibrarySnapshot> {
-    let tracks = lib.all_tracks()?;
-    let albums = lib.albums()?;
-    let artists = lib.artists()?;
+fn load_playlists_snapshot(lib: &Library) -> wrenn_core::Result<PlaylistsSnapshot> {
     let playlists = lib.playlists()?;
     let mut playlist_entries = HashMap::with_capacity(playlists.len());
     for pl in &playlists {
         playlist_entries.insert(pl.id, lib.playlist_entries(pl.id)?);
     }
-    let folders = lib.music_folders()?;
-    Ok(LibrarySnapshot {
-        tracks,
-        albums,
-        artists,
+    Ok(PlaylistsSnapshot {
         playlists,
         playlist_entries,
-        folders,
     })
+}
+
+fn load_snapshot(lib: &Library) -> wrenn_core::Result<LibrarySnapshot> {
+    let tracks = lib.all_tracks()?;
+    let albums = lib.albums()?;
+    let artists = lib.artists()?;
+    let pl = load_playlists_snapshot(lib)?;
+    let folders = lib.music_folders()?;
+    let prepared =
+        PreparedLibrary::build(tracks, albums, artists, pl.playlists, pl.playlist_entries);
+    Ok(LibrarySnapshot { prepared, folders })
 }
 
 fn run_scan(
@@ -281,18 +400,38 @@ fn run_scan(
     });
 
     match scan_res {
-        Ok(report) => match load_snapshot(lib) {
-            Ok(snapshot) => {
-                send_event(bg_tx, waker, BgEvent::ScanFinished { snapshot, report });
-            }
-            Err(err) => {
+        Ok(report) => {
+            if report.added == 0 && report.updated == 0 && report.removed == 0 {
                 send_event(
                     bg_tx,
                     waker,
-                    BgEvent::LibraryError(format!("Couldn't reload library: {err}")),
+                    BgEvent::ScanFinished {
+                        snapshot: None,
+                        report,
+                    },
                 );
+                return;
             }
-        },
+            match load_snapshot(lib) {
+                Ok(snapshot) => {
+                    send_event(
+                        bg_tx,
+                        waker,
+                        BgEvent::ScanFinished {
+                            snapshot: Some(snapshot),
+                            report,
+                        },
+                    );
+                }
+                Err(err) => {
+                    send_event(
+                        bg_tx,
+                        waker,
+                        BgEvent::LibraryError(format!("Couldn't reload library: {err}")),
+                    );
+                }
+            }
+        }
         Err(err) => {
             send_event(
                 bg_tx,
@@ -425,26 +564,9 @@ fn run_library_worker(
                 }
                 Ok(pl)
             }) {
-                Ok(pl) => match load_snapshot(&lib) {
-                    Ok(snapshot) => {
-                        send_event(
-                            &bg_tx,
-                            &waker,
-                            BgEvent::PlaylistsUpdated {
-                                snapshot,
-                                open_playlist: open_after.then_some(pl.id),
-                                toast,
-                            },
-                        );
-                    }
-                    Err(err) => {
-                        send_event(
-                            &bg_tx,
-                            &waker,
-                            BgEvent::LibraryError(format!("Couldn't reload library: {err}")),
-                        );
-                    }
-                },
+                Ok(pl) => {
+                    emit_playlists_updated(&lib, &bg_tx, &waker, open_after.then_some(pl.id), toast)
+                }
                 Err(err) => {
                     send_event(
                         &bg_tx,
@@ -510,19 +632,19 @@ fn run_library_worker(
                 }
             }
             LibraryCommand::ImportPlaylist(path) => match import_playlist_file(&mut lib, &path) {
-                Ok(report) => match load_snapshot(&lib) {
-                    Ok(snapshot) => {
+                Ok(report) => match load_playlists_snapshot(&lib) {
+                    Ok(playlists) => {
                         send_event(
                             &bg_tx,
                             &waker,
-                            BgEvent::PlaylistImported { snapshot, report },
+                            BgEvent::PlaylistImported { playlists, report },
                         );
                     }
                     Err(err) => {
                         send_event(
                             &bg_tx,
                             &waker,
-                            BgEvent::LibraryError(format!("Couldn't reload library: {err}")),
+                            BgEvent::LibraryError(format!("Couldn't reload playlists: {err}")),
                         );
                     }
                 },
@@ -560,13 +682,13 @@ fn emit_playlists_updated(
     open_playlist: Option<PlaylistId>,
     toast: Option<String>,
 ) {
-    match load_snapshot(lib) {
-        Ok(snapshot) => {
+    match load_playlists_snapshot(lib) {
+        Ok(playlists) => {
             send_event(
                 bg_tx,
                 waker,
                 BgEvent::PlaylistsUpdated {
-                    snapshot,
+                    playlists,
                     open_playlist,
                     toast,
                 },
@@ -576,7 +698,7 @@ fn emit_playlists_updated(
             send_event(
                 bg_tx,
                 waker,
-                BgEvent::LibraryError(format!("Couldn't reload library: {err}")),
+                BgEvent::LibraryError(format!("Couldn't reload playlists: {err}")),
             );
         }
     }

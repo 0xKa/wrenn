@@ -1,5 +1,7 @@
 //! Virtualized album cover grid and album detail header.
 
+use std::borrow::Cow;
+
 use rune::{Cursor, El, ScrollSpec, col, icon, row, text};
 use wrenn_core::{AlbumId, format_duration};
 
@@ -42,7 +44,7 @@ pub fn grid(s: &State, t: &Tokens, avail_w: f32) -> El {
         s.visible_albums.len(),
         (tile, tile + 46.0),
         // Pitfall: virtual-row keys must be globally unique; album titles repeat, so use IDs.
-        |s: &State, i| format!("alb{}", s.albums[s.visible_albums[i]].id.0).into(),
+        |s: &State, i| Cow::Borrowed(s.album_keys[s.visible_albums[i]].as_str()),
         move |s: &State, i| {
             let a = &s.albums[s.visible_albums[i]];
             let aid = a.id;

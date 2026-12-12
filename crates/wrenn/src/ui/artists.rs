@@ -1,5 +1,7 @@
 //! Artists list view and artist drill-down header.
 
+use std::borrow::Cow;
+
 use rune::{Cursor, El, GrowthSpec, ScrollSpec, col, el, icon, row, text};
 
 use crate::icons;
@@ -45,7 +47,7 @@ pub fn list(s: &State, t: &Tokens) -> El {
         .virtual_rows(
             s.visible_artists.len(),
             42.0,
-            |s: &State, i| format!("ar{}", s.visible_artists[i]).into(),
+            |s: &State, i| Cow::Borrowed(s.artist_keys[s.visible_artists[i]].as_str()),
             move |s: &State, i| {
                 let a = &s.artists[s.visible_artists[i]];
                 let name = a.name.clone();

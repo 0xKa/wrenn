@@ -93,7 +93,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                     .min_h(0.0)
                     .gap(18.0)
                     .child(now_playing::sheet(s, &t, cover_size))
-                    .child(queue::sheet(s, &k, &t));
+                    .child(queue::sheet(s, k, &t));
 
                 row()
                     .key("desk-body")
@@ -103,7 +103,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                     .px(outer_x)
                     .pb(24.0)
                     .gap(col_gap)
-                    .child(library::sheet(s, &k, &t, mode, true, lib_w, &mut layer))
+                    .child(library::sheet(s, k, &t, mode, true, lib_w, &mut layer))
                     .child(right_col)
             }
             LayoutMode::Narrow => {
@@ -134,7 +134,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                         .transition_motion(fade_in, fade_out)
                         .enter_delay(0.06)
                         .child(now_playing::narrow_expanded(s, &t, cover_size))
-                        .child(queue::narrow_expanded(s, &k, &t))
+                        .child(queue::narrow_expanded(s, k, &t))
                 } else {
                     col()
                         .key("rail-tucked")
@@ -157,7 +157,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                     .frame_motion(rail_anim)
                     .child(rail_content);
 
-                let lib_sheet = library::sheet(s, &k, &t, mode, !expanded, lib_w, &mut layer)
+                let lib_sheet = library::sheet(s, k, &t, mode, !expanded, lib_w, &mut layer)
                     .frame_motion(rail_anim)
                     .hold_landing_width();
 
@@ -182,23 +182,23 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .pb(16.0)
                 .gap(12.0)
                 .child(now_playing::small_sheet(s, &t))
-                .child(library::small_sheet(s, &k, &t, win_w, &mut layer)),
+                .child(library::small_sheet(s, k, &t, win_w, &mut layer)),
         }
     };
 
-    folders::popover(s, &k, &t, win_w, &mut layer);
-    playlists::delete_popover(s, &k, &t, win_w, &mut layer);
+    folders::popover(s, k, &t, win_w, &mut layer);
+    playlists::delete_popover(s, k, &t, win_w, &mut layer);
 
     if let Some(notice) = &s.toast {
         let toast = Toast::new("wrenn-toast", notice.message.clone())
             .role(if notice.is_error { "alert" } else { "status" })
             .on_close(|s: &mut State| s.toast = None)
-            .build(&k);
+            .build(k);
         layer.push(
             ToastRegion::new()
                 .toast(toast)
                 .pin(None, None, Some(outer_x), Some(20.0))
-                .build(&k),
+                .build(k),
         );
     }
 
@@ -207,7 +207,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .w_full()
         .h_full()
         .fill(t.desk)
-        .child(desk::header(s, &k, &t, mode, outer_x, win_w))
+        .child(desk::header(s, k, &t, mode, outer_x, win_w))
         .child(main_area);
 
     // Pitfall: attach `on_drop_files` to the outer element returned by `rune_kit::root`, not the
