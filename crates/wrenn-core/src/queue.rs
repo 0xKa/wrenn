@@ -336,15 +336,24 @@ impl Queue {
         }
     }
 
+    /// Returns the number of tracks scheduled to play after the current track (O(1), no allocation).
+    pub fn upcoming_len(&self) -> usize {
+        let start = self.order_pos.map_or(0, |pos| pos + 1);
+        self.order.len().saturating_sub(start)
+    }
+
+    /// Iterates over tracks scheduled to play after the current track in playback order without
+    /// allocating.
+    pub fn upcoming_iter(&self) -> impl Iterator<Item = TrackId> + '_ {
+        let start = self.order_pos.map_or(0, |pos| pos + 1);
+        self.order[start..].iter().map(|&idx| self.items[idx])
+    }
+
     /// Returns the tracks scheduled to play after the current track, in playback order.
     ///
     /// When no track is currently selected, returns all tracks in playback order.
     pub fn upcoming(&self) -> Vec<TrackId> {
-        let start = self.order_pos.map_or(0, |pos| pos + 1);
-        self.order[start..]
-            .iter()
-            .map(|&idx| self.items[idx])
-            .collect()
+        self.upcoming_iter().collect()
     }
 
     /// Peeks at the track that [`Queue::next`] will advance to without mutating the queue.

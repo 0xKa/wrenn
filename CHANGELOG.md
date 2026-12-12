@@ -5,6 +5,9 @@ Wrenn, not how the code changed.
 
 ## Unreleased
 
+- Faster first scan of large music folders by parallelizing tag reading and cover thumbnailing
+  across background worker threads, and smoother sorting and scrolling on 50k-track libraries.
+
 - Playlists end to end: create, rename inline, delete (with confirmation popover), play, and
   drag-to-reorder playlists; save the play queue as a playlist; add tracks via the right-click "Add
   to playlist" submenu (or "New playlist…") and remove entries from playlist views.

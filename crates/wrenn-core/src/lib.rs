@@ -31,4 +31,6 @@ pub use playlist_format::{
 };
 pub use queue::{Queue, Repeat};
 pub use scanner::{SUPPORTED_EXTENSIONS, ScanProgress, ScanReport, is_supported_audio_path, scan};
-pub use search::{SearchIndex, fold_for_search};
+pub use search::{
+    SearchIndex, TrackSortColumn, cmp_ignore_case, fold_for_search, sort_track_indices,
+};

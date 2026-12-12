@@ -4,6 +4,9 @@ use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
+use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use image::codecs::jpeg::JpegEncoder;
@@ -34,6 +37,9 @@ const FOLDER_COVER_NAMES: &[&str] = &[
 
 const MAX_COVER_DIMENSION: u32 = 256;
 const JPEG_QUALITY: u8 = 85;
+
+/// Minimum number of files requiring tag reads before spawning parallel scanner workers.
+const PARALLEL_THRESHOLD: usize = 16;
 
 /// Progress notification emitted during [`scan`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -77,11 +83,40 @@ pub fn is_supported_audio_path(path: &Path) -> bool {
         })
 }
 
+/// Returns the bounded worker thread count used for cold/incremental tag reading: roughly half
+/// the available hardware threads (at least 1) so background scans leave the desktop responsive.
+fn scanner_worker_count(work_len: usize) -> usize {
+    if work_len < PARALLEL_THRESHOLD {
+        return 1;
+    }
+    let cores = thread::available_parallelism()
+        .map(std::num::NonZeroUsize::get)
+        .unwrap_or(2);
+    (cores / 2).max(1).min(work_len)
+}
+
+struct WorkItem {
+    order: usize,
+    path: PathBuf,
+    state: FileState,
+    is_update: bool,
+}
+
+struct WorkOutput {
+    order: usize,
+    path: PathBuf,
+    is_update: bool,
+    result: std::result::Result<NewTrack, String>,
+}
+
 /// Incrementally scans `roots`, updating `lib` and writing cover thumbnails under `covers_dir`.
 ///
-/// Files whose `(file_size, mtime)` match the last scan are skipped without re-reading tags.
-/// Unreadable or corrupt audio files are skipped and counted in [`ScanReport::failed`]. Tracks
-/// previously indexed under an accessible root that are no longer present on disk are removed.
+/// Files whose `(file_size, mtime)` match the last scan are skipped without re-reading tags or
+/// spawning worker threads. Files that need tag reading and cover thumbnailing are processed in
+/// parallel across roughly half the machine's CPU cores, then written to SQLite in a single
+/// transaction. Unreadable or corrupt audio files are skipped and counted in [`ScanReport::failed`].
+/// Tracks previously indexed under an accessible root that are no longer present on disk are
+/// removed.
 ///
 /// If a root is missing or not a directory (for example, an unmounted drive), that root is skipped
 /// without deleting its existing tracks, reported in [`ScanReport::skipped_roots`], and the
@@ -138,17 +173,19 @@ pub fn scan(
     let mut added = 0usize;
     let mut updated = 0usize;
     let mut unchanged = 0usize;
+    let mut scanned = 0usize;
 
-    let mut to_upsert = Vec::new();
-    let mut cover_cache = CoverCache::new(covers_dir);
-
-    for (idx, path) in candidates.into_iter().enumerate() {
+    // Phase 1: fast stat-only check. Unchanged files never touch lofty, image decoding, or worker
+    // threads.
+    let mut work_items = Vec::new();
+    for (order, path) in candidates.into_iter().enumerate() {
         let state = match read_file_state(&path) {
             Ok(state) => state,
             Err(_) => {
                 failed += 1;
+                scanned += 1;
                 progress(ScanProgress {
-                    scanned: idx + 1,
+                    scanned,
                     total,
                     current_path: Some(path),
                 });
@@ -159,8 +196,9 @@ pub fn scan(
         let existing = existing_states.get(&path).copied();
         if existing == Some(state) {
             unchanged += 1;
+            scanned += 1;
             progress(ScanProgress {
-                scanned: idx + 1,
+                scanned,
                 total,
                 current_path: Some(path),
             });
@@ -169,35 +207,116 @@ pub fn scan(
 
         if path.to_str().is_none() {
             failed += 1;
+            scanned += 1;
             progress(ScanProgress {
-                scanned: idx + 1,
+                scanned,
                 total,
                 current_path: Some(path),
             });
             continue;
         }
 
-        match read_track(&path, state, &mut cover_cache) {
-            Ok(track) => {
-                if existing.is_some() {
-                    updated += 1;
-                } else {
-                    added += 1;
-                }
-                to_upsert.push(track);
-            }
-            Err(_) => {
-                failed += 1;
-            }
-        }
-
-        progress(ScanProgress {
-            scanned: idx + 1,
-            total,
-            current_path: Some(path),
+        work_items.push(WorkItem {
+            order,
+            path,
+            state,
+            is_update: existing.is_some(),
         });
     }
 
+    // Phase 2: tag reading and cover thumbnailing (parallelized across ~half the cores when large).
+    let cover_cache = SharedCoverCache::new(covers_dir);
+    let mut indexed: Vec<(usize, NewTrack)> = Vec::with_capacity(work_items.len());
+
+    let workers = scanner_worker_count(work_items.len());
+    if workers <= 1 {
+        for item in work_items {
+            let res = read_track(&item.path, item.state, &cover_cache);
+            match res {
+                Ok(track) => {
+                    if item.is_update {
+                        updated += 1;
+                    } else {
+                        added += 1;
+                    }
+                    indexed.push((item.order, track));
+                }
+                Err(_) => {
+                    failed += 1;
+                }
+            }
+            scanned += 1;
+            progress(ScanProgress {
+                scanned,
+                total,
+                current_path: Some(item.path),
+            });
+        }
+    } else {
+        // Dispatch in directory-local chunks so each worker processes whole albums independently
+        // instead of colliding on the same album's cover lock/OnceLock.
+        let chunk_size = (work_items.len() / (workers * 4)).clamp(16, 64);
+        let next_chunk = AtomicUsize::new(0);
+        let work_slice: &[WorkItem] = &work_items;
+        let covers_ref = &cover_cache;
+        let (tx, rx) = mpsc::channel::<WorkOutput>();
+
+        thread::scope(|scope| {
+            for worker_id in 0..workers {
+                let worker_tx = tx.clone();
+                let next_ref = &next_chunk;
+                let _ = thread::Builder::new()
+                    .name(format!("wrenn-scan-{worker_id}"))
+                    .spawn_scoped(scope, move || {
+                        loop {
+                            let start = next_ref.fetch_add(chunk_size, Ordering::Relaxed);
+                            if start >= work_slice.len() {
+                                break;
+                            }
+                            let end = (start + chunk_size).min(work_slice.len());
+                            for item in &work_slice[start..end] {
+                                let result = read_track(&item.path, item.state, covers_ref);
+                                let _ = worker_tx.send(WorkOutput {
+                                    order: item.order,
+                                    path: item.path.clone(),
+                                    is_update: item.is_update,
+                                    result,
+                                });
+                            }
+                        }
+                    });
+            }
+            drop(tx);
+
+            while let Ok(out) = rx.recv() {
+                match out.result {
+                    Ok(track) => {
+                        if out.is_update {
+                            updated += 1;
+                        } else {
+                            added += 1;
+                        }
+                        indexed.push((out.order, track));
+                    }
+                    Err(_) => {
+                        failed += 1;
+                    }
+                }
+                scanned += 1;
+                progress(ScanProgress {
+                    scanned,
+                    total,
+                    current_path: Some(out.path),
+                });
+            }
+        });
+
+        // Restore deterministic path order before batch SQLite insertion.
+        indexed.sort_unstable_by_key(|(order, _)| *order);
+    }
+
+    // Phase 3: single-transaction SQLite upsert + missing-file cleanup.
+    let to_upsert: Vec<NewTrack> = indexed.into_iter().map(|(_, track)| track).collect();
     let covers = cover_cache.into_recorded_covers();
     lib.upsert_covers_and_tracks(&covers, &to_upsert)?;
 
@@ -239,7 +358,7 @@ fn system_time_to_nanos(time: SystemTime) -> i64 {
 fn read_track(
     path: &Path,
     state: FileState,
-    covers: &mut CoverCache<'_>,
+    covers: &SharedCoverCache<'_>,
 ) -> std::result::Result<NewTrack, String> {
     let probe = Probe::open(path)
         .map_err(|e| e.to_string())?
@@ -381,52 +500,68 @@ fn find_embedded_cover(tagged: &TaggedFile) -> Option<&Picture> {
     tags.iter().find_map(|tag| tag.pictures().first())
 }
 
-struct CoverCache<'a> {
+/// Thread-safe, deduplicating cover cache shared across parallel scanner workers.
+///
+/// Each unique cover hash (and each album folder lookup) is initialized at most once via
+/// `OnceLock`, so distinct covers decode/resize/encode in parallel while tracks sharing the same
+/// artwork never duplicate work or race on temp files.
+struct SharedCoverCache<'a> {
     covers_dir: &'a Path,
-    by_hash: HashMap<CoverId, CoverInfo>,
-    by_folder: HashMap<PathBuf, Option<CoverId>>,
+    by_hash: Mutex<HashMap<CoverId, Arc<OnceLock<Option<CoverInfo>>>>>,
+    by_folder: Mutex<HashMap<PathBuf, Arc<OnceLock<Option<CoverId>>>>>,
+    tmp_seq: AtomicU64,
 }
 
-impl<'a> CoverCache<'a> {
+impl<'a> SharedCoverCache<'a> {
     fn new(covers_dir: &'a Path) -> Self {
         Self {
             covers_dir,
-            by_hash: HashMap::new(),
-            by_folder: HashMap::new(),
+            by_hash: Mutex::new(HashMap::new()),
+            by_folder: Mutex::new(HashMap::new()),
+            tmp_seq: AtomicU64::new(1),
         }
     }
 
-    fn folder_cover(&mut self, dir: &Path) -> Option<CoverId> {
-        if let Some(cached) = self.by_folder.get(dir) {
-            return cached.clone();
-        }
-        let found = find_folder_cover_file(dir)
-            .and_then(|path| fs::read(path).ok())
-            .and_then(|bytes| self.store_bytes(&bytes));
-        self.by_folder.insert(dir.to_path_buf(), found.clone());
-        found
+    fn folder_cover(&self, dir: &Path) -> Option<CoverId> {
+        let slot = {
+            let mut map = self.by_folder.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(existing) = map.get(dir) {
+                Arc::clone(existing)
+            } else {
+                let fresh = Arc::new(OnceLock::new());
+                map.insert(dir.to_path_buf(), Arc::clone(&fresh));
+                fresh
+            }
+        };
+        slot.get_or_init(|| {
+            find_folder_cover_file(dir)
+                .and_then(|path| fs::read(path).ok())
+                .and_then(|bytes| self.store_bytes(&bytes))
+        })
+        .clone()
     }
 
-    fn store_bytes(&mut self, bytes: &[u8]) -> Option<CoverId> {
+    fn store_bytes(&self, bytes: &[u8]) -> Option<CoverId> {
         let hash = blake3::hash(bytes).to_hex().to_string();
         let id = CoverId(hash);
-        if self.by_hash.contains_key(&id) {
-            return Some(id);
-        }
+        let slot = {
+            let mut map = self.by_hash.lock().unwrap_or_else(|e| e.into_inner());
+            Arc::clone(map.entry(id.clone()).or_default())
+        };
+        let info = slot.get_or_init(|| self.decode_and_write_cover(&id, bytes));
+        info.as_ref().map(|c| c.id.clone())
+    }
 
+    fn decode_and_write_cover(&self, id: &CoverId, bytes: &[u8]) -> Option<CoverInfo> {
         let dest = self.covers_dir.join(format!("{}.jpg", id.as_str()));
         if dest.is_file()
             && let Ok((width, height)) = image::image_dimensions(&dest)
         {
-            self.by_hash.insert(
-                id.clone(),
-                CoverInfo {
-                    id: id.clone(),
-                    width,
-                    height,
-                },
-            );
-            return Some(id);
+            return Some(CoverInfo {
+                id: id.clone(),
+                width,
+                height,
+            });
         }
 
         let img = image::load_from_memory(bytes).ok()?;
@@ -438,7 +573,8 @@ impl<'a> CoverCache<'a> {
         let rgb = thumb.to_rgb8();
         let (width, height) = (rgb.width(), rgb.height());
 
-        let tmp_path = self.covers_dir.join(format!(".{}.tmp", id.as_str()));
+        let seq = self.tmp_seq.fetch_add(1, Ordering::Relaxed);
+        let tmp_path = self.covers_dir.join(format!(".{}.{seq}.tmp", id.as_str()));
         let write_result = (|| -> std::result::Result<(), Box<dyn std::error::Error>> {
             let file = File::create(&tmp_path)?;
             let mut writer = BufWriter::new(file);
@@ -454,19 +590,21 @@ impl<'a> CoverCache<'a> {
             return None;
         }
 
-        self.by_hash.insert(
-            id.clone(),
-            CoverInfo {
-                id: id.clone(),
-                width,
-                height,
-            },
-        );
-        Some(id)
+        Some(CoverInfo {
+            id: id.clone(),
+            width,
+            height,
+        })
     }
 
     fn into_recorded_covers(self) -> Vec<CoverInfo> {
-        self.by_hash.into_values().collect()
+        let map = self.by_hash.into_inner().unwrap_or_else(|e| e.into_inner());
+        let mut covers: Vec<CoverInfo> = map
+            .into_values()
+            .filter_map(|slot| slot.get().and_then(Clone::clone))
+            .collect();
+        covers.sort_by(|a, b| a.id.cmp(&b.id));
+        covers
     }
 }
 
@@ -515,5 +653,17 @@ mod tests {
         assert!(!is_supported_audio_path(Path::new("cover.jpg")));
         assert!(!is_supported_audio_path(Path::new("notes.txt")));
         assert!(!is_supported_audio_path(Path::new("no_extension")));
+    }
+
+    #[test]
+    fn worker_count_stays_inline_for_small_batches_and_bounded_for_large() {
+        assert_eq!(scanner_worker_count(0), 1);
+        assert_eq!(scanner_worker_count(10), 1);
+        let large = scanner_worker_count(1_000);
+        let cores = thread::available_parallelism()
+            .map(std::num::NonZeroUsize::get)
+            .unwrap_or(2);
+        assert!(large >= 1);
+        assert!(large <= (cores / 2).max(1));
     }
 }

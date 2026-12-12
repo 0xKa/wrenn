@@ -22,7 +22,7 @@ use lofty::picture::{MimeType, Picture, PictureType};
 use lofty::probe::Probe;
 use lofty::tag::{Accessor, ItemKey, TagExt};
 use rusqlite::{Connection, params};
-use wrenn_core::{Library, SearchIndex, Track, scan};
+use wrenn_core::{Library, SearchIndex, TrackSortColumn, scan, sort_track_indices};
 
 const DEFAULT_SCAN_FILES: usize = 2_000;
 const COVER_COUNT: usize = 1_000;
@@ -469,53 +469,20 @@ fn bench_db(label: &str, db_path: &Path) {
         fmt_dur(t_filter_diacritic)
     );
 
-    for col in ["num", "title", "artist", "album", "time"] {
+    for (label, col) in [
+        ("num", TrackSortColumn::Number),
+        ("title", TrackSortColumn::Title),
+        ("artist", TrackSortColumn::Artist),
+        ("album", TrackSortColumn::Album),
+        ("time", TrackSortColumn::Duration),
+    ] {
         let base: Vec<usize> = (0..tracks.len()).collect();
         let t_sort = median_of(5, || {
             let mut rows = base.clone();
-            sort_tracks_baseline(&tracks, &mut rows, col);
+            sort_track_indices(&tracks, &mut rows, col, false);
             std::hint::black_box(rows);
         });
-        println!("  sort({col:<6})         : {}", fmt_dur(t_sort));
-    }
-}
-
-/// Baseline sort mirroring `crates/wrenn/src/state.rs::State::recompute` before optimization.
-fn sort_tracks_baseline(tracks: &[Track], rows: &mut [usize], col: &str) {
-    match col {
-        "num" => rows.sort_by(|&a, &b| {
-            let ka = (
-                tracks[a].disc_no.unwrap_or(1),
-                tracks[a].track_no.unwrap_or(u32::MAX),
-                a,
-            );
-            let kb = (
-                tracks[b].disc_no.unwrap_or(1),
-                tracks[b].track_no.unwrap_or(u32::MAX),
-                b,
-            );
-            ka.cmp(&kb)
-        }),
-        "title" => rows.sort_by(|&a, &b| {
-            tracks[a]
-                .title
-                .to_lowercase()
-                .cmp(&tracks[b].title.to_lowercase())
-        }),
-        "artist" => rows.sort_by(|&a, &b| {
-            tracks[a]
-                .artist
-                .to_lowercase()
-                .cmp(&tracks[b].artist.to_lowercase())
-        }),
-        "album" => rows.sort_by(|&a, &b| {
-            tracks[a]
-                .album
-                .to_lowercase()
-                .cmp(&tracks[b].album.to_lowercase())
-        }),
-        "time" => rows.sort_by(|&a, &b| tracks[a].duration_ms.cmp(&tracks[b].duration_ms)),
-        _ => {}
+        println!("  sort({label:<6})         : {}", fmt_dur(t_sort));
     }
 }
 

@@ -407,10 +407,12 @@ impl Library {
 
     /// Returns all artists with their distinct album count and track count.
     pub fn artists(&self) -> Result<Vec<Artist>> {
+        // Unary `+artist` avoids scanning the non-covering `idx_tracks_artist` index (which
+        // otherwise causes one random table lookup per track to fetch `album_id`).
         let mut stmt = self.conn.prepare_cached(
             "SELECT artist, COUNT(DISTINCT album_id), COUNT(*)
              FROM tracks
-             GROUP BY artist
+             GROUP BY +artist
              ORDER BY artist COLLATE NOCASE",
         )?;
         let rows = stmt.query_map([], |row| {

@@ -41,6 +41,20 @@ symlinks) and indexes files whose extension matches (case-insensitively):
 
 `flac`, `mp3`, `opus`, `ogg`, `oga`, `m4a`, `mp4`, `aac`, `wav`, `aiff`, `ape`, `wv`.
 
+Scanning runs in three phases:
+
+1. **Walk & stat:** walks accessible roots and compares each file's `(file_size, mtime)` against
+   SQLite. Unchanged files are counted immediately without reading tags or spawning worker threads.
+2. **Parallel tag & cover extraction:** when at least 16 files need indexing, tag reading (`lofty`)
+   and cover thumbnailing (`image` + `blake3`) run across a scoped pool of `wrenn-scan-*` threads
+   capped at roughly half the machine's cores (`(available_parallelism / 2).max(1)`) so the user's
+   desktop stays responsive. Cover hashing and folder-cover lookups are deduplicated per hash/folder
+   via `OnceLock` so shared album art is decoded once, while distinct covers process in parallel.
+   Progress callbacks are emitted on the calling thread via an `mpsc` channel as files finish.
+3. **Batched SQLite write:** newly indexed/updated tracks are sorted back into deterministic path
+   order and upserted with their covers in a single SQLite transaction, followed by removing
+   missing files under accessible roots.
+
 ### Safety and incremental rules
 
 - **Missing roots are skipped safely:** if a root does not exist or is not a directory (such as an
