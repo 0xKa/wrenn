@@ -1,0 +1,210 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use wrenn_core::{Library, ScanProgress, UNKNOWN_ARTIST, scan};
+
+fn fixtures_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
+}
+
+fn copy_dir_recursive(src: &Path, dst: &Path) {
+    fs::create_dir_all(dst).unwrap();
+    for entry in fs::read_dir(src).unwrap() {
+        let entry = entry.unwrap();
+        let src_path = entry.path();
+        let dst_path = dst.join(entry.file_name());
+        if src_path.is_dir() {
+            copy_dir_recursive(&src_path, &dst_path);
+        } else {
+            fs::copy(&src_path, &dst_path).unwrap();
+        }
+    }
+}
+
+#[test]
+fn scans_fixtures_checks_tags_fallbacks_covers_and_incremental_rescan() {
+    let tmp = tempfile::tempdir().unwrap();
+    let music_root = tmp.path().join("music");
+    let covers_dir = tmp.path().join("covers");
+    let db_path = tmp.path().join("library.db");
+
+    copy_dir_recursive(&fixtures_dir(), &music_root);
+
+    let mut lib = Library::open(&db_path).unwrap();
+    let mut progress_events: Vec<ScanProgress> = Vec::new();
+
+    let report = scan(
+        std::slice::from_ref(&music_root),
+        &mut lib,
+        &covers_dir,
+        |p| {
+            progress_events.push(p);
+        },
+    )
+    .unwrap();
+
+    // 6 valid audio files (flac, mp3, ogg, opus, m4a, wav) + 1 corrupt.mp3.
+    assert_eq!(report.added, 6);
+    assert_eq!(report.updated, 0);
+    assert_eq!(report.removed, 0);
+    assert_eq!(report.unchanged, 0);
+    assert_eq!(report.failed, 1);
+    assert_eq!(progress_events.len(), 7);
+    assert_eq!(progress_events.last().unwrap().scanned, 7);
+    assert_eq!(progress_events.last().unwrap().total, 7);
+
+    let tracks = lib.all_tracks().unwrap();
+    assert_eq!(tracks.len(), 6);
+
+    let find_by_file = |name: &str| {
+        tracks
+            .iter()
+            .find(|t| t.path.file_name().and_then(|n| n.to_str()) == Some(name))
+            .unwrap_or_else(|| panic!("missing track {name}"))
+    };
+
+    // 1. Tagged FLAC with embedded cover.
+    let sunrise = find_by_file("01-sunrise.flac");
+    assert_eq!(sunrise.title, "Sunrise");
+    assert_eq!(sunrise.artist, "The Wrens");
+    assert_eq!(sunrise.album, "Morning Songs");
+    assert_eq!(sunrise.album_artist, "The Wrens");
+    assert_eq!(sunrise.track_no, Some(1));
+    assert_eq!(sunrise.disc_no, Some(1));
+    assert_eq!(sunrise.year, Some(2023));
+    assert_eq!(sunrise.genre.as_deref(), Some("Indie"));
+    assert!(sunrise.duration_ms >= 200 && sunrise.duration_ms <= 500);
+    let embedded_cover = sunrise
+        .cover
+        .as_ref()
+        .expect("FLAC should have embedded cover");
+
+    // 2. Tagged MP3 with diacritics and identical embedded cover -> deduped to same CoverId!
+    let cafe = find_by_file("02-cafe.mp3");
+    assert_eq!(cafe.title, "Café");
+    assert_eq!(cafe.artist, "Björk & Friends");
+    assert_eq!(cafe.album, "Morning Songs");
+    assert_eq!(cafe.album_artist, "The Wrens");
+    assert_eq!(cafe.track_no, Some(2));
+    assert_eq!(cafe.year, Some(2023));
+    assert_eq!(cafe.cover.as_ref(), Some(embedded_cover));
+
+    // 3 & 4. Ogg + Opus picking up folder-cover/cover.jpg, album_artist falling back to artist.
+    let rain = find_by_file("01-rain.ogg");
+    let wind = find_by_file("02-wind.opus");
+    assert_eq!(rain.title, "Rain");
+    assert_eq!(rain.artist, "Cloudy");
+    assert_eq!(rain.album, "Grey Sky");
+    assert_eq!(rain.album_artist, "Cloudy");
+    assert_eq!(rain.year, Some(2021));
+    assert_eq!(wind.title, "Wind");
+    assert_eq!(wind.artist, "Cloudy");
+    let folder_cover = rain
+        .cover
+        .as_ref()
+        .expect("ogg should use folder cover.jpg");
+    assert_eq!(wind.cover.as_ref(), Some(folder_cover));
+    assert_ne!(folder_cover, embedded_cover);
+
+    // Verify cover thumbnails on disk: exactly 2 unique JPEG files, both <= 256x256.
+    let cover_files: Vec<PathBuf> = fs::read_dir(&covers_dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    assert_eq!(cover_files.len(), 2);
+
+    let folder_thumb_path = covers_dir.join(format!("{}.jpg", folder_cover.as_str()));
+    let (w, h) = image::image_dimensions(&folder_thumb_path).unwrap();
+    assert!(w <= 256 && h <= 256, "expected <= 256x256, got {w}x{h}");
+    assert_eq!(w, 256); // 320x200 scaled down preserving aspect ratio -> 256x160.
+    assert_eq!(h, 160);
+
+    // 5 & 6. Untagged M4A & WAV -> title from file stem, album from parent folder, artist fallback.
+    let mystery = find_by_file("mystery-song.m4a");
+    assert_eq!(mystery.title, "mystery-song");
+    assert_eq!(mystery.album, "untagged");
+    assert_eq!(mystery.artist, UNKNOWN_ARTIST);
+    assert_eq!(mystery.album_artist, UNKNOWN_ARTIST);
+    assert!(mystery.cover.is_none());
+
+    let plain = find_by_file("plain-tone.wav");
+    assert_eq!(plain.title, "plain-tone");
+    assert_eq!(plain.album, "untagged");
+    assert_eq!(plain.artist, UNKNOWN_ARTIST);
+    assert!(plain.duration_ms >= 200 && plain.duration_ms <= 500);
+
+    // Albums: Morning Songs (2 tracks), Grey Sky (2 tracks), untagged (2 tracks).
+    let albums = lib.albums().unwrap();
+    assert_eq!(albums.len(), 3);
+
+    // Incremental rescan with no changes: 6 unchanged, 0 added/updated/removed, 1 failed.
+    let second = scan(
+        std::slice::from_ref(&music_root),
+        &mut lib,
+        &covers_dir,
+        |_| {},
+    )
+    .unwrap();
+    assert_eq!(second.added, 0);
+    assert_eq!(second.updated, 0);
+    assert_eq!(second.removed, 0);
+    assert_eq!(second.unchanged, 6);
+    assert_eq!(second.failed, 1);
+
+    // Modify one file (replace plain-tone.wav with a copy of 01-sunrise.flac? Better: append a
+    // trailing metadata byte or copy a valid file over plain-tone.wav with different size) and
+    // delete another file (mystery-song.m4a), then add a new file.
+    let deleted_path = music_root.join("untagged/mystery-song.m4a");
+    fs::remove_file(&deleted_path).unwrap();
+
+    // Overwrite plain-tone.wav with a slightly larger valid copy by duplicating its content?
+    // Simpler: copy 01-rain.ogg over a new path AND rewrite plain-tone.wav with a modified RIFF
+    // or copy 02-wind.opus's bytes? Better: copy 01-sunrise.flac to plain-tone.flac, and update
+    // plain-tone.wav's mtime & size by appending a valid WAV padding chunk (JUNK chunk, 8 bytes).
+    let wav_path = music_root.join("untagged/plain-tone.wav");
+    let mut wav_bytes = fs::read(&wav_path).unwrap();
+    // Append an 8-byte JUNK chunk ("JUNK" + size=0) and update RIFF header size.
+    wav_bytes.extend_from_slice(b"JUNK\x00\x00\x00\x00");
+    let new_riff_size = u32::try_from(wav_bytes.len() - 8).unwrap();
+    wav_bytes[4..8].copy_from_slice(&new_riff_size.to_le_bytes());
+    fs::write(&wav_path, &wav_bytes).unwrap();
+
+    let extra_path = music_root.join("untagged/extra-copy.ogg");
+    fs::copy(music_root.join("folder-cover/01-rain.ogg"), &extra_path).unwrap();
+
+    let third = scan(
+        std::slice::from_ref(&music_root),
+        &mut lib,
+        &covers_dir,
+        |_| {},
+    )
+    .unwrap();
+    assert_eq!(third.added, 1);
+    assert_eq!(third.updated, 1);
+    assert_eq!(third.removed, 1);
+    assert_eq!(third.unchanged, 4);
+    assert_eq!(third.failed, 1);
+    assert_eq!(lib.all_tracks().unwrap().len(), 6);
+}
+
+#[test]
+fn scan_rejects_missing_root_without_deleting_library() {
+    let tmp = tempfile::tempdir().unwrap();
+    let music_root = tmp.path().join("music");
+    let covers_dir = tmp.path().join("covers");
+    copy_dir_recursive(&fixtures_dir(), &music_root);
+
+    let mut lib = Library::open_in_memory().unwrap();
+    let initial = scan(
+        std::slice::from_ref(&music_root),
+        &mut lib,
+        &covers_dir,
+        |_| {},
+    )
+    .unwrap();
+    assert_eq!(initial.added, 6);
+
+    let missing_root = tmp.path().join("unmounted-drive");
+    assert!(scan(&[missing_root], &mut lib, &covers_dir, |_| {}).is_err());
+    assert_eq!(lib.all_tracks().unwrap().len(), 6);
+}

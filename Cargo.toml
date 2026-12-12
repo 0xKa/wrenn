@@ -8,9 +8,13 @@ edition = "2024"
 publish = false
 
 [workspace.dependencies]
+blake3 = "1.8"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+lofty = "0.26"
 rusqlite = { version = "0.44", features = ["bundled"] }
 tempfile = "3.27"
 thiserror = "2.0"
+walkdir = "2.5"
 
 # Rune's forks. Cargo does not inherit [patch.crates-io] from dependencies, so they live here.
 # Never edit by hand: `rune pins sync --rev <sha>` keeps them on the same rev as Rune.

@@ -9,6 +9,7 @@ pub mod duration;
 pub mod error;
 pub mod library;
 pub mod model;
+pub mod scanner;
 
 pub use duration::format_duration;
 pub use error::{Error, Result};
@@ -17,3 +18,4 @@ pub use model::{
     Album, AlbumId, Artist, CoverId, CoverInfo, FileState, NewPlaylistEntry, NewTrack, Playlist,
     PlaylistEntry, PlaylistId, Track, TrackId, UNKNOWN_ALBUM, UNKNOWN_ARTIST, UNKNOWN_TITLE,
 };
+pub use scanner::{SUPPORTED_EXTENSIONS, ScanProgress, ScanReport, is_supported_audio_path, scan};
