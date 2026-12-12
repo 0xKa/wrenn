@@ -13,6 +13,7 @@ designing or styling any UI, and update it when a decision changes.
 | Color scheme | **Graphite** (dark) and **Neutral** (light), with **deep amber** (`#F59E0B`) at medium loudness (below). | Two quiet neutrals let the sheets and cover art breathe, while one loud amber marks playback and selection cleanly. |
 | Typography | **Bricolage Grotesque** (UI & titles) + **Spline Sans Mono** (numbers & times), both bundled OFL. | Expressive, distinctive character that stays consistent across Linux, macOS and Windows; monospace keeps track numbers and durations aligned. |
 | Density | **Compact:** 13 px body, 32 px track rows. | Fits large local libraries cleanly without wasting vertical space. |
+| Narrow windows | **Push-docked side rail ↔ 88 px peeking strip** (below). | Keeps the two-column paper-sheets mental model with zero overlays or scrims, while letting the track table reclaim full 5-column width whenever the rail is tucked. |
 
 ## Layout: paper sheets
 
@@ -49,6 +50,21 @@ Rules for the paper look:
 - **One folded corner,** on the now-playing sheet. It marks what is playing.
 - **Sheets have small corner radii (about 3 px) and soft shadows,** so they read as paper rather
   than cards.
+
+### Narrow windows (below ~1080 px, down to 900×600)
+
+The right-hand now-playing and queue sheets stay docked beside the library sheet with no overlay or
+scrim, toggling between two side-by-side states (automatically tucked below ~1080 px wide, and
+toggleable via a chevron on the sheet or a keyboard shortcut):
+
+- **Tucked (88 px peeking sheets, default below ~1080 px):** the right sheets narrow to a pair of
+  peeking edges flush against the right side of the window (amber left edge on Now Playing, cover
+  thumbnail, progress bar and timestamps, play/pause + prev/next; upcoming cover stack on Queue).
+  The library sheet expands to show all 5 track-table columns (`#`, `Title`, `Artist`, `Album`,
+  `Time`).
+- **Expanded (264 px tightened rail):** the right sheets widen into a compact two-sheet stack
+  (168 px cover, full title/artist/album, full seek bar and shuffle/repeat controls, 3-item Up Next
+  queue), while the library sheet narrows cleanly beside them and hides the `Album` column.
 
 ## Color scheme: Graphite, Neutral and deep amber
 
@@ -108,8 +124,6 @@ Starting scale and density (compact):
 ## Open
 
 - **UI icon set.**
-- **Narrow windows.** The minimum is 900×600, where the right-hand sheets don't fit beside the
-  library sheet. They need to collapse, for example into a bottom strip or a slide-in panel.
 
 ## What Rune can draw for this layout
 
