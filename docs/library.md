@@ -1,17 +1,21 @@
 # Library, scanner, queue, and search (`wrenn-core`)
 
 `crates/wrenn-core` holds Wrenn's pure domain logic: SQLite library persistence, incremental folder
-scanning, cover thumbnail caching, the play queue, in-memory search filtering, and duration
-formatting. It has no UI, audio, or platform dependencies.
+scanning, cover thumbnail caching, the play queue, in-memory search filtering, duration formatting,
+and portable `.wrenn` / M3U8 playlist import and export (see `docs/playlists.md`). It has no UI,
+audio, or platform dependencies.
 
 ## SQLite schema (`library`)
 
 `Library::open(path)` and `Library::open_in_memory()` open SQLite with `foreign_keys = ON`,
 `journal_mode = WAL`, `synchronous = NORMAL`, and `busy_timeout = 5000`.
 
-Schema migrations live in `MIGRATIONS` and are tracked via `PRAGMA user_version` (currently `1`).
+Schema migrations live in `MIGRATIONS` and are tracked via `PRAGMA user_version` (currently `2`).
 Opening a database whose `user_version` is newer than this build returns
 `Error::UnsupportedSchemaVersion`.
+
+- **v1:** initial schema (`covers`, `albums`, `tracks`, `playlists`, `playlist_entries`, `settings`).
+- **v2:** adds nullable `mbid TEXT` (MusicBrainz recording ID) and `idx_tracks_mbid` to `tracks`.
 
 Tables:
 
@@ -19,10 +23,10 @@ Tables:
 |---|---|
 | `covers` | Deduplicated cover thumbnails keyed by content hash (`id TEXT PRIMARY KEY`, `width`, `height`). |
 | `albums` | Stable album IDs keyed by `UNIQUE(title, album_artist)`. Orphaned rows are pruned when tracks move or are removed. |
-| `tracks` | Indexed audio files keyed by `UNIQUE(path)` with a foreign key to `albums(id)` and optional `covers(id)`. Upserts use `ON CONFLICT(path) DO UPDATE` so `TrackId` stays stable across rescans. |
+| `tracks` | Indexed audio files keyed by `UNIQUE(path)` with a foreign key to `albums(id)`, optional `covers(id)`, and optional `mbid` (MusicBrainz recording ID). Upserts use `ON CONFLICT(path) DO UPDATE` so `TrackId` stays stable across rescans. |
 | `playlists` | Playlist headers (`id`, `name`, `created_at`, `updated_at`). |
-| `playlist_entries` | Ordered entries (`(playlist_id, position)`). Stores a nullable `track_id` (`ON DELETE SET NULL`) plus a metadata snapshot (`path`, `title`, `artist`, `album`, `duration_ms`) so entries remain readable if their file disappears. Re-indexing a track at the same path re-links matching null entries automatically. |
-| `settings` | Key/value strings. `music_folders` stores the configured root directories as a JSON string array. |
+| `playlist_entries` | Ordered entries (`(playlist_id, position)`). Stores a nullable `track_id` (`ON DELETE SET NULL`) plus a metadata snapshot (`path`, `title`, `artist`, `album`, `duration_ms`) so entries remain readable if their file disappears. Re-indexing a track re-links matching null entries automatically (by exact path first, then by normalized artist + title within ±2 s with album tie-breaking). |
+| `settings` | Key/value strings. `music_folders` stores the configured root directories as a `serde_json` string array. |
 
 Batch writes (`upsert_tracks`, `upsert_covers_and_tracks`, `remove_missing_under`, `remove_folder`,
 playlist mutations) each run in a single transaction. `all_tracks()` loads the entire library in

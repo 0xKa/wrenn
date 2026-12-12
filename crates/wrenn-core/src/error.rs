@@ -49,6 +49,19 @@ pub enum Error {
         /// The current collection length.
         len: usize,
     },
+
+    /// A `.wrenn` playlist file could not be parsed or had an invalid format header.
+    #[error("invalid playlist file: {0}")]
+    InvalidPlaylist(String),
+
+    /// A `.wrenn` playlist file declares a higher format version than this build supports.
+    #[error("playlist format version {found} is newer than supported version {supported}")]
+    UnsupportedPlaylistVersion {
+        /// Version number found in the playlist file.
+        found: u32,
+        /// Highest `.wrenn` playlist version this build supports.
+        supported: u32,
+    },
 }
 
 /// Convenience result alias using [`Error`].

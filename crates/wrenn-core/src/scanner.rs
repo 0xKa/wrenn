@@ -276,6 +276,14 @@ fn read_track(
     let disc_no = tag.and_then(Accessor::disk);
     let year = tag.and_then(extract_year);
     let genre = tag.and_then(|t| non_empty(t.genre().as_deref()));
+    let mbid = tag
+        .and_then(|t| non_empty(t.get_string(ItemKey::MusicBrainzRecordingId)))
+        .or_else(|| {
+            tagged
+                .tags()
+                .iter()
+                .find_map(|t| non_empty(t.get_string(ItemKey::MusicBrainzRecordingId)))
+        });
 
     let cover = if let Some(pic) = find_embedded_cover(&tagged) {
         covers.store_bytes(pic.data())
@@ -299,6 +307,7 @@ fn read_track(
         file_size: state.file_size,
         mtime: state.mtime,
         cover,
+        mbid,
     })
 }
 

@@ -262,6 +262,7 @@ pub fn generate() -> DemoLibrary {
             file_size: 28_000_000,
             mtime: 1_700_000_000_000_000_000,
             cover: None,
+            mbid: None,
         });
     }
 
@@ -305,6 +306,7 @@ pub fn generate() -> DemoLibrary {
             file_size: 24_000_000 + (rng.next_u64() % 18_000_000),
             mtime: 1_700_000_000_000_000_000,
             cover: None,
+            mbid: None,
         });
     }
 

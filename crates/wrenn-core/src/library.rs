@@ -78,8 +78,13 @@ CREATE TABLE settings (
 );
 "#;
 
+const MIGRATION_V2: &str = r#"
+ALTER TABLE tracks ADD COLUMN mbid TEXT;
+CREATE INDEX idx_tracks_mbid ON tracks(mbid);
+"#;
+
 /// Ordered list of SQLite schema migrations. The 1-based index matches `PRAGMA user_version`.
-const MIGRATIONS: &[&str] = &[MIGRATION_V1];
+const MIGRATIONS: &[&str] = &[MIGRATION_V1, MIGRATION_V2];
 
 /// Persistent SQLite library holding tracks, albums, covers, playlists, and settings.
 pub struct Library {
@@ -183,9 +188,9 @@ impl Library {
             let mut upsert_track = tx.prepare_cached(
                 "INSERT INTO tracks (
                      path, title, artist, album, album_artist, album_id,
-                     track_no, disc_no, year, genre, duration_ms, file_size, mtime, cover_id
+                     track_no, disc_no, year, genre, duration_ms, file_size, mtime, cover_id, mbid
                  )
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
                  ON CONFLICT(path) DO UPDATE SET
                      title = excluded.title,
                      artist = excluded.artist,
@@ -199,7 +204,8 @@ impl Library {
                      duration_ms = excluded.duration_ms,
                      file_size = excluded.file_size,
                      mtime = excluded.mtime,
-                     cover_id = excluded.cover_id
+                     cover_id = excluded.cover_id,
+                     mbid = excluded.mbid
                  RETURNING id",
             )?;
             let mut relink_playlist = tx.prepare_cached(
@@ -239,6 +245,7 @@ impl Library {
                         file_size,
                         track.mtime,
                         track.cover.as_ref().map(CoverId::as_str),
+                        track.mbid.as_deref(),
                     ],
                     |row| row.get(0),
                 )?;
@@ -260,6 +267,10 @@ impl Library {
                 "DELETE FROM albums WHERE id NOT IN (SELECT DISTINCT album_id FROM tracks)",
                 [],
             )?;
+
+            // Also attempt metadata fallback relinking for any remaining unlinked playlist entries
+            // (for example when files were moved to a different folder before a scan).
+            relink_remaining_missing_entries(&tx, tracks, &ids)?;
         }
 
         tx.commit()?;
@@ -334,7 +345,7 @@ impl Library {
     pub fn all_tracks(&self) -> Result<Vec<Track>> {
         let mut stmt = self.conn.prepare_cached(
             "SELECT id, path, title, artist, album, album_artist,
-                    track_no, disc_no, year, genre, duration_ms, file_size, mtime, cover_id
+                    track_no, disc_no, year, genre, duration_ms, file_size, mtime, cover_id, mbid
              FROM tracks
              ORDER BY album_artist COLLATE NOCASE,
                       album COLLATE NOCASE,
@@ -355,7 +366,7 @@ impl Library {
     pub fn track(&self, id: TrackId) -> Result<Option<Track>> {
         let mut stmt = self.conn.prepare_cached(
             "SELECT id, path, title, artist, album, album_artist,
-                    track_no, disc_no, year, genre, duration_ms, file_size, mtime, cover_id
+                    track_no, disc_no, year, genre, duration_ms, file_size, mtime, cover_id, mbid
              FROM tracks
              WHERE id = ?1",
         )?;
@@ -420,7 +431,7 @@ impl Library {
     pub fn tracks_of_album(&self, album_id: AlbumId) -> Result<Vec<Track>> {
         let mut stmt = self.conn.prepare_cached(
             "SELECT id, path, title, artist, album, album_artist,
-                    track_no, disc_no, year, genre, duration_ms, file_size, mtime, cover_id
+                    track_no, disc_no, year, genre, duration_ms, file_size, mtime, cover_id, mbid
              FROM tracks
              WHERE album_id = ?1
              ORDER BY COALESCE(disc_no, 0),
@@ -440,7 +451,7 @@ impl Library {
     pub fn tracks_of_artist(&self, artist: &str) -> Result<Vec<Track>> {
         let mut stmt = self.conn.prepare_cached(
             "SELECT id, path, title, artist, album, album_artist,
-                    track_no, disc_no, year, genre, duration_ms, file_size, mtime, cover_id
+                    track_no, disc_no, year, genre, duration_ms, file_size, mtime, cover_id, mbid
              FROM tracks
              WHERE artist = ?1
              ORDER BY album COLLATE NOCASE,
@@ -649,10 +660,11 @@ impl Library {
         let Some(raw) = self.get_setting(MUSIC_FOLDERS_KEY)? else {
             return Ok(Vec::new());
         };
-        let strings = decode_json_string_array(&raw).map_err(|reason| Error::InvalidSetting {
-            key: MUSIC_FOLDERS_KEY.to_owned(),
-            reason,
-        })?;
+        let strings: Vec<String> =
+            serde_json::from_str(&raw).map_err(|err| Error::InvalidSetting {
+                key: MUSIC_FOLDERS_KEY.to_owned(),
+                reason: err.to_string(),
+            })?;
         Ok(strings.into_iter().map(PathBuf::from).collect())
     }
 
@@ -662,7 +674,10 @@ impl Library {
         for folder in folders {
             strings.push(path_to_str(folder)?.to_owned());
         }
-        let encoded = encode_json_string_array(&strings);
+        let encoded = serde_json::to_string(&strings).map_err(|err| Error::InvalidSetting {
+            key: MUSIC_FOLDERS_KEY.to_owned(),
+            reason: err.to_string(),
+        })?;
         self.set_setting(MUSIC_FOLDERS_KEY, &encoded)
     }
 
@@ -692,7 +707,11 @@ impl Library {
         for folder in &folders {
             folder_strings.push(path_to_str(folder)?.to_owned());
         }
-        let encoded = encode_json_string_array(&folder_strings);
+        let encoded =
+            serde_json::to_string(&folder_strings).map_err(|err| Error::InvalidSetting {
+                key: MUSIC_FOLDERS_KEY.to_owned(),
+                reason: err.to_string(),
+            })?;
 
         let to_remove: Vec<i64> = {
             let mut stmt = self.conn.prepare_cached("SELECT id, path FROM tracks")?;
@@ -756,6 +775,7 @@ fn track_from_row(row: &Row<'_>) -> rusqlite::Result<Track> {
     let track_no: Option<i64> = row.get(6)?;
     let disc_no: Option<i64> = row.get(7)?;
     let cover: Option<String> = row.get(13)?;
+    let mbid: Option<String> = row.get(14)?;
 
     Ok(Track {
         id: TrackId(row.get(0)?),
@@ -772,7 +792,107 @@ fn track_from_row(row: &Row<'_>) -> rusqlite::Result<Track> {
         file_size: i64_to_u64(row.get(11)?),
         mtime: row.get(12)?,
         cover: cover.map(CoverId),
+        mbid,
     })
+}
+
+fn relink_remaining_missing_entries(
+    conn: &Connection,
+    tracks: &[NewTrack],
+    ids: &[TrackId],
+) -> Result<()> {
+    if tracks.is_empty() {
+        return Ok(());
+    }
+    let missing: Vec<(i64, i64, String, String, String, u64)> = {
+        let mut stmt = conn.prepare_cached(
+            "SELECT playlist_id, position, title, artist, album, duration_ms
+             FROM playlist_entries
+             WHERE track_id IS NULL",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+                i64_to_u64(row.get(5)?),
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        out
+    };
+    if missing.is_empty() {
+        return Ok(());
+    }
+
+    let folded_tracks: Vec<(String, String, String)> = tracks
+        .iter()
+        .map(|t| {
+            (
+                crate::search::fold_for_search(&t.artist),
+                crate::search::fold_for_search(&t.title),
+                crate::search::fold_for_search(&t.album),
+            )
+        })
+        .collect();
+
+    let mut update = conn.prepare_cached(
+        "UPDATE playlist_entries
+         SET track_id = ?1, path = ?2, title = ?3, artist = ?4, album = ?5, duration_ms = ?6
+         WHERE playlist_id = ?7 AND position = ?8 AND track_id IS NULL",
+    )?;
+
+    for (pl_id, pos, title, artist, album, duration_ms) in missing {
+        let f_artist = crate::search::fold_for_search(&artist);
+        let f_title = crate::search::fold_for_search(&title);
+        if f_artist.is_empty() || f_title.is_empty() {
+            continue;
+        }
+        let f_album = crate::search::fold_for_search(&album);
+
+        let mut best: Option<(usize, bool, u64)> = None;
+        for (idx, (t_artist, t_title, t_album)) in folded_tracks.iter().enumerate() {
+            if t_artist != &f_artist || t_title != &f_title {
+                continue;
+            }
+            let diff = tracks[idx].duration_ms.abs_diff(duration_ms);
+            if duration_ms > 0 && diff > 2_000 {
+                continue;
+            }
+            let album_match = !f_album.is_empty() && t_album == &f_album;
+            let better = match best {
+                None => true,
+                Some((_, best_alb, best_diff)) => {
+                    (album_match && !best_alb) || (album_match == best_alb && diff < best_diff)
+                }
+            };
+            if better {
+                best = Some((idx, album_match, diff));
+            }
+        }
+
+        if let Some((idx, _, _)) = best {
+            let track = &tracks[idx];
+            let path_str = path_to_str(&track.path)?;
+            update.execute(params![
+                ids[idx].0,
+                path_str,
+                &track.title,
+                &track.artist,
+                &track.album,
+                u64_to_i64(track.duration_ms),
+                pl_id,
+                pos,
+            ])?;
+        }
+    }
+
+    Ok(())
 }
 
 fn ensure_playlist_exists(conn: &Connection, id: PlaylistId) -> Result<()> {
@@ -895,110 +1015,6 @@ fn i64_to_u32(v: i64) -> u32 {
     u32::try_from(v).unwrap_or(0)
 }
 
-fn encode_json_string_array(items: &[String]) -> String {
-    let mut out = String::from("[");
-    for (idx, item) in items.iter().enumerate() {
-        if idx > 0 {
-            out.push(',');
-        }
-        out.push('"');
-        for ch in item.chars() {
-            match ch {
-                '"' => out.push_str("\\\""),
-                '\\' => out.push_str("\\\\"),
-                '\n' => out.push_str("\\n"),
-                '\r' => out.push_str("\\r"),
-                '\t' => out.push_str("\\t"),
-                c if (c as u32) < 0x20 => {
-                    out.push_str(&format!("\\u{:04x}", c as u32));
-                }
-                c => out.push(c),
-            }
-        }
-        out.push('"');
-    }
-    out.push(']');
-    out
-}
-
-fn decode_json_string_array(input: &str) -> std::result::Result<Vec<String>, String> {
-    let mut chars = input.trim().chars().peekable();
-    if chars.next() != Some('[') {
-        return Err("expected '['".to_owned());
-    }
-    let mut items = Vec::new();
-    skip_ws(&mut chars);
-    if chars.peek() == Some(&']') {
-        chars.next();
-        skip_ws(&mut chars);
-        if chars.next().is_some() {
-            return Err("trailing characters after ']'".to_owned());
-        }
-        return Ok(items);
-    }
-
-    loop {
-        skip_ws(&mut chars);
-        if chars.next() != Some('"') {
-            return Err("expected '\"'".to_owned());
-        }
-        let mut s = String::new();
-        loop {
-            match chars.next() {
-                Some('"') => break,
-                Some('\\') => match chars.next() {
-                    Some('"') => s.push('"'),
-                    Some('\\') => s.push('\\'),
-                    Some('/') => s.push('/'),
-                    Some('b') => s.push('\u{0008}'),
-                    Some('f') => s.push('\u{000C}'),
-                    Some('n') => s.push('\n'),
-                    Some('r') => s.push('\r'),
-                    Some('t') => s.push('\t'),
-                    Some('u') => {
-                        let mut hex = String::with_capacity(4);
-                        for _ in 0..4 {
-                            let Some(h) = chars.next() else {
-                                return Err("truncated unicode escape".to_owned());
-                            };
-                            hex.push(h);
-                        }
-                        let code = u32::from_str_radix(&hex, 16)
-                            .map_err(|_| format!("invalid unicode escape \\u{hex}"))?;
-                        let ch = char::from_u32(code)
-                            .ok_or_else(|| format!("invalid unicode scalar \\u{hex}"))?;
-                        s.push(ch);
-                    }
-                    Some(other) => return Err(format!("invalid escape '\\{other}'")),
-                    None => return Err("unterminated escape sequence".to_owned()),
-                },
-                Some(c) => s.push(c),
-                None => return Err("unterminated string".to_owned()),
-            }
-        }
-        items.push(s);
-        skip_ws(&mut chars);
-        match chars.next() {
-            Some(',') => continue,
-            Some(']') => break,
-            Some(c) => return Err(format!("expected ',' or ']', found '{c}'")),
-            None => return Err("unterminated array".to_owned()),
-        }
-    }
-
-    skip_ws(&mut chars);
-    if chars.next().is_some() {
-        return Err("trailing characters after ']'".to_owned());
-    }
-    Ok(items)
-}
-
-fn skip_ws(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
-    while matches!(chars.peek(), Some(c) if c.is_whitespace()) {
-        chars.next();
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1018,18 +1034,66 @@ mod tests {
             file_size: 4096,
             mtime: 1_700_000_000_000_000_000,
             cover: None,
+            mbid: None,
         }
     }
 
     #[test]
     fn opens_and_migrates_in_memory() {
         let lib = Library::open_in_memory().unwrap();
-        assert_eq!(lib.schema_version().unwrap(), 1);
+        assert_eq!(lib.schema_version().unwrap(), 2);
         assert!(lib.all_tracks().unwrap().is_empty());
         assert!(lib.albums().unwrap().is_empty());
         assert!(lib.artists().unwrap().is_empty());
         assert!(lib.playlists().unwrap().is_empty());
         assert!(lib.music_folders().unwrap().is_empty());
+    }
+
+    #[test]
+    fn migrates_v1_database_to_v2_and_persists_mbid() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("library.db");
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(MIGRATION_V1).unwrap();
+            conn.pragma_update(None, "user_version", 1u32).unwrap();
+            conn.execute(
+                "INSERT INTO albums (id, title, album_artist) VALUES (1, 'Harbor', 'The Lanterns')",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO tracks (
+                     id, path, title, artist, album, album_artist, album_id,
+                     duration_ms, file_size, mtime
+                 ) VALUES (1, '/music/a.flac', 'Paper Boats', 'The Lanterns', 'Harbor',
+                           'The Lanterns', 1, 227000, 12345, 100)",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO settings (key, value) VALUES ('music_folders', '[\"/music\"]')",
+                [],
+            )
+            .unwrap();
+        }
+
+        let mut lib = Library::open(&db_path).unwrap();
+        assert_eq!(lib.schema_version().unwrap(), 2);
+        let tracks = lib.all_tracks().unwrap();
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].title, "Paper Boats");
+        assert_eq!(tracks[0].mbid, None);
+        assert_eq!(lib.music_folders().unwrap(), vec![PathBuf::from("/music")]);
+
+        let mut updated = sample_track("/music/a.flac", "Paper Boats", "The Lanterns", "Harbor");
+        updated.mbid = Some("11111111-2222-3333-4444-555555555555".to_owned());
+        let ids = lib.upsert_tracks(&[updated]).unwrap();
+        assert_eq!(ids[0], TrackId(1));
+        assert_eq!(
+            lib.track(TrackId(1)).unwrap().unwrap().mbid.as_deref(),
+            Some("11111111-2222-3333-4444-555555555555")
+        );
     }
 
     #[test]
@@ -1045,7 +1109,7 @@ mod tests {
             err,
             Error::UnsupportedSchemaVersion {
                 found: 999,
-                supported: 1
+                supported: 2
             }
         ));
     }

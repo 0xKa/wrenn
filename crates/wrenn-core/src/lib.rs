@@ -9,6 +9,7 @@ pub mod duration;
 pub mod error;
 pub mod library;
 pub mod model;
+pub mod playlist_format;
 pub mod queue;
 pub mod scanner;
 pub mod search;
@@ -19,6 +20,14 @@ pub use library::Library;
 pub use model::{
     Album, AlbumId, Artist, CoverId, CoverInfo, FileState, NewPlaylistEntry, NewTrack, Playlist,
     PlaylistEntry, PlaylistId, Track, TrackId, UNKNOWN_ALBUM, UNKNOWN_ARTIST, UNKNOWN_TITLE,
+};
+pub use playlist_format::{
+    FINGERPRINT_BYTES, ImportReport, M3uEntry, M3uPathMode, MatchCounts, ParsedM3u,
+    SUPPORTED_PLAYLIST_EXTENSIONS, WRENN_PLAYLIST_FORMAT, WRENN_PLAYLIST_VERSION, WrennPlaylist,
+    WrennTrack, build_wrenn_playlist, export_m3u8, export_m3u8_to_file, export_playlist_file,
+    export_wrenn_to_file, fingerprint_file, format_rfc3339_utc, import_m3u_file, import_m3u_str,
+    import_playlist_file, import_wrenn_file, import_wrenn_str, is_supported_playlist_path,
+    match_wrenn_tracks, parse_m3u, parse_wrenn, serialize_wrenn,
 };
 pub use queue::{Queue, Repeat};
 pub use scanner::{SUPPORTED_EXTENSIONS, ScanProgress, ScanReport, is_supported_audio_path, scan};

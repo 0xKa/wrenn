@@ -141,6 +141,7 @@ mod tests {
             file_size: 1024,
             mtime: 0,
             cover: None,
+            mbid: None,
         }
     }
 

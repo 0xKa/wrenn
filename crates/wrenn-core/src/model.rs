@@ -88,6 +88,8 @@ pub struct Track {
     pub mtime: i64,
     /// Content hash of the track's cover thumbnail, if any.
     pub cover: Option<CoverId>,
+    /// MusicBrainz recording ID, if tagged.
+    pub mbid: Option<String>,
 }
 
 /// Track metadata ready to be inserted or updated in the library.
@@ -119,6 +121,8 @@ pub struct NewTrack {
     pub mtime: i64,
     /// Content hash of the track's cover thumbnail, if any.
     pub cover: Option<CoverId>,
+    /// MusicBrainz recording ID, if tagged.
+    pub mbid: Option<String>,
 }
 
 /// Metadata fallback resolution for a file when tags are missing or empty.
