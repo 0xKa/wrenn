@@ -15,6 +15,7 @@ designing or styling any UI, and update it when a decision changes.
 | Density | **Compact:** 13 px body, 32 px track rows. | Fits large local libraries cleanly without wasting vertical space. |
 | Narrow windows | **Push-docked side rail ↔ 88 px peeking strip** (680–1080 px). | Keeps the two-column paper-sheets mental model with zero overlays or scrims, while letting the track table reclaim full 5-column width whenever the rail is tucked. |
 | Small windows | **Stacked sheets** (< 680 px, down to ~380 px). | Rotates the same two-sheet paper model from side-by-side into top-to-bottom with zero overlays or scrims. |
+| UI icons | **Sharp origami** — custom minimal SVGs (`1.75 px` stroke, square caps, miter joins, solid transport). | Echoes the faceted isometric paper wren and crisp 3 px sheet corners; embeds directly via `rune::Icon::svg`. |
 
 ## Layout: paper sheets
 
@@ -132,9 +133,23 @@ Starting scale and density (compact):
 | Secondary metadata | Bricolage Grotesque | 11.5–13 px | 400 | Artist/album subtitles, muted ink. |
 | Numbers & durations | Spline Sans Mono | 11.5–12 px | 400 | Tabular alignment (`'tnum' 1`); right-aligned in time columns. |
 
+## UI icons: sharp origami
+
+Custom minimal SVGs embedded as static `rune::Icon::svg` constants on a `24×24` viewBox so every
+icon matches the faceted paper wren and 3 px sheet corners:
+
+- **Utility / chrome icons** (search, shuffle, repeat, volume, mute, folder, playlist, chevrons,
+  disc): `1.75 px` stroke, `stroke-linecap="square"`, `stroke-linejoin="miter"`, crisp 90°/45°
+  angles instead of rounded corners.
+- **Transport glyphs** (play, pause, previous, next, queue play indicator): solid filled triangles
+  and crisp sharp-cornered rectangles so playback controls read with clear visual weight.
+- **No external icon dependency.** New icons added as Wrenn grows must follow the same `24×24`
+  grid, `1.75 px` square/miter stroke, and solid-transport rule.
+
 ## Open
 
-- **UI icon set.**
+The core visual identity is settled. Motion, empty states (featuring the paper wren), and focus
+rings will be refined in Rune as views are built.
 
 ## What Rune can draw for this layout
 
