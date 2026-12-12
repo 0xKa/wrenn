@@ -11,9 +11,12 @@ icons are drawn, and a soft shadow under it.
 | `assets/icons/wrenn.svg` | The source. Edit this file only; everything else is rendered from it. |
 | `assets/icons/png/wrenn-<size>.png` | Renders at 16, 22, 24, 32, 48, 64, 128, 256, 512 and 1024 px. |
 
-The PNG sizes cover the freedesktop `hicolor` theme on Linux. A packaging step copies them to
-`share/icons/hicolor/<size>x<size>/apps/` and the SVG to `share/icons/hicolor/scalable/apps/`,
-renamed to the app ID once Wrenn has one. 1024 px is the source for a macOS `.icns` later.
+The PNG sizes cover the freedesktop `hicolor` theme on Linux. `scripts/install-desktop` copies them
+to `$XDG_DATA_HOME/icons/hicolor/<size>x<size>/apps/dev.wrenn.Wrenn.png` and the SVG to
+`$XDG_DATA_HOME/icons/hicolor/scalable/apps/dev.wrenn.Wrenn.svg`, alongside
+`packaging/linux/dev.wrenn.Wrenn.desktop`. At runtime, `crates/wrenn/src/main.rs` also embeds
+`assets/icons/png/wrenn-256.png` via `rune::set_app_icon` (Wayland `xdg-toplevel-icon-v1` and X11
+`_NET_WM_ICON`). 1024 px is the source for a macOS `.icns` later.
 
 ## Rendering
 
@@ -40,4 +43,3 @@ reproducible: re-running the script on an unchanged SVG changes no file.
 - A Windows `.ico`. ImageMagick stores the 256 px entry uncompressed (about 300 KB), so it was left
   out until Windows support starts.
 - A macOS `.icns`, and a one-color symbolic icon for the system tray and media controls.
-- Setting the icon on the window, and a `.desktop` file that points to it.

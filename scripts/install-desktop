@@ -1,0 +1,151 @@
+#!/usr/bin/env bash
+# Builds and installs Wrenn's binary, Linux .desktop entry, and hicolor app icons for the current
+# user (or removes them with --uninstall). See docs/platform.md.
+#
+# Usage:
+#   scripts/install-desktop [--prefix DIR] [--no-build] [--bin PATH]
+#   scripts/install-desktop --uninstall [--prefix DIR]
+set -euo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+app_id="dev.wrenn.Wrenn"
+icon_sizes=(16 22 24 32 48 64 128 256 512 1024)
+
+uninstall=0
+no_build=0
+prefix=""
+bin_override=""
+
+usage() {
+  cat <<'EOF'
+Usage: scripts/install-desktop [options]
+
+Options:
+  --uninstall      Remove the installed binary, .desktop file, and icons
+  --prefix DIR     Install under DIR/bin and DIR/share (unless XDG_DATA_HOME is set)
+  --no-build       Skip `cargo build --release -p wrenn` and install an existing binary
+  --bin PATH       Install the binary at PATH (implies --no-build)
+  -h, --help       Show this help text
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --uninstall)
+      uninstall=1
+      shift
+      ;;
+    --no-build)
+      no_build=1
+      shift
+      ;;
+    --prefix)
+      if [[ $# -lt 2 ]]; then
+        echo "error: --prefix requires a directory argument" >&2
+        exit 2
+      fi
+      prefix="$2"
+      shift 2
+      ;;
+    --bin)
+      if [[ $# -lt 2 ]]; then
+        echo "error: --bin requires a file path argument" >&2
+        exit 2
+      fi
+      bin_override="$2"
+      no_build=1
+      shift 2
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "error: unknown option: $1" >&2
+      usage >&2
+      exit 2
+      ;;
+  esac
+done
+
+if [[ -n "$prefix" ]]; then
+  bin_dir="$prefix/bin"
+  data_dir="${XDG_DATA_HOME:-$prefix/share}"
+else
+  bin_dir="$HOME/.local/bin"
+  data_dir="${XDG_DATA_HOME:-$HOME/.local/share}"
+fi
+
+apps_dir="$data_dir/applications"
+icons_root="$data_dir/icons/hicolor"
+desktop_dst="$apps_dir/${app_id}.desktop"
+bin_dst="$bin_dir/wrenn"
+
+refresh_caches() {
+  if [[ -d "$apps_dir" ]] && command -v update-desktop-database >/dev/null 2>&1; then
+    update-desktop-database -q "$apps_dir" || true
+  fi
+  if [[ -d "$icons_root" ]]; then
+    if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+      gtk-update-icon-cache -q -f -t "$icons_root" || true
+    elif command -v gtk4-update-icon-cache >/dev/null 2>&1; then
+      gtk4-update-icon-cache -q -f -t "$icons_root" || true
+    fi
+  fi
+}
+
+if [[ "$uninstall" -eq 1 ]]; then
+  rm -f "$bin_dst" "$desktop_dst"
+  for n in "${icon_sizes[@]}"; do
+    rm -f "$icons_root/${n}x${n}/apps/${app_id}.png"
+  done
+  rm -f "$icons_root/scalable/apps/${app_id}.svg"
+  refresh_caches
+  echo "Uninstalled Wrenn from $bin_dir and $data_dir"
+  exit 0
+fi
+
+if [[ "$no_build" -eq 0 ]]; then
+  (cd "$root" && nice -n 19 cargo build --release -p wrenn -j 4)
+fi
+
+if [[ -n "$bin_override" ]]; then
+  bin_src="$bin_override"
+elif [[ -x "$root/target/release/wrenn" ]]; then
+  bin_src="$root/target/release/wrenn"
+elif [[ "$no_build" -eq 1 && -x "$root/target/debug/wrenn" ]]; then
+  bin_src="$root/target/debug/wrenn"
+else
+  echo "error: built binary not found (expected $root/target/release/wrenn)" >&2
+  exit 1
+fi
+
+if [[ ! -f "$bin_src" ]]; then
+  echo "error: binary not found at $bin_src" >&2
+  exit 1
+fi
+
+install -Dm755 "$bin_src" "$bin_dst"
+install -Dm644 "$root/packaging/linux/${app_id}.desktop" "$desktop_dst"
+
+for n in "${icon_sizes[@]}"; do
+  install -Dm644 \
+    "$root/assets/icons/png/wrenn-${n}.png" \
+    "$icons_root/${n}x${n}/apps/${app_id}.png"
+done
+install -Dm644 \
+  "$root/assets/icons/wrenn.svg" \
+  "$icons_root/scalable/apps/${app_id}.svg"
+
+refresh_caches
+
+echo "Installed binary:  $bin_dst"
+echo "Installed desktop: $desktop_dst"
+echo "Installed icons:   $icons_root ({16..1024,scalable}/apps/${app_id}.{png,svg})"
+
+case ":${PATH:-}:" in
+  *":$bin_dir:"*) ;;
+  *)
+    echo "Note: $bin_dir is not in your PATH. Add it or launch via the desktop menu."
+    ;;
+esac

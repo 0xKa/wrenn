@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=Wrenn
+GenericName=Music Player
+Comment=Lightweight desktop music player for local audio libraries
+Exec=wrenn %U
+Icon=dev.wrenn.Wrenn
+Terminal=false
+Categories=AudioVideo;Audio;Player;Music;
+Keywords=music;audio;player;library;playlist;flac;mp3;
+MimeType=audio/flac;audio/mpeg;audio/mp4;audio/ogg;audio/opus;audio/wav;audio/x-wav;audio/aac;
+StartupWMClass=dev.wrenn.Wrenn
+StartupNotify=true
