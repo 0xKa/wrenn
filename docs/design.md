@@ -55,5 +55,22 @@ Rules for the paper look:
 - **UI icon set.**
 - **Narrow windows.** The minimum is 900×600, where the right-hand sheets don't fit beside the
   library sheet. They need to collapse, for example into a bottom strip or a slide-in panel.
-- **What Rune can draw.** Shadows, a slightly rotated sheet, the folded corner and overlapping
-  sheets are not yet checked against the pinned Rune revision.
+
+## What Rune can draw for this layout
+
+Checked with a headless probe at Rune `384de28`, in both themes and at 1× and 2×. Everything the
+layout needs works:
+
+| Need | Rune API | Result |
+|---|---|---|
+| Sheets placed freely, overlapping | `El::absolute(x, y)`; later children paint on top | Works |
+| Soft paper shadows, several layers | `El::box_shadow(Shadow { x, y, blur, spread, .. })`, repeated | Works; `blur` is the CSS blur radius |
+| Folder tabs joined to a sheet | `El::corners([tl, tr, br, bl])`, the active tab drawn after the sheet | Works |
+| Folded corner | `El::shape_with` drawing the sheet as a polygon with the corner cut, plus the fold triangle | Works, with clean anti-aliased edges |
+| A shadow that follows the cut corner | `El::drop_shadow(x, y, blur, color)`, cast from the drawn shape | Works |
+| A slightly turned sheet under the queue | `El::rotate(radians)`; layout keeps the upright box | Works, smooth edges |
+| Cover placeholder gradients | `El::linear_gradient(angle, stops)` | Works |
+
+**Dark mode needs its own elevation.** With dark paper on a dark desk, the same shadows almost
+disappear, so the sheets only separate by fill color. The color step must solve this, for example
+with a larger paper-to-desk contrast, stronger shadows, or a thin light edge on each sheet.
