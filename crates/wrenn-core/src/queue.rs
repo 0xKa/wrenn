@@ -84,6 +84,22 @@ impl Queue {
         self.order_pos.map(|pos| self.order[pos])
     }
 
+    /// Returns the current playback position (`0..self.len()`) in playback order, if any.
+    pub fn order_pos(&self) -> Option<usize> {
+        self.order_pos
+    }
+
+    /// Maps playback-order position `pos` (`0..self.len()`) to its index inside [`Queue::items`].
+    pub fn order_index(&self, pos: usize) -> Option<usize> {
+        self.order.get(pos).copied()
+    }
+
+    /// Iterates over all tracks in actual playback order (logical order when unshuffled, active
+    /// shuffled order when shuffled).
+    pub fn playback_iter(&self) -> impl Iterator<Item = TrackId> + '_ {
+        self.order.iter().map(|&idx| self.items[idx])
+    }
+
     /// Returns the current [`Repeat`] mode.
     pub fn repeat(&self) -> Repeat {
         self.repeat
@@ -228,27 +244,41 @@ impl Queue {
         let track = self.items.remove(from);
         self.items.insert(to, track);
 
-        let remap = |i: usize| -> usize {
-            if i == from {
-                to
-            } else if from < to && i > from && i <= to {
-                i - 1
-            } else if to < from && i >= to && i < from {
-                i + 1
-            } else {
-                i
-            }
-        };
-
         if self.shuffle {
             for idx in &mut self.order {
-                *idx = remap(*idx);
+                *idx = remap_index(*idx, from, to);
             }
         } else {
             self.order = (0..self.items.len()).collect();
-            self.order_pos = current_item.map(remap);
+            self.order_pos = current_item.map(|i| remap_index(i, from, to));
         }
 
+        true
+    }
+
+    /// Moves the track at playback position `from` to playback position `to`.
+    ///
+    /// When shuffle is off, this reorders both [`Queue::items`] and playback order (matching
+    /// [`Queue::move_item`]). When shuffle is on, this reorders the active shuffled playback order
+    /// so dragging a row changes what plays next, while keeping the currently playing track active
+    /// and leaving the unshuffled [`Queue::items`] order intact for when shuffle is turned off.
+    ///
+    /// Returns `false` if either index is out of bounds.
+    pub fn move_in_order(&mut self, from: usize, to: usize) -> bool {
+        let len = self.order.len();
+        if from >= len || to >= len {
+            return false;
+        }
+        if from == to {
+            return true;
+        }
+        if !self.shuffle {
+            return self.move_item(from, to);
+        }
+
+        let item_idx = self.order.remove(from);
+        self.order.insert(to, item_idx);
+        self.order_pos = self.order_pos.map(|pos| remap_index(pos, from, to));
         true
     }
 
@@ -260,6 +290,15 @@ impl Queue {
         let pos = self.order.iter().position(|&i| i == index)?;
         self.order_pos = Some(pos);
         Some(self.items[index])
+    }
+
+    /// Jumps directly to the track at playback position `pos` (`0..self.len()`).
+    pub fn jump_to_order(&mut self, pos: usize) -> Option<TrackId> {
+        if pos >= self.order.len() {
+            return None;
+        }
+        self.order_pos = Some(pos);
+        self.current()
     }
 
     /// Advances to the next track according to the current [`Repeat`] and shuffle settings.
@@ -424,6 +463,18 @@ impl Queue {
             let swap_with = self.rng.usize(1..len);
             self.order.swap(0, swap_with);
         }
+    }
+}
+
+fn remap_index(i: usize, from: usize, to: usize) -> usize {
+    if i == from {
+        to
+    } else if from < to && i > from && i <= to {
+        i - 1
+    } else if to < from && i >= to && i < from {
+        i + 1
+    } else {
+        i
     }
 }
 
@@ -681,5 +732,76 @@ mod tests {
             let actual = q.next();
             assert_eq!(predicted, actual);
         }
+    }
+
+    #[test]
+    fn move_in_order_and_jump_to_order_work_in_shuffle_and_unshuffled_modes() {
+        let mut q = Queue::with_seed(42);
+        let logical = tracks(&[1, 2, 3, 4, 5, 6]);
+        q.replace(logical.clone(), Some(0));
+
+        // Unshuffled: move_in_order matches move_item and updates items + playback order.
+        assert!(q.move_in_order(4, 1));
+        assert_eq!(q.items(), tracks(&[1, 5, 2, 3, 4, 6]));
+        assert_eq!(q.current(), Some(TrackId(1)));
+        assert_eq!(q.peek_next(), Some(TrackId(5)));
+
+        // Enable shuffle: playback_iter starts with current track, followed by upcoming().
+        q.replace(logical.clone(), Some(0));
+        q.set_shuffle(true);
+        assert_eq!(q.order_pos(), Some(0));
+        let before: Vec<TrackId> = q.playback_iter().collect();
+        assert_eq!(before[0], TrackId(1));
+        assert_eq!(&before[1..], q.upcoming().as_slice());
+
+        // Drag the last shuffled track (pos 5) right after current (pos 1): must change peek_next!
+        let dragged = before[5];
+        assert!(q.move_in_order(5, 1));
+        assert_eq!(q.current(), Some(TrackId(1)));
+        assert_eq!(q.order_pos(), Some(0));
+        assert_eq!(q.peek_next(), Some(dragged));
+        assert_eq!(q.upcoming()[0], dragged);
+        // Logical items stay intact while shuffled.
+        assert_eq!(q.items(), logical.as_slice());
+
+        // Advance to pos 2, then drag across current (before -> after and after -> before).
+        let second = q.next().unwrap();
+        assert_eq!(second, dragged);
+        let third = q.next().unwrap();
+        assert_eq!(q.order_pos(), Some(2));
+        assert_eq!(q.current(), Some(third));
+
+        // Move pos 0 (before current) to pos 4 (after current) -> order_pos shifts left to 1.
+        assert!(q.move_in_order(0, 4));
+        assert_eq!(q.current(), Some(third));
+        assert_eq!(q.order_pos(), Some(1));
+
+        // Move pos 4 (after current) to pos 0 (before current) -> order_pos shifts right to 2.
+        assert!(q.move_in_order(4, 0));
+        assert_eq!(q.current(), Some(third));
+        assert_eq!(q.order_pos(), Some(2));
+
+        // Move current itself (pos 2 -> pos 5) -> stays current at end with empty upcoming().
+        assert!(q.move_in_order(2, 5));
+        assert_eq!(q.current(), Some(third));
+        assert_eq!(q.order_pos(), Some(5));
+        assert!(q.upcoming().is_empty());
+
+        // jump_to_order jumps directly to the track at playback position 1.
+        let order_now: Vec<TrackId> = q.playback_iter().collect();
+        assert_eq!(q.jump_to_order(1), Some(order_now[1]));
+        assert_eq!(q.current(), Some(order_now[1]));
+        assert_eq!(q.order_pos(), Some(1));
+
+        // Out-of-bounds checks.
+        assert!(!q.move_in_order(0, 99));
+        assert!(!q.move_in_order(99, 0));
+        assert_eq!(q.jump_to_order(99), None);
+
+        // Turning shuffle off still restores logical `items` order cleanly from current track.
+        let active = q.current().unwrap();
+        q.set_shuffle(false);
+        assert_eq!(q.current(), Some(active));
+        assert_eq!(q.playback_iter().collect::<Vec<_>>(), logical);
     }
 }

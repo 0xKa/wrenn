@@ -106,8 +106,14 @@ Semantics:
 - `append(ids)` appends to the end of `items` and `order`.
 - `remove(index)` keeps the playing track intact when removing before/after it; removing the
   playing track advances to the next track in playback order (or `None` if it was the last).
-- `move_item(from, to)` reorders `items` and updates `current_index()` so it continues pointing to
-  the playing track.
+- `move_item(from, to)` reorders `items` (logical order) and updates `current_index()` so it
+  continues pointing to the playing track.
+- `move_in_order(from, to)` reorders active playback order (`order` when shuffled, or both `items`
+  and `order` when unshuffled) while keeping the currently playing track active and leaving logical
+  `items` intact so turning shuffle off restores the logical order. Queue UI views across all
+  breakpoints render `playback_iter()` (via `order_index()` / `order_pos()`) and use
+  `move_in_order()` and `jump_to_order()`, so displayed order, drag-reorder, and gapless `set_next`
+  always match the actual playback order.
 - `Repeat::Off` stops at queue boundaries (`None`, leaving current at the boundary); `Repeat::All`
   wraps at both ends (re-shuffling on forward wrap when shuffled, avoiding an immediate repeat of
   the last track when `len > 1`); `Repeat::One` stays on the current track for both `next()` and

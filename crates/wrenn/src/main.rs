@@ -2282,4 +2282,90 @@ mod tests {
         );
         assert_eq!(s.position_ms, 0);
     }
+
+    #[test]
+    fn shuffle_queue_shows_playback_order_and_drag_reorder_updates_next_track() {
+        let mut s = State::demo();
+        let fake = FakePlayer::default();
+        s.set_player(Box::new(fake.clone()));
+
+        let ids: Vec<TrackId> = s.tracks[0..6].iter().map(|t| t.id).collect();
+        s.replace_queue(ids.clone(), 0);
+        s.flush_player_commands();
+        fake.take_commands();
+
+        let ver_before = s.queue_version;
+        s.toggle_shuffle();
+        s.flush_player_commands();
+        assert!(s.queue.is_shuffled());
+        assert!(
+            s.queue_version > ver_before,
+            "toggling shuffle must bump queue_version so virtualized queue rows re-order"
+        );
+
+        let shuffled_order: Vec<TrackId> = s.queue.playback_iter().collect();
+        assert_eq!(shuffled_order[0], ids[0]);
+        assert_eq!(&shuffled_order[1..], s.queue.upcoming().as_slice());
+
+        // Expected SetNext after enabling shuffle is the shuffled second track.
+        let expected_first_next = s.track(shuffled_order[1]).unwrap().path.clone();
+        assert_eq!(
+            fake.take_commands(),
+            vec![PlayerCommand::SetNext(Some(expected_first_next))]
+        );
+
+        // Drag the last row in shuffled playback order (pos 5) right after current (pos 1).
+        let dragged_id = shuffled_order[5];
+        let dragged_path = s.track(dragged_id).unwrap().path.clone();
+        s.move_queue_item(5, 1);
+        s.flush_player_commands();
+        assert_eq!(s.queue.current(), Some(ids[0]));
+        assert_eq!(s.queue.peek_next(), Some(dragged_id));
+        assert_eq!(s.queue.upcoming()[0], dragged_id);
+        assert_eq!(
+            fake.take_commands(),
+            vec![PlayerCommand::SetNext(Some(dragged_path.clone()))]
+        );
+
+        // Verify clicking/jumping and removing in shuffled playback order act on playback rows,
+        // and that the UI renders consistent keys across Desktop, Narrow, and Small viewports.
+        let removed_id = s.queue.playback_iter().nth(2).unwrap();
+        s.remove_queue_index(2);
+        s.flush_player_commands();
+        assert!(
+            !s.queue.playback_iter().any(|id| id == removed_id),
+            "remove_queue_index(2) must remove playback-order row 2"
+        );
+        fake.take_commands();
+
+        let mut rt = headless_rt(s);
+        // Desktop queue row 1 key must match the dragged track's UID (at its logical item index).
+        let dragged_item_idx = rt.state.queue.order_index(1).unwrap();
+        let dragged_uid_key = format!("queue-item-q{}", rt.state.queue_uids[dragged_item_idx]);
+        assert!(
+            rt.find(&dragged_uid_key).is_some(),
+            "Desktop queue must render dragged track {dragged_uid_key} in playback order"
+        );
+
+        // Next track actually plays the dragged track.
+        rt.state.next_track();
+        rt.state.flush_player_commands();
+        assert_eq!(rt.state.current_track, Some(dragged_id));
+        let next_cmds = fake.take_commands();
+        assert!(next_cmds.iter().any(|cmd| matches!(
+            cmd,
+            PlayerCommand::Load { path, start_paused: false, .. } if *path == dragged_path
+        )));
+
+        // Narrow tucked, narrow expanded, and small viewports all render cleanly while shuffled.
+        rt.set_viewport((900.0, 600.0), 1.0);
+        rt.settle_all();
+        rt.frame(0.1);
+        rt.state.toggle_narrow_rail();
+        rt.settle_all();
+        rt.frame(0.35);
+        rt.set_viewport((420.0, 620.0), 1.0);
+        rt.settle_all();
+        rt.frame(0.45);
+    }
 }

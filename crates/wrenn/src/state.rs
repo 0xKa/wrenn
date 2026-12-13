@@ -1040,6 +1040,9 @@ impl State {
             self.loaded_in_player = false;
             self.pending.push(PlayerCommand::Stop);
         }
+        if self.queue.is_shuffled() {
+            self.queue_version = self.queue_version.wrapping_add(1);
+        }
         self.mark_persist_dirty();
     }
 
@@ -1156,13 +1159,13 @@ impl State {
         self.create_playlist_with_entries(name, entries, false, toast);
     }
 
-    /// Saves the current play queue as a new playlist with a unique name (`Queue`, `Queue 2`, …).
+    /// Saves the current play queue (in active playback order) as a new playlist with a unique
+    /// name (`Queue`, `Queue 2`, …).
     pub fn save_queue_as_playlist(&mut self) {
         let entries: Vec<NewPlaylistEntry> = self
             .queue
-            .items()
-            .iter()
-            .filter_map(|&id| self.track(id))
+            .playback_iter()
+            .filter_map(|id| self.track(id))
             .map(NewPlaylistEntry::from_track)
             .collect();
         if entries.is_empty() {
@@ -1497,22 +1500,24 @@ impl State {
         self.mark_persist_dirty();
     }
 
-    /// Jumps directly to item `index` in `queue.items()` and starts playing it.
-    pub fn jump_to_queue_index(&mut self, index: usize) {
+    /// Jumps directly to the track at playback-order position `pos` and starts playing it.
+    pub fn jump_to_queue_index(&mut self, pos: usize) {
         self.consecutive_errors = 0;
-        if self.queue.jump_to(index).is_some() {
+        if self.queue.jump_to_order(pos).is_some() {
             self.load_current(false);
         }
     }
 
-    /// Removes the queue item at `index` in `queue.items()`.
-    pub fn remove_queue_index(&mut self, index: usize) {
-        if index >= self.queue.len() {
+    /// Removes the queue item at playback-order position `pos`.
+    pub fn remove_queue_index(&mut self, pos: usize) {
+        let Some(item_idx) = self.queue.order_index(pos) else {
             return;
-        }
-        let was_current = self.queue.current_index() == Some(index);
-        if self.queue.remove(index).is_some() {
-            self.queue_uids.remove(index);
+        };
+        let was_current = self.queue.order_pos() == Some(pos);
+        if self.queue.remove(item_idx).is_some() {
+            if item_idx < self.queue_uids.len() {
+                self.queue_uids.remove(item_idx);
+            }
             self.queue_version = self.queue_version.wrapping_add(1);
             if was_current {
                 self.load_current(!self.playing);
@@ -1523,11 +1528,14 @@ impl State {
         }
     }
 
-    /// Reorders queue item `from` to `to` via `Queue::move_item`.
+    /// Reorders queue item `from` to `to` in active playback order (`Queue::move_in_order`).
     pub fn move_queue_item(&mut self, from: usize, to: usize) {
-        if self.queue.move_item(from, to) && from < self.queue_uids.len() {
-            let uid = self.queue_uids.remove(from);
-            self.queue_uids.insert(to.min(self.queue_uids.len()), uid);
+        let shuffled = self.queue.is_shuffled();
+        if self.queue.move_in_order(from, to) {
+            if !shuffled && from < self.queue_uids.len() {
+                let uid = self.queue_uids.remove(from);
+                self.queue_uids.insert(to.min(self.queue_uids.len()), uid);
+            }
             self.queue_version = self.queue_version.wrapping_add(1);
             self.push_set_next();
             self.mark_persist_dirty();
@@ -1551,7 +1559,7 @@ impl State {
             self.consecutive_errors = 0;
             self.load_current(false);
         } else if !self.queue.is_empty() {
-            if self.queue.jump_to(0).is_some() {
+            if self.queue.jump_to_order(0).is_some() {
                 self.consecutive_errors = 0;
                 self.load_current(false);
             }
@@ -1675,6 +1683,7 @@ impl State {
     /// Toggles shuffle on `Queue`.
     pub fn toggle_shuffle(&mut self) {
         self.queue.toggle_shuffle();
+        self.queue_version = self.queue_version.wrapping_add(1);
         self.push_set_next();
         self.mark_persist_dirty();
     }
@@ -1851,6 +1860,9 @@ impl State {
                         .map(|tr| tr.duration_ms)
                     {
                         self.duration_ms = dur;
+                    }
+                    if self.queue.is_shuffled() {
+                        self.queue_version = self.queue_version.wrapping_add(1);
                     }
                     self.push_set_next();
                     self.mark_persist_dirty();

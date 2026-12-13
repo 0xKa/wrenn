@@ -300,11 +300,15 @@ fn sortable_queue_body(
         .virtual_rows(
             s.queue.len(),
             row_h,
-            |s: &State, i| format!("q{}", s.queue_uids[i]).into(),
+            |s: &State, i| {
+                let item_idx = s.queue.order_index(i).unwrap_or(i);
+                format!("q{}", s.queue_uids[item_idx]).into()
+            },
             move |s: &State, i| {
-                let tid = s.queue.items()[i];
-                let is_current = s.queue.current_index() == Some(i);
-                let uid = format!("q{}", s.queue_uids[i]);
+                let item_idx = s.queue.order_index(i).unwrap_or(i);
+                let tid = s.queue.items()[item_idx];
+                let is_current = s.queue.order_pos() == Some(i);
+                let uid = format!("q{}", s.queue_uids[item_idx]);
                 let (title, subtitle, dur_label, album_id, cover_id) =
                     match s.track_index.get(&tid).copied() {
                         Some(tidx) => {
