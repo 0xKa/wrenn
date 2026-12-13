@@ -501,7 +501,9 @@ impl BackendState {
         } else if count > 0 {
             0
         } else {
-            self.next_path = None;
+            // The current track already reached EOF in mpv before `FileLoaded` was processed;
+            // keep `self.next_path` queued (`next_appended = false`) so the `idle-active` EOF
+            // handler can still advance to it cleanly.
             self.next_appended = false;
             return;
         };
@@ -821,11 +823,46 @@ impl BackendState {
                 }
             }
             (PROP_IDLE_ACTIVE, PropertyData::Flag(true)) if self.pending_eof => {
+                self.pending_eof = false;
+                if !self.next_appended
+                    && let Some(next_path) = self.next_path.take()
+                {
+                    self.start_deferred_next(mpv, next_path);
+                    return;
+                }
                 let generation = self.current_gen;
                 self.reset_inactive();
                 self.emit(PlayerEvent::Ended { generation });
             }
             _ => {}
+        }
+    }
+
+    fn start_deferred_next(&mut self, mpv: &Mpv, next_path: PathBuf) {
+        let Some(path_str) = next_path.to_str().map(str::to_owned) else {
+            eprintln!(
+                "wrenn-audio: ignoring non-UTF-8 next track path: {}",
+                next_path.display()
+            );
+            let generation = self.current_gen;
+            self.reset_inactive();
+            self.emit(PlayerEvent::Ended { generation });
+            return;
+        };
+
+        self.current_path = Some(next_path);
+        self.next_appended = false;
+        self.awaiting_start_file = true;
+        self.file_loaded = false;
+        self.loaded_emitted = false;
+        self.pending_duration_ms = None;
+        self.pending_track_advanced = true;
+        self.pending_seek_ms = None;
+        self.seek_in_progress = false;
+        self.seek_event_seen = false;
+
+        if let Err(err) = mpv.command("loadfile", &[path_str.as_str(), "replace"]) {
+            self.handle_file_error(mpv, describe_mpv_error(&err));
         }
     }
 
