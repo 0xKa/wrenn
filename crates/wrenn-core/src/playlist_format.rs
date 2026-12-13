@@ -28,6 +28,10 @@ pub const FINGERPRINT_BYTES: usize = 64 * 1024;
 /// Maximum duration tolerance (milliseconds) when matching tracks by metadata.
 pub const METADATA_DURATION_TOLERANCE_MS: u64 = 2_000;
 
+/// Upper bound applied to imported track durations (1 year in milliseconds) so crafted playlist
+/// files cannot trigger integer overflows in total duration calculations.
+pub const MAX_IMPORT_DURATION_MS: u64 = 365 * 24 * 60 * 60 * 1_000;
+
 /// Playlist file extensions recognized for import and drag-and-drop (case-insensitive).
 pub const SUPPORTED_PLAYLIST_EXTENSIONS: &[&str] = &["wrenn", "m3u", "m3u8"];
 
@@ -336,8 +340,11 @@ pub fn parse_wrenn(json: &str) -> Result<WrennPlaylist> {
         });
     }
 
-    let doc: WrennPlaylist = serde_json::from_str(trimmed)
+    let mut doc: WrennPlaylist = serde_json::from_str(trimmed)
         .map_err(|e| Error::InvalidPlaylist(format!("invalid v1 playlist payload: {e}")))?;
+    for track in &mut doc.tracks {
+        track.duration_ms = track.duration_ms.min(MAX_IMPORT_DURATION_MS);
+    }
     Ok(doc)
 }
 
@@ -357,29 +364,44 @@ pub fn export_wrenn_to_file(
     Ok(doc)
 }
 
-/// Formats `entries` as an `#EXTM3U` UTF-8 playlist string.
+/// Formats `entries` as an `#EXTM3U` UTF-8 playlist string using stored entry snapshots.
 pub fn export_m3u8(entries: &[PlaylistEntry], path_mode: &M3uPathMode) -> String {
+    export_m3u8_with_tracks(entries, &[], path_mode)
+}
+
+/// Formats `entries` as an `#EXTM3U` UTF-8 playlist string, refreshing `#EXTINF` metadata and
+/// file paths from linked `tracks` when available (falling back to entry snapshots for missing
+/// entries).
+pub fn export_m3u8_with_tracks(
+    entries: &[PlaylistEntry],
+    tracks: &[Track],
+    path_mode: &M3uPathMode,
+) -> String {
+    let track_by_id: HashMap<TrackId, &Track> = tracks.iter().map(|t| (t.id, t)).collect();
     let mut out = String::from("#EXTM3U\n");
     for entry in entries {
-        let secs = entry.duration_ms.saturating_add(500) / 1_000;
-        if entry.artist.trim().is_empty() {
-            out.push_str(&format!(
-                "#EXTINF:{secs},{}\n",
-                sanitize_m3u_text(&entry.title)
-            ));
+        let linked = entry.track_id.and_then(|id| track_by_id.get(&id).copied());
+        let duration_ms = linked.map_or(entry.duration_ms, |t| t.duration_ms);
+        let artist = linked.map_or(entry.artist.as_str(), |t| t.artist.as_str());
+        let title = linked.map_or(entry.title.as_str(), |t| t.title.as_str());
+        let path = linked.map_or(entry.path.as_path(), |t| t.path.as_path());
+
+        let secs = duration_ms.saturating_add(500) / 1_000;
+        if artist.trim().is_empty() {
+            out.push_str(&format!("#EXTINF:{secs},{}\n", sanitize_m3u_text(title)));
         } else {
             out.push_str(&format!(
                 "#EXTINF:{secs},{} - {}\n",
-                sanitize_m3u_text(&entry.artist),
-                sanitize_m3u_text(&entry.title),
+                sanitize_m3u_text(artist),
+                sanitize_m3u_text(title),
             ));
         }
 
         let written_path = match path_mode {
-            M3uPathMode::Absolute => entry.path.to_string_lossy().into_owned(),
-            M3uPathMode::Relative { base_dir } => diff_paths(&entry.path, base_dir)
+            M3uPathMode::Absolute => path.to_string_lossy().into_owned(),
+            M3uPathMode::Relative { base_dir } => diff_paths(path, base_dir)
                 .map(|rel| path_to_forward_slashes(&rel))
-                .unwrap_or_else(|| entry.path.to_string_lossy().into_owned()),
+                .unwrap_or_else(|| path.to_string_lossy().into_owned()),
         };
         out.push_str(&written_path);
         out.push('\n');
@@ -387,7 +409,8 @@ pub fn export_m3u8(entries: &[PlaylistEntry], path_mode: &M3uPathMode) -> String
     out
 }
 
-/// Exports a playlist from `lib` to an `.m3u8` file at `dest`.
+/// Exports a playlist from `lib` to an `.m3u8` file at `dest`, refreshing linked track metadata
+/// from the library.
 pub fn export_m3u8_to_file(
     lib: &Library,
     playlist_id: PlaylistId,
@@ -395,6 +418,7 @@ pub fn export_m3u8_to_file(
     relative_paths: bool,
 ) -> Result<()> {
     let entries = lib.playlist_entries(playlist_id)?;
+    let tracks = lib.all_tracks()?;
     let mode = if relative_paths {
         let base_dir = dest
             .parent()
@@ -405,7 +429,7 @@ pub fn export_m3u8_to_file(
     } else {
         M3uPathMode::Absolute
     };
-    let text = export_m3u8(&entries, &mode);
+    let text = export_m3u8_with_tracks(&entries, &tracks, &mode);
     write_text_file(dest, &text)?;
     Ok(())
 }
@@ -522,7 +546,7 @@ pub fn match_wrenn_tracks(
                     title,
                     artist,
                     album: entry.album.clone(),
-                    duration_ms: entry.duration_ms,
+                    duration_ms: entry.duration_ms.min(MAX_IMPORT_DURATION_MS),
                 });
             }
         }
@@ -607,7 +631,7 @@ pub fn import_m3u_str(
                     title,
                     artist,
                     album: String::new(),
-                    duration_ms: item.duration_ms,
+                    duration_ms: item.duration_ms.min(MAX_IMPORT_DURATION_MS),
                 });
             }
         }
@@ -649,7 +673,7 @@ pub fn import_playlist_file(lib: &mut Library, path: &Path) -> Result<ImportRepo
 // ---- Matching Engine -----------------------------------------------------------------------
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum MatchRule {
+pub(crate) enum MatchRule {
     ExactPath,
     RelativePath,
     Mbid,
@@ -657,7 +681,7 @@ enum MatchRule {
     Metadata,
 }
 
-struct LibraryMatcher<'a> {
+pub(crate) struct LibraryMatcher<'a> {
     tracks: &'a [Track],
     music_folders: &'a [PathBuf],
     by_path: HashMap<&'a Path, usize>,
@@ -668,7 +692,7 @@ struct LibraryMatcher<'a> {
 }
 
 impl<'a> LibraryMatcher<'a> {
-    fn new(tracks: &'a [Track], music_folders: &'a [PathBuf]) -> Self {
+    pub(crate) fn new(tracks: &'a [Track], music_folders: &'a [PathBuf]) -> Self {
         let mut by_path = HashMap::with_capacity(tracks.len());
         let mut by_mbid = HashMap::new();
         let mut by_size: HashMap<u64, Vec<usize>> = HashMap::new();
@@ -698,7 +722,7 @@ impl<'a> LibraryMatcher<'a> {
         }
     }
 
-    fn match_wrenn_track(&mut self, entry: &WrennTrack) -> Option<(usize, MatchRule)> {
+    pub(crate) fn match_wrenn_track(&mut self, entry: &WrennTrack) -> Option<(usize, MatchRule)> {
         // Rule 1: exact absolute path.
         if !entry.path.is_empty() {
             let p = Path::new(&entry.path);
@@ -707,10 +731,9 @@ impl<'a> LibraryMatcher<'a> {
             }
         }
 
-        // Rule 2: relative_path under any configured music folder, then as a path suffix.
+        // Rule 2: relative_path directly under any configured music folder.
         if let Some(rel_raw) = entry.relative_path.as_deref()
-            && let Some(idx) =
-                self.match_relative_path(rel_raw, &entry.artist, &entry.title, entry.duration_ms)
+            && let Some(idx) = self.match_relative_path_under_folders(rel_raw)
         {
             return Some((idx, MatchRule::RelativePath));
         }
@@ -737,7 +760,20 @@ impl<'a> LibraryMatcher<'a> {
             return Some((idx, MatchRule::Fingerprint));
         }
 
-        // Rule 5: normalized artist + title, duration within ±2 s, album tie-breaker.
+        // Rule 5a: conservative component-aligned path suffix (>= 2 components, no metadata
+        // contradiction). Runs after MBID and fingerprint so common names never preempt them.
+        if let Some(rel_raw) = entry.relative_path.as_deref()
+            && let Some(idx) = self.match_relative_path_suffix(
+                rel_raw,
+                &entry.artist,
+                &entry.title,
+                entry.duration_ms,
+            )
+        {
+            return Some((idx, MatchRule::RelativePath));
+        }
+
+        // Rule 5b: normalized artist + title, duration within ±2 s, album tie-breaker.
         if let Some(idx) =
             self.match_metadata(&entry.artist, &entry.title, &entry.album, entry.duration_ms)
         {
@@ -753,15 +789,26 @@ impl<'a> LibraryMatcher<'a> {
             return Some((idx, MatchRule::ExactPath));
         }
 
-        // Rule 2: relative path under configured folders or path suffix.
+        // Rule 2: relative path directly under configured folders.
         if let Some(rel_raw) = entry.relative_path.as_deref()
-            && let Some(idx) =
-                self.match_relative_path(rel_raw, &entry.artist, &entry.title, entry.duration_ms)
+            && let Some(idx) = self.match_relative_path_under_folders(rel_raw)
         {
             return Some((idx, MatchRule::RelativePath));
         }
 
-        // Rule 5 fallback: EXTINF artist + title (+ duration within ±2 s if known).
+        // Rule 5a: conservative path suffix (>= 2 components, no metadata contradiction).
+        if let Some(rel_raw) = entry.relative_path.as_deref()
+            && let Some(idx) = self.match_relative_path_suffix(
+                rel_raw,
+                &entry.artist,
+                &entry.title,
+                entry.duration_ms,
+            )
+        {
+            return Some((idx, MatchRule::RelativePath));
+        }
+
+        // Rule 5b: EXTINF artist + title (+ duration within ±2 s if known).
         if let Some(idx) = self.match_metadata(&entry.artist, &entry.title, "", entry.duration_ms) {
             return Some((idx, MatchRule::Metadata));
         }
@@ -769,7 +816,18 @@ impl<'a> LibraryMatcher<'a> {
         None
     }
 
-    fn match_relative_path(
+    fn match_relative_path_under_folders(&self, rel_raw: &str) -> Option<usize> {
+        let rel = normalize_relative_path(rel_raw)?;
+        for folder in self.music_folders {
+            let candidate = folder.join(&rel);
+            if let Some(&idx) = self.by_path.get(candidate.as_path()) {
+                return Some(idx);
+            }
+        }
+        None
+    }
+
+    fn match_relative_path_suffix(
         &self,
         rel_raw: &str,
         artist: &str,
@@ -777,21 +835,43 @@ impl<'a> LibraryMatcher<'a> {
         duration_ms: u64,
     ) -> Option<usize> {
         let rel = normalize_relative_path(rel_raw)?;
-
-        // 2a. Try joining under each configured music folder.
-        for folder in self.music_folders {
-            let candidate = folder.join(&rel);
-            if let Some(&idx) = self.by_path.get(candidate.as_path()) {
-                return Some(idx);
-            }
+        // Reject single-component names like `01.flac` to avoid linking unrelated tracks.
+        if rel.components().count() < 2 {
+            return None;
         }
 
-        // 2b. Component-aligned path suffix of any track in the library.
+        let f_artist = fold_for_search(artist.trim());
+        let f_title = fold_for_search(title.trim());
+        let f_unknown = fold_for_search(UNKNOWN_ARTIST);
+
         let mut suffix_hits: Vec<usize> = self
             .tracks
             .iter()
             .enumerate()
-            .filter(|(_, tr)| tr.path.ends_with(&rel))
+            .filter(|(i, tr)| {
+                if !tr.path.ends_with(&rel) {
+                    return false;
+                }
+                // Reject candidates that contradict entry metadata when present.
+                if !f_title.is_empty() && self.folded_meta[*i].1 != f_title {
+                    return false;
+                }
+                if !f_artist.is_empty()
+                    && f_artist != f_unknown
+                    && !self.folded_meta[*i].0.is_empty()
+                    && self.folded_meta[*i].0 != f_unknown
+                    && self.folded_meta[*i].0 != f_artist
+                {
+                    return false;
+                }
+                if duration_ms > 0
+                    && tr.duration_ms > 0
+                    && tr.duration_ms.abs_diff(duration_ms) > METADATA_DURATION_TOLERANCE_MS
+                {
+                    return false;
+                }
+                true
+            })
             .map(|(i, _)| i)
             .collect();
 
@@ -802,9 +882,7 @@ impl<'a> LibraryMatcher<'a> {
             return Some(suffix_hits[0]);
         }
 
-        // Prefer a track matching metadata or closest duration when multiple suffixes collide.
-        let f_artist = fold_for_search(artist);
-        let f_title = fold_for_search(title);
+        // Prefer a track matching metadata or closest duration when multiple suffixes survive.
         suffix_hits.sort_by_key(|&i| {
             let meta_score = usize::from(
                 !f_artist.is_empty()
@@ -939,7 +1017,7 @@ fn write_text_file(dest: &Path, content: &str) -> Result<()> {
     Ok(())
 }
 
-fn compute_relative_path(path: &Path, music_folders: &[PathBuf]) -> Option<String> {
+pub(crate) fn compute_relative_path(path: &Path, music_folders: &[PathBuf]) -> Option<String> {
     // Prefer the deepest matching music folder if folders are nested.
     let mut best: Option<&Path> = None;
     for folder in music_folders {
@@ -968,11 +1046,10 @@ fn path_to_forward_slashes(path: &Path) -> String {
 }
 
 /// Normalizes a relative path string from a `.wrenn` or M3U entry into a safe component `PathBuf`
-/// without leading slashes or `..` segments.
+/// without leading slashes or `..` segments, preserving spaces in directory and file names.
 fn normalize_relative_path(raw: &str) -> Option<PathBuf> {
     let mut out = PathBuf::new();
     for seg in raw.split(['/', '\\']) {
-        let seg = seg.trim();
         if seg.is_empty() || seg == "." {
             continue;
         }
@@ -1067,7 +1144,14 @@ fn parse_extinf(rest: &str) -> (u64, String, String) {
     };
     let dur_token = dur_part.split_whitespace().next().unwrap_or("");
     let duration_ms = match dur_token.parse::<f64>() {
-        Ok(secs) if secs.is_finite() && secs > 0.0 => (secs * 1_000.0).round() as u64,
+        Ok(secs) if secs.is_finite() && secs > 0.0 => {
+            let ms = (secs * 1_000.0).round();
+            if ms >= MAX_IMPORT_DURATION_MS as f64 {
+                MAX_IMPORT_DURATION_MS
+            } else {
+                ms as u64
+            }
+        }
         _ => 0,
     };
 
@@ -1374,6 +1458,299 @@ mod tests {
         assert_eq!(
             rel,
             "#EXTM3U\n#EXTINF:227,The Lanterns - Paper Boats\n../Music/Harbor/01 - Paper Boats.flac\n"
+        );
+    }
+
+    #[test]
+    fn suffix_matching_rejects_single_component_and_contradicting_metadata() {
+        let mut lib = Library::open_in_memory().unwrap();
+        let unrelated_single = sample_new_track(
+            "/music/OtherArtist/OtherAlbum/01.flac",
+            "Totally Different",
+            "Other Artist",
+            "Other Album",
+            300_000,
+            None,
+        );
+        let unrelated_disc = sample_new_track(
+            "/music/BandB/BoxSet/Disc 1/01.flac",
+            "Wrong Song",
+            "Band B",
+            "BoxSet",
+            300_000,
+            None,
+        );
+        let valid_suffix = sample_new_track(
+            "/new-root/Archive/MyAlbum/01.flac",
+            "Paper Boats",
+            "The Lanterns",
+            "MyAlbum",
+            200_000,
+            None,
+        );
+        let ids = lib
+            .upsert_tracks(&[unrelated_single, unrelated_disc, valid_suffix])
+            .unwrap();
+
+        let json = r#"{
+            "format": "wrenn-playlist",
+            "version": 1,
+            "name": "Suffix safety",
+            "tracks": [
+                {
+                    "path": "/old/01.flac",
+                    "relative_path": "01.flac",
+                    "title": "Opening",
+                    "artist": "Some Band",
+                    "album": "Some Album",
+                    "duration_ms": 180000
+                },
+                {
+                    "path": "/old/Disc 1/01.flac",
+                    "relative_path": "Disc 1/01.flac",
+                    "title": "Right Song",
+                    "artist": "Band A",
+                    "album": "Another Box",
+                    "duration_ms": 180000
+                },
+                {
+                    "path": "/old/Disc 1/01.flac",
+                    "relative_path": "Disc 1/01.flac",
+                    "title": "Wrong Song",
+                    "artist": "Band B",
+                    "album": "BoxSet",
+                    "duration_ms": 120000
+                },
+                {
+                    "path": "/old/MyAlbum/01.flac",
+                    "relative_path": "MyAlbum/01.flac",
+                    "title": "Paper Boats",
+                    "artist": "The Lanterns",
+                    "album": "MyAlbum",
+                    "duration_ms": 200500
+                }
+            ]
+        }"#;
+
+        let report = import_wrenn_str(&mut lib, json).unwrap();
+        assert_eq!(report.matched_by.relative_path, 1);
+        assert_eq!(report.missing, 3);
+        let entries = lib.playlist_entries(report.playlist_id).unwrap();
+        assert!(
+            entries[0].is_missing(),
+            "single component suffix must not match"
+        );
+        assert!(
+            entries[1].is_missing(),
+            "title contradiction must reject suffix"
+        );
+        assert!(
+            entries[2].is_missing(),
+            "duration contradiction must reject suffix"
+        );
+        assert_eq!(entries[3].track_id, Some(ids[2]));
+    }
+
+    #[test]
+    fn mbid_and_fingerprint_preempt_loose_suffix_matching() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file_a = tmp.path().join("other/Disc 1/01.flac");
+        let file_b = tmp.path().join("real/moved-name.flac");
+        fs::create_dir_all(file_a.parent().unwrap()).unwrap();
+        fs::create_dir_all(file_b.parent().unwrap()).unwrap();
+        fs::write(&file_a, b"different-audio-bytes").unwrap();
+        fs::write(&file_b, b"real-audio-bytes-unique-payload").unwrap();
+        let fp_b = fingerprint_file(&file_b).unwrap();
+        let size_b = fs::metadata(&file_b).unwrap().len();
+
+        let mut lib = Library::open_in_memory().unwrap();
+        let decoy = sample_new_track(
+            file_a.to_str().unwrap(),
+            "Shared Title",
+            "Shared Artist",
+            "Shared Album",
+            200_000,
+            None,
+        );
+        let mut real_mbid = sample_new_track(
+            "/moved/by-mbid.flac",
+            "Retagged Title",
+            "Other Artist",
+            "Other Album",
+            200_000,
+            Some("11111111-2222-3333-4444-555555555555"),
+        );
+        real_mbid.file_size = 999;
+        let mut real_fp = sample_new_track(
+            file_b.to_str().unwrap(),
+            "Retagged FP",
+            "Other Artist",
+            "Other Album",
+            200_000,
+            None,
+        );
+        real_fp.file_size = size_b;
+        let ids = lib.upsert_tracks(&[decoy, real_mbid, real_fp]).unwrap();
+
+        let json = format!(
+            r#"{{
+                "format": "wrenn-playlist",
+                "version": 1,
+                "name": "Priority",
+                "tracks": [
+                    {{
+                        "path": "/gone/Disc 1/01.flac",
+                        "relative_path": "Disc 1/01.flac",
+                        "title": "Shared Title",
+                        "artist": "Shared Artist",
+                        "album": "Shared Album",
+                        "duration_ms": 200000,
+                        "mbid": "11111111-2222-3333-4444-555555555555"
+                    }},
+                    {{
+                        "path": "/gone/Disc 1/01.flac",
+                        "relative_path": "Disc 1/01.flac",
+                        "title": "Shared Title",
+                        "artist": "Shared Artist",
+                        "album": "Shared Album",
+                        "duration_ms": 200000,
+                        "size": {size_b},
+                        "fingerprint": "{fp_b}"
+                    }}
+                ]
+            }}"#
+        );
+
+        let report = import_wrenn_str(&mut lib, &json).unwrap();
+        assert_eq!(report.matched_by.mbid, 1);
+        assert_eq!(report.matched_by.fingerprint, 1);
+        assert_eq!(report.matched_by.relative_path, 0);
+        let entries = lib.playlist_entries(report.playlist_id).unwrap();
+        assert_eq!(entries[0].track_id, Some(ids[1]));
+        assert_eq!(entries[1].track_id, Some(ids[2]));
+    }
+
+    #[test]
+    fn normalize_relative_path_preserves_spaces_in_segments() {
+        assert_eq!(
+            normalize_relative_path("Album /01.flac"),
+            Some(PathBuf::from("Album /01.flac"))
+        );
+        assert_eq!(
+            normalize_relative_path(" Artist / Album / 01.flac"),
+            Some(PathBuf::from(" Artist / Album / 01.flac"))
+        );
+        assert_eq!(normalize_relative_path("../escape/01.flac"), None);
+
+        let mut lib = Library::open_in_memory().unwrap();
+        let root = PathBuf::from("/music");
+        lib.add_folder(&root).unwrap();
+        let tr = sample_new_track(
+            "/music/Album /01.flac",
+            "Spaced",
+            "Artist",
+            "Album ",
+            150_000,
+            None,
+        );
+        let ids = lib.upsert_tracks(&[tr]).unwrap();
+
+        let json = r#"{
+            "format": "wrenn-playlist",
+            "version": 1,
+            "name": "Spaces",
+            "tracks": [
+                {
+                    "path": "/old/Album /01.flac",
+                    "relative_path": "Album /01.flac",
+                    "title": "Spaced",
+                    "artist": "Artist",
+                    "album": "Album ",
+                    "duration_ms": 150000
+                }
+            ]
+        }"#;
+        let report = import_wrenn_str(&mut lib, json).unwrap();
+        assert_eq!(report.matched_by.relative_path, 1);
+        assert_eq!(
+            lib.playlist_entries(report.playlist_id).unwrap()[0].track_id,
+            Some(ids[0])
+        );
+    }
+
+    #[test]
+    fn clamps_absurd_durations_on_wrenn_and_m3u_import() {
+        let wrenn_json = r#"{
+            "format": "wrenn-playlist",
+            "version": 1,
+            "name": "Huge",
+            "tracks": [
+                {
+                    "path": "/gone/a.flac",
+                    "title": "A",
+                    "artist": "Art",
+                    "album": "Alb",
+                    "duration_ms": 18446744073709551615
+                }
+            ]
+        }"#;
+        let parsed_wrenn = parse_wrenn(wrenn_json).unwrap();
+        assert_eq!(parsed_wrenn.tracks[0].duration_ms, MAX_IMPORT_DURATION_MS);
+
+        let m3u = "#EXTM3U\n#EXTINF:1e30,Art - A\n/gone/a.flac\n";
+        let parsed_m3u = parse_m3u(m3u, None);
+        assert_eq!(parsed_m3u.entries[0].duration_ms, MAX_IMPORT_DURATION_MS);
+    }
+
+    #[test]
+    fn export_m3u8_to_file_refreshes_linked_track_metadata() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut lib = Library::open_in_memory().unwrap();
+        let initial = sample_new_track(
+            "/music/01.flac",
+            "Old Title",
+            "Old Artist",
+            "Old Album",
+            120_000,
+            None,
+        );
+        let ids = lib.upsert_tracks(&[initial]).unwrap();
+        let track = lib.track(ids[0]).unwrap().unwrap();
+
+        let pl = lib.create_playlist("Fresh").unwrap();
+        lib.set_playlist_entries(
+            pl.id,
+            &[
+                NewPlaylistEntry::from_track(&track),
+                NewPlaylistEntry {
+                    track_id: None,
+                    path: PathBuf::from("/gone/ghost.flac"),
+                    title: "Ghost".to_owned(),
+                    artist: "Phantom".to_owned(),
+                    album: "Lost".to_owned(),
+                    duration_ms: 95_000,
+                },
+            ],
+        )
+        .unwrap();
+
+        // Retag the track in the library; playlist_entries still has the old snapshot.
+        let updated = sample_new_track(
+            "/music/01.flac",
+            "New Title",
+            "New Artist",
+            "New Album",
+            245_000,
+            None,
+        );
+        lib.upsert_tracks(&[updated]).unwrap();
+
+        let dest = tmp.path().join("fresh.m3u8");
+        export_m3u8_to_file(&lib, pl.id, &dest, false).unwrap();
+        let text = fs::read_to_string(&dest).unwrap();
+        assert_eq!(
+            text,
+            "#EXTM3U\n#EXTINF:245,New Artist - New Title\n/music/01.flac\n#EXTINF:95,Phantom - Ghost\n/gone/ghost.flac\n"
         );
     }
 }

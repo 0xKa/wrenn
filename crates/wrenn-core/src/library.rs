@@ -379,7 +379,7 @@ impl Library {
             "SELECT a.id, a.title, a.album_artist,
                     MIN(t.year),
                     COUNT(t.id),
-                    COALESCE(SUM(t.duration_ms), 0),
+                    TOTAL(t.duration_ms),
                     MAX(t.cover_id)
              FROM albums a
              JOIN tracks t ON t.album_id = a.id
@@ -388,13 +388,14 @@ impl Library {
         )?;
         let rows = stmt.query_map([], |row| {
             let cover: Option<String> = row.get(6)?;
+            let total_ms: f64 = row.get(5)?;
             Ok(Album {
                 id: AlbumId(row.get(0)?),
                 title: row.get(1)?,
                 album_artist: row.get(2)?,
                 year: row.get(3)?,
                 track_count: i64_to_u32(row.get(4)?),
-                total_duration_ms: i64_to_u64(row.get(5)?),
+                total_duration_ms: f64_to_u64_saturating(total_ms),
                 cover: cover.map(CoverId),
             })
         })?;
@@ -1017,6 +1018,16 @@ fn i64_to_u32(v: i64) -> u32 {
     u32::try_from(v).unwrap_or(0)
 }
 
+fn f64_to_u64_saturating(v: f64) -> u64 {
+    if !v.is_finite() || v <= 0.0 {
+        0
+    } else if v >= u64::MAX as f64 {
+        u64::MAX
+    } else {
+        v as u64
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1332,5 +1343,19 @@ mod tests {
         assert_eq!(entries.len(), 1);
         assert!(entries[0].is_missing());
         assert_eq!(entries[0].title, "Blue");
+    }
+
+    #[test]
+    fn albums_saturates_huge_duration_sums_without_overflow() {
+        let mut lib = Library::open_in_memory().unwrap();
+        let mut t1 = sample_track("/music/a.flac", "A", "Art", "Huge");
+        let mut t2 = sample_track("/music/b.flac", "B", "Art", "Huge");
+        t1.duration_ms = i64::MAX as u64;
+        t2.duration_ms = i64::MAX as u64;
+        lib.upsert_tracks(&[t1, t2]).unwrap();
+
+        let albums = lib.albums().unwrap();
+        assert_eq!(albums.len(), 1);
+        assert!(albums[0].total_duration_ms >= i64::MAX as u64);
     }
 }

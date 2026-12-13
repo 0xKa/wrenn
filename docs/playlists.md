@@ -78,19 +78,28 @@ Each imported entry is matched against the current SQLite library in strict prio
 hit wins):
 
 1. **Exact absolute path:** `track.path == entry.path`.
-2. **Relative path:** `entry.relative_path` (normalized across `/` and `\`, rejecting `..`) is first
-   joined under each configured music folder (`folder.join(rel)`), then checked as a
-   component-aligned suffix (`Path::ends_with`) of every library track. Suffix ties prefer matching
-   folded artist/title and closest duration.
+2. **Relative path under configured music folders:** `entry.relative_path` (normalized across `/`
+   and `\`, preserving spaces inside segments and rejecting `..`) joined under each configured
+   music folder (`folder.join(rel)`).
 3. **MusicBrainz recording ID (`mbid`):** case-insensitive match against `tracks.mbid`.
 4. **Content fingerprint:** `"blake3:<hex>"` (case-insensitive) over the first 64 KiB. Candidates
    with the same `file_size` as `entry.size` are hashed and checked first so matching stays cheap on
    large libraries; fingerprints are cached per `TrackId` for the duration of the import. If no
    same-size track matches and `duration_ms > 0`, tracks within ±2 s duration are checked next.
-5. **Normalized metadata:** case- and diacritics-folded (`fold_for_search`) `artist` and `title`
+5. **Conservative path suffix:** component-aligned `Path::ends_with` match on `entry.relative_path`
+   ONLY when the normalized path has at least **two** path components (rejecting bare filenames like
+   `01.flac`) AND the candidate does not contradict the entry's metadata (title, known artist, or
+   duration within ±2 s when present). Running this after MBID and fingerprint ensures common names
+   like `Disc 1/01.flac` never preempt stronger identifiers or link unrelated tracks. Suffix ties
+   prefer matching folded artist/title and closest duration.
+6. **Normalized metadata:** case- and diacritics-folded (`fold_for_search`) `artist` and `title`
    equality, with `duration_ms` within **±2 s** (`2_000` ms; skipped when the imported entry has
    duration `0`, e.g. `#EXTINF:-1`), using folded `album` equality and then smallest duration delta as
    tie-breakers.
+
+Imported durations (both `.wrenn` `duration_ms` and M3U `#EXTINF`) are clamped to
+`MAX_IMPORT_DURATION_MS` (1 year in milliseconds) so crafted playlist files cannot overflow duration
+totals.
 
 ### Missing entries and relinking
 
@@ -104,10 +113,12 @@ hit wins):
 
 ## M3U / M3U8 support
 
-### Export (`export_m3u8`, `export_m3u8_to_file`)
+### Export (`export_m3u8`, `export_m3u8_with_tracks`, `export_m3u8_to_file`)
 
 - Writes `#EXTM3U` followed by `#EXTINF:<rounded_secs>,<artist> - <title>` (or `<title>` if artist
   is empty) and the entry path.
+- `export_m3u8_to_file` (via `export_m3u8_with_tracks`) refreshes `#EXTINF` metadata and path from
+  linked library tracks, falling back to stored entry snapshots for missing entries.
 - Defaults to absolute paths (`M3uPathMode::Absolute`); `M3uPathMode::Relative { base_dir }` writes
   paths relative to the playlist file's directory using `/` separators.
 - `export_playlist_file` dispatches by file extension: `.m3u` / `.m3u8` exports M3U8, anything else
