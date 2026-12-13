@@ -13,11 +13,11 @@ non-blocking: commands are queued over an unbounded `std::sync::mpsc` channel to
 
 | Method | Behavior |
 |---|---|
-| `load(&Path, start_paused: bool)` | Immediately replaces any active or preloaded track with `path`, starting paused when `start_paused` is `true`. |
-| `set_next(Option<&Path>)` | Preloads the following track for gapless playback (or clears any previously preloaded track when `None`). |
+| `load(&Path, start_paused: bool, generation: u64)` | Immediately replaces any active or preloaded track with `path`, starting paused when `start_paused` is `true`. `generation` is a caller-owned monotonically increasing tag echoed on all playback events from this load (including gapless advances) until the next `load` or `stop`. |
+| `set_next(Option<&Path>)` | Preloads the following track for gapless playback (or clears any previously preloaded track when `None`). Deferred until `FileLoaded` if the current track is still opening. |
 | `play()` / `pause()` / `toggle()` | Resumes, pauses, or toggles playback when a track is loaded. |
 | `stop()` | Stops playback and clears both the current and preloaded tracks (does not emit `Ended`). |
-| `seek(position_ms: u64)` | Seeks to an absolute position (`absolute+exact`) within the current track. |
+| `seek(position_ms: u64)` | Seeks to an absolute position (`absolute+exact`) within the current track. If called before `FileLoaded`, the target is stored as a pending seek and applied automatically on `FileLoaded`. |
 | `set_volume(volume: u8)` | Sets volume (`0..=100`; values above `100` are clamped). |
 | `set_muted(muted: bool)` | Sets mute state. |
 
@@ -26,33 +26,48 @@ non-blocking: commands are queued over an unbounded `std::sync::mpsc` channel to
 `MpvPlayer::new(config, on_event)` takes a `Box<dyn Fn(PlayerEvent) + Send>` invoked from the
 player thread so the UI can wake its event loop directly.
 
+Every track/playback-lifecycle event carries `generation: u64` (matching the `Player::load` call
+that started the playback chain), exposed via `PlayerEvent::generation() -> Option<u64>`. Only
+global mixer echoes (`Volume`, `Muted`) return `None`. Callers increment their generation counter on
+every `load` and `stop` and drop any event whose generation does not match, preventing stale
+`TrackAdvanced`, `Position`, `Ended`, or `Error` events from corrupting state after manual skips or
+queue replacements.
+
 | Event | When emitted |
 |---|---|
-| `Loaded { path, duration_ms }` | The file loaded and its duration is known. Guaranteed to precede `Playing`/`Paused` for a newly loaded track. |
-| `Position(u64)` | Current playback position in milliseconds. Throttled to at most ~5 updates/second (`200 ms`) while playing, plus one immediate update when a seek finishes (`PlaybackRestart`). |
-| `Playing` / `Paused` | Transitions in playback state while a track is loaded. |
-| `TrackAdvanced { path }` | mpv moved gaplessly from the current track to the preloaded next track. The caller should advance its queue and call `set_next` with the new following track. |
-| `Ended` | The current track reached EOF naturally and mpv entered `idle-active` because no next track was preloaded. |
-| `Error { path, message }` | A file could not be opened or decoded, or a command failed. Playback does not get stuck; subsequent `load` calls recover cleanly. |
+| `Loaded { generation, path, duration_ms }` | The file loaded and its duration is known. Guaranteed to precede `Playing`/`Paused` for a newly loaded track. |
+| `Position { generation, position_ms }` | Current playback position in milliseconds. Throttled to at most ~5 updates/second (`200 ms`) while playing, plus one immediate update when a seek finishes (`PlaybackRestart`). |
+| `Playing { generation }` / `Paused { generation }` | Transitions in playback state while a track is loaded. |
+| `TrackAdvanced { generation, path }` | mpv moved gaplessly from the current track to the preloaded next track (keeps the same `generation`). The caller should verify the path, advance its queue, and call `set_next` with the new following track. |
+| `Ended { generation }` | The current track reached EOF naturally and mpv entered `idle-active` because no next track was preloaded. The backend is now idle; resuming requires a new `load`. |
+| `Error { generation, path, next_track, message }` | A track could not be opened or decoded. `next_track` is `true` when the failure happened while advancing gaplessly to a preloaded next track (without a preceding `TrackAdvanced`). The backend stops playback without auto-advancing so the caller owns error-skipping exclusively. Non-fatal seek/property/preload command failures are logged and never emit `Error`. |
 | `Volume(u8)` / `Muted(bool)` | Echoes whenever volume (`0..=100`) or mute state changes. |
 
-## Gapless playback model
+## Gapless playback and error-skip ownership
 
 Gapless playback relies on keeping **at most two entries** in mpv's internal playlist:
 `[current]` or `[current, next]`.
 
-1. `load(A, start_paused)` sets `pause` and executes `loadfile A replace`, resetting mpv's playlist
-   to `[A]` at index `0`.
-2. `set_next(Some(B))` trims any playlist entries other than the currently playing index and runs
-   `loadfile B append`, giving `[A, B]` with `playlist-pos == 0`. With `prefetch-playlist=yes` and
-   `gapless-audio=weak`, mpv opens and buffers `B` before `A` finishes.
-3. Calling `set_next(Some(C))` or `set_next(None)` removes index `1` without interrupting `A`, and
-   optionally appends `C`.
+1. `load(A, start_paused, gen)` sets `pause` and executes `loadfile A replace`, resetting mpv's
+   playlist to `[A]` at index `0`.
+2. `set_next(Some(B))` records `B` as the desired next track, but **waits until `Event::FileLoaded`
+   for `A`** before appending `B` via `loadfile B append`. This guarantees that if `A` fails to
+   open, mpv's playlist contains only `[A]` and mpv cannot auto-advance to `B` behind the caller's
+   back. Once `A` is loaded, `set_next(Some(C))` or `set_next(None)` immediately trims any extra
+   playlist entries without interrupting `A` and optionally appends `C`.
+3. If `seek(ms)` arrives while `A` is still opening (before `Event::FileLoaded`), `MpvPlayer`
+   stores `pending_seek_ms` (coalescing multiple seeks) and runs `seek` automatically on
+   `FileLoaded`, avoiding spurious `seek` errors.
 4. When `A` reaches EOF and mpv starts `B` at `playlist-pos == 1`, the player thread detects
    `pos > 0` (which also works when `A` and `B` are the same file, e.g. `Repeat::One`), removes
    index `0` via `playlist-remove 0` so the playlist shrinks back to `[B]` at index `0`, and emits
-   `TrackAdvanced { path: B }` followed by `Loaded { path: B, duration_ms }` once `B` loads. If a
-   preloaded next track fails to open, `Error` is emitted without a bogus `TrackAdvanced`.
+   `TrackAdvanced { generation, path: B }` followed by `Loaded { generation, path: B, duration_ms }`
+   once `B` loads.
+5. **Error-skipping belongs to the caller (`State`), never mpv:** if a file fails to open or
+   decode, `MpvPlayer` clears its active state, issues `stop` so mpv cannot auto-advance, and emits
+   `Error { generation, path, next_track, message }`. When `B` fails during a gapless advance,
+   `next_track` is `true` and no `TrackAdvanced` is emitted, allowing `State` to advance past `B`
+   exactly once (respecting whether playback was playing or paused).
 
 `loadfile` is always invoked with two arguments (`[path, "replace"]` or `[path, "append"]`) so it
 stays compatible across both older libmpv (2.2 / mpv 0.37 on Ubuntu 24.04 CI) and newer libmpv
@@ -93,6 +108,14 @@ stays compatible across both older libmpv (2.2 / mpv 0.37 on Ubuntu 24.04 CI) an
   `voluntary_ctxt_switches` in `idle_player_does_not_busy_poll`, showing ~0 wakeups over 1 s while
   idle). Dropping `MpvPlayer` sends `Shutdown`, wakes the loop to issue `quit`, and joins the
   thread cleanly before `Arc<Mpv>` drops.
+- **Synchronous `wake()` trade-off in `libmpv2` 7.0.1:** `libmpv2` 7.0.1 does not expose safe
+  wrappers for `mpv_set_property_async`, `mpv_command_async`, or `mpv_wakeup` (and `wrenn-audio`
+  forbids `unsafe_code`), so `MpvPlayer::wake()` calls the synchronous `mpv.set_property` on the
+  caller's thread (the UI thread). On local SSDs this completes in microseconds, but if mpv's core
+  thread is stalled on slow I/O (e.g. a spun-down HDD or unresponsive network mount) while a
+  command is sent, `wake()` can briefly block the UI thread until mpv services the property write.
+  If this becomes noticeable in practice, either upgrade when `libmpv2` exposes `mpv_wakeup` /
+  `set_property_async` or offload `wake()` to a dedicated coalescing waker thread.
 - **`EndFile` errors surface as `Err`:** `libmpv2::Mpv::wait_event` returns
   `Some(Err(libmpv2::Error::Raw(code)))` when `MPV_EVENT_END_FILE` carries a non-zero `error` field
   (missing file, corrupt stream, unsupported codec) instead of `Ok(Event::EndFile(Error))`. The

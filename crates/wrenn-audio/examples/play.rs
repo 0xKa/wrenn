@@ -32,12 +32,16 @@ fn main() -> ExitCode {
     };
 
     let mut current_idx: usize = 0;
-    player.load(&files[0], false);
+    let mut generation: u64 = 1;
+    player.load(&files[0], false, generation);
     if let Some(next) = files.get(1) {
         player.set_next(Some(next));
     }
 
     while let Ok(event) = rx.recv() {
+        if event.generation().is_some_and(|g| g != generation) {
+            continue;
+        }
         println!("{event:?}");
         match event {
             PlayerEvent::TrackAdvanced { .. } => {
@@ -45,18 +49,14 @@ fn main() -> ExitCode {
                 let next = files.get(current_idx + 1).map(PathBuf::as_path);
                 player.set_next(next);
             }
-            PlayerEvent::Ended => break,
-            PlayerEvent::Error { path, .. } => {
-                // If the preloaded next track failed to open, mpv enters idle; skip past it.
-                if files.get(current_idx + 1) == Some(&path) {
-                    current_idx += 2;
-                    if let Some(next_start) = files.get(current_idx) {
-                        player.load(next_start, false);
-                        player.set_next(files.get(current_idx + 1).map(PathBuf::as_path));
-                    } else {
-                        return ExitCode::FAILURE;
-                    }
-                } else if current_idx + 1 >= files.len() {
+            PlayerEvent::Ended { .. } => break,
+            PlayerEvent::Error { next_track, .. } => {
+                current_idx += if next_track { 2 } else { 1 };
+                if let Some(next_start) = files.get(current_idx) {
+                    generation += 1;
+                    player.load(next_start, false, generation);
+                    player.set_next(files.get(current_idx + 1).map(PathBuf::as_path));
+                } else {
                     return ExitCode::FAILURE;
                 }
             }

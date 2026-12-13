@@ -442,10 +442,11 @@ mod tests {
     }
 
     impl Player for FakePlayer {
-        fn load(&self, path: &Path, start_paused: bool) {
+        fn load(&self, path: &Path, start_paused: bool, generation: u64) {
             self.cmds.lock().unwrap().push(PlayerCommand::Load {
                 path: path.to_path_buf(),
                 start_paused,
+                generation,
             });
         }
         fn set_next(&self, path: Option<&Path>) {
@@ -505,7 +506,7 @@ mod tests {
         assert_eq!(rt.state.queue.len(), rt.state.visible_tracks.len() - 2);
         assert!(rt.state.pending.iter().any(|cmd| matches!(
             cmd,
-            PlayerCommand::Load { path, start_paused: false } if *path == expected_path
+            PlayerCommand::Load { path, start_paused: false, .. } if *path == expected_path
         )));
     }
 
@@ -697,12 +698,14 @@ mod tests {
         s.replace_queue(ids.clone(), 0);
         s.flush_player_commands();
         let init_cmds = fake.take_commands();
+        let gen1 = s.playback_gen;
         assert_eq!(
             init_cmds,
             vec![
                 PlayerCommand::Load {
                     path: paths[0].clone(),
                     start_paused: false,
+                    generation: gen1,
                 },
                 PlayerCommand::SetNext(Some(paths[1].clone())),
             ]
@@ -710,6 +713,7 @@ mod tests {
 
         // Gapless advance from track 0 -> track 1 must advance queue and preload track 2.
         assert!(s.apply_player_event(PlayerEvent::TrackAdvanced {
+            generation: gen1,
             path: paths[1].clone(),
         }));
         s.flush_player_commands();
@@ -722,6 +726,7 @@ mod tests {
 
         // Gapless advance to last track under Repeat::Off preloads None.
         s.apply_player_event(PlayerEvent::TrackAdvanced {
+            generation: gen1,
             path: paths[2].clone(),
         });
         s.flush_player_commands();
@@ -760,8 +765,11 @@ mod tests {
         fake.take_commands();
 
         // Error on track 0 -> toast "Couldn't play <title>" and load track 1.
+        let gen1 = s.playback_gen;
         s.apply_player_event(PlayerEvent::Error {
+            generation: gen1,
             path: t0.path.clone(),
+            next_track: false,
             message: "corrupt".to_owned(),
         });
         s.flush_player_commands();
@@ -771,15 +779,20 @@ mod tests {
             Some(format!("Couldn't play {}", t0.title).as_str())
         );
         assert_eq!(s.current_track, Some(t1.id));
+        let gen2 = s.playback_gen;
+        assert!(gen2 > gen1);
         let cmds = fake.take_commands();
         assert!(cmds.contains(&PlayerCommand::Load {
             path: t1.path.clone(),
             start_paused: false,
+            generation: gen2,
         }));
 
         // If track 1 also fails, playback stops instead of looping forever.
         s.apply_player_event(PlayerEvent::Error {
+            generation: gen2,
             path: t1.path.clone(),
+            next_track: false,
             message: "missing".to_owned(),
         });
         s.flush_player_commands();
@@ -854,15 +867,18 @@ mod tests {
         assert_eq!(rt2.state.queue.repeat(), Repeat::All);
 
         let boot_cmds = fake.take_commands();
+        let restored_gen = rt2.state.playback_gen;
         assert!(boot_cmds.contains(&PlayerCommand::SetVolume(62)));
         assert!(boot_cmds.contains(&PlayerCommand::SetMuted(true)));
         assert!(boot_cmds.contains(&PlayerCommand::Load {
             path: saved_path.clone(),
             start_paused: true,
+            generation: restored_gen,
         }));
 
         // Once libmpv reports Loaded, the deferred Seek to the saved position is issued.
         rt2.state.apply_player_event(PlayerEvent::Loaded {
+            generation: restored_gen,
             path: saved_path,
             duration_ms: 300,
         });
@@ -1286,9 +1302,16 @@ mod tests {
         );
 
         // Ordinary Position ticks must NOT push redundant D-Bus updates.
-        s.apply_player_event(PlayerEvent::Position(12_000));
+        let gen1 = s.playback_gen;
+        s.apply_player_event(PlayerEvent::Position {
+            generation: gen1,
+            position_ms: 12_000,
+        });
         s.sync_media_controls();
-        s.apply_player_event(PlayerEvent::Position(12_200));
+        s.apply_player_event(PlayerEvent::Position {
+            generation: gen1,
+            position_ms: 12_200,
+        });
         s.sync_media_controls();
         assert!(
             fake.take().is_empty(),
@@ -1908,5 +1931,355 @@ mod tests {
         assert_eq!(rt.state.queue.len(), 2);
 
         rt.state.flush_on_quit();
+    }
+
+    #[test]
+    fn play_after_ended_reloads_track_and_preloads_next() {
+        let mut s = State::demo();
+        let fake = FakePlayer::default();
+        s.set_player(Box::new(fake.clone()));
+
+        let t0 = s.tracks[0].clone();
+        let t1 = s.tracks[1].clone();
+        s.replace_queue(vec![t0.id], 0);
+        s.flush_player_commands();
+        let gen1 = s.playback_gen;
+        fake.take_commands();
+
+        // Natural EOF at end of Repeat::Off queue clears loaded_in_player.
+        assert!(s.apply_player_event(PlayerEvent::Ended { generation: gen1 }));
+        assert!(!s.playing);
+        assert!(!s.loaded_in_player);
+        assert_eq!(s.current_track, Some(t0.id));
+
+        // Appending a track while idle after Ended does not send a dropped SetNext yet.
+        s.add_to_queue(t1.id);
+        s.flush_player_commands();
+        assert!(fake.take_commands().is_empty());
+
+        // Pressing Play must issue a fresh Load + SetNext instead of a no-op Play.
+        s.play();
+        s.flush_player_commands();
+        assert!(s.playing);
+        assert!(s.loaded_in_player);
+        let gen2 = s.playback_gen;
+        assert!(gen2 > gen1);
+        assert_eq!(
+            fake.take_commands(),
+            vec![
+                PlayerCommand::Load {
+                    path: t0.path.clone(),
+                    start_paused: false,
+                    generation: gen2,
+                },
+                PlayerCommand::SetNext(Some(t1.path.clone())),
+            ]
+        );
+    }
+
+    #[test]
+    fn error_on_current_track_ignores_stale_track_advanced_and_stays_paused_on_restore() {
+        let mut s = State::demo();
+        let fake = FakePlayer::default();
+        s.set_player(Box::new(fake.clone()));
+
+        let t0 = s.tracks[0].clone();
+        let t1 = s.tracks[1].clone();
+        let t2 = s.tracks[2].clone();
+        s.replace_queue(vec![t0.id, t1.id, t2.id], 0);
+        s.flush_player_commands();
+        let gen1 = s.playback_gen;
+        fake.take_commands();
+
+        // Error on A advances once to B and bumps generation.
+        assert!(s.apply_player_event(PlayerEvent::Error {
+            generation: gen1,
+            path: t0.path.clone(),
+            next_track: false,
+            message: "corrupt".to_owned(),
+        }));
+        s.flush_player_commands();
+        let gen2 = s.playback_gen;
+        assert!(gen2 > gen1);
+        assert_eq!(s.current_track, Some(t1.id));
+        assert!(s.playing);
+        assert_eq!(
+            fake.take_commands(),
+            vec![
+                PlayerCommand::Load {
+                    path: t1.path.clone(),
+                    start_paused: false,
+                    generation: gen2,
+                },
+                PlayerCommand::SetNext(Some(t2.path.clone())),
+            ]
+        );
+
+        // Even if a stale TrackAdvanced(B, gen1) were queued, State must drop it instead of
+        // double-advancing to C.
+        assert!(!s.apply_player_event(PlayerEvent::TrackAdvanced {
+            generation: gen1,
+            path: t1.path.clone(),
+        }));
+        assert_eq!(s.current_track, Some(t1.id));
+        assert!(fake.take_commands().is_empty());
+
+        // Paused session restore: if the restored track fails, skipping to B must stay paused.
+        s.restore_playback(persistence::PersistedPlayback {
+            queue: vec![t0.id, t1.id],
+            current_index: Some(0),
+            position_ms: 15_000,
+            volume: 70,
+            muted: false,
+            shuffle: false,
+            repeat: Repeat::Off,
+        });
+        s.flush_player_commands();
+        let restore_gen = s.playback_gen;
+        assert!(!s.playing);
+        fake.take_commands();
+
+        assert!(s.apply_player_event(PlayerEvent::Error {
+            generation: restore_gen,
+            path: t0.path.clone(),
+            next_track: false,
+            message: "missing".to_owned(),
+        }));
+        s.flush_player_commands();
+        assert!(!s.playing, "error during paused restore must stay paused");
+        assert_eq!(s.current_track, Some(t1.id));
+        let next_gen = s.playback_gen;
+        assert_eq!(
+            fake.take_commands(),
+            vec![
+                PlayerCommand::Load {
+                    path: t1.path.clone(),
+                    start_paused: true,
+                    generation: next_gen,
+                },
+                PlayerCommand::SetNext(None),
+            ]
+        );
+    }
+
+    #[test]
+    fn error_on_preloaded_next_skips_once_and_wraps_two_track_repeat_all() {
+        let mut s = State::demo();
+        let fake = FakePlayer::default();
+        s.set_player(Box::new(fake.clone()));
+
+        let t0 = s.tracks[0].clone();
+        let t1 = s.tracks[1].clone();
+        let t2 = s.tracks[2].clone();
+
+        // 1. 2-track Repeat::All queue [A (good), B (corrupt)]: A finishes, preloaded B fails ->
+        //    must advance past B once and wrap back to A without retrying B or stopping.
+        s.queue.set_repeat(Repeat::All);
+        s.replace_queue(vec![t0.id, t1.id], 0);
+        s.flush_player_commands();
+        let gen1 = s.playback_gen;
+        fake.take_commands();
+
+        assert!(s.apply_player_event(PlayerEvent::Error {
+            generation: gen1,
+            path: t1.path.clone(),
+            next_track: true,
+            message: "corrupt".to_owned(),
+        }));
+        s.flush_player_commands();
+        assert!(s.playing, "2-track Repeat::All should wrap back to A");
+        assert_eq!(s.current_track, Some(t0.id));
+        assert_eq!(
+            s.toast.as_ref().map(|n| n.message.as_str()),
+            Some(format!("Couldn't play {}", t1.title).as_str())
+        );
+        let gen2 = s.playback_gen;
+        assert_eq!(
+            fake.take_commands(),
+            vec![
+                PlayerCommand::Load {
+                    path: t0.path.clone(),
+                    start_paused: false,
+                    generation: gen2,
+                },
+                PlayerCommand::SetNext(Some(t1.path.clone())),
+            ]
+        );
+
+        // 2. 3-track Repeat::Off queue [A, B (corrupt), C]: preloaded B fails -> skips straight to C.
+        s.queue.set_repeat(Repeat::Off);
+        s.replace_queue(vec![t0.id, t1.id, t2.id], 0);
+        s.flush_player_commands();
+        let gen3 = s.playback_gen;
+        fake.take_commands();
+
+        assert!(s.apply_player_event(PlayerEvent::Error {
+            generation: gen3,
+            path: t1.path.clone(),
+            next_track: true,
+            message: "corrupt".to_owned(),
+        }));
+        s.flush_player_commands();
+        assert_eq!(s.current_track, Some(t2.id));
+        assert!(s.playing);
+        let gen4 = s.playback_gen;
+        assert_eq!(
+            fake.take_commands(),
+            vec![
+                PlayerCommand::Load {
+                    path: t2.path.clone(),
+                    start_paused: false,
+                    generation: gen4,
+                },
+                PlayerCommand::SetNext(None),
+            ]
+        );
+
+        // 3. 2-track Repeat::Off queue [A, B (corrupt)]: preloaded B fails -> stops without retrying B.
+        s.replace_queue(vec![t0.id, t1.id], 0);
+        s.flush_player_commands();
+        let gen5 = s.playback_gen;
+        fake.take_commands();
+
+        assert!(s.apply_player_event(PlayerEvent::Error {
+            generation: gen5,
+            path: t1.path.clone(),
+            next_track: true,
+            message: "corrupt".to_owned(),
+        }));
+        s.flush_player_commands();
+        assert!(!s.playing);
+        assert!(!s.loaded_in_player);
+        assert_eq!(s.current_track, Some(t1.id));
+        assert_eq!(fake.take_commands(), vec![PlayerCommand::Stop]);
+    }
+
+    #[test]
+    fn stale_track_advanced_after_manual_skip_or_replace_queue_is_ignored() {
+        let mut s = State::demo();
+        let fake = FakePlayer::default();
+        s.set_player(Box::new(fake.clone()));
+
+        let t0 = s.tracks[0].clone();
+        let t1 = s.tracks[1].clone();
+        let t2 = s.tracks[2].clone();
+        let t3 = s.tracks[3].clone();
+
+        s.replace_queue(vec![t0.id, t1.id, t2.id], 0);
+        s.flush_player_commands();
+        let gen1 = s.playback_gen;
+        fake.take_commands();
+
+        // User manually skips to track 1 while a TrackAdvanced(t1, gen1) is still in flight.
+        s.next_track();
+        s.flush_player_commands();
+        assert_eq!(s.current_track, Some(t1.id));
+        fake.take_commands();
+
+        assert!(!s.apply_player_event(PlayerEvent::TrackAdvanced {
+            generation: gen1,
+            path: t1.path.clone(),
+        }));
+        assert!(!s.apply_player_event(PlayerEvent::Position {
+            generation: gen1,
+            position_ms: 99_000,
+        }));
+        assert!(!s.apply_player_event(PlayerEvent::Ended { generation: gen1 }));
+        assert_eq!(s.current_track, Some(t1.id));
+        assert_eq!(s.position_ms, 0);
+        assert!(s.playing);
+
+        // User replaces the queue while a TrackAdvanced from gen2 is in flight.
+        let gen2 = s.playback_gen;
+        s.replace_queue(vec![t3.id, t0.id], 0);
+        s.flush_player_commands();
+        fake.take_commands();
+
+        assert!(!s.apply_player_event(PlayerEvent::TrackAdvanced {
+            generation: gen2,
+            path: t2.path.clone(),
+        }));
+        assert_eq!(s.current_track, Some(t3.id));
+        assert!(fake.take_commands().is_empty());
+    }
+
+    #[test]
+    fn next_track_at_end_of_queue_stops_cleanly_and_play_restarts_from_zero() {
+        use wrenn_platform::Playback as MediaPlayback;
+
+        let mut s = State::demo();
+        let fake = FakePlayer::default();
+        let media = FakeMediaControls::default();
+        s.set_player(Box::new(fake.clone()));
+        s.set_media_controls(Box::new(media.clone()));
+
+        let t0 = s.tracks[0].clone();
+        s.replace_queue(vec![t0.id], 0);
+        s.flush_player_commands();
+        s.sync_media_controls();
+        let gen1 = s.playback_gen;
+        s.apply_player_event(PlayerEvent::Position {
+            generation: gen1,
+            position_ms: 42_000,
+        });
+        assert_eq!(s.position_ms, 42_000);
+        fake.take_commands();
+        media.take();
+
+        // Pressing Next at the end of a Repeat::Off queue stops cleanly and resets position to 0.
+        s.next_track();
+        s.flush_player_commands();
+        s.sync_media_controls();
+        assert!(!s.playing);
+        assert!(!s.loaded_in_player);
+        assert_eq!(s.position_ms, 0);
+        assert_eq!(fake.take_commands(), vec![PlayerCommand::Stop]);
+        assert!(
+            media
+                .take()
+                .contains(&MediaCall::Playback(MediaPlayback::Paused {
+                    position_ms: 0
+                })),
+            "MPRIS must receive position 0 after next_track stops at queue end"
+        );
+
+        // Pressing Play afterwards must reload from 0 rather than sending Play on a paused offset.
+        s.play();
+        s.flush_player_commands();
+        let gen2 = s.playback_gen;
+        assert!(s.playing);
+        assert!(s.loaded_in_player);
+        assert_eq!(
+            fake.take_commands(),
+            vec![
+                PlayerCommand::Load {
+                    path: t0.path.clone(),
+                    start_paused: false,
+                    generation: gen2,
+                },
+                PlayerCommand::SetNext(None),
+            ]
+        );
+    }
+
+    #[test]
+    fn seek_and_prev_with_nothing_loaded_are_noops() {
+        let mut s = State::demo();
+        assert_eq!(s.current_track, None);
+        assert!(s.pending.is_empty());
+
+        s.seek_ms(0);
+        s.seek_ms(12_000);
+        s.seek_frac(0.5);
+        s.seek_relative_ms(5_000);
+        s.prev_track();
+        s.next_track();
+
+        assert!(
+            s.pending.is_empty(),
+            "seek/prev/next with nothing loaded must not queue commands (which would spawn libmpv): {:?}",
+            s.pending
+        );
+        assert_eq!(s.position_ms, 0);
     }
 }

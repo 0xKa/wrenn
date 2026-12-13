@@ -55,7 +55,11 @@ impl Default for MpvConfig {
 }
 
 enum Command {
-    Load { path: PathBuf, start_paused: bool },
+    Load {
+        path: PathBuf,
+        start_paused: bool,
+        generation: u64,
+    },
     SetNext(Option<PathBuf>),
     Play,
     Pause,
@@ -138,10 +142,11 @@ impl MpvPlayer {
 }
 
 impl Player for MpvPlayer {
-    fn load(&self, path: &Path, start_paused: bool) {
+    fn load(&self, path: &Path, start_paused: bool, generation: u64) {
         self.send(Command::Load {
             path: path.to_path_buf(),
             start_paused,
+            generation,
         });
     }
 
@@ -271,13 +276,18 @@ enum PlaybackState {
 
 struct BackendState {
     on_event: EventCallback,
+    active: bool,
+    current_gen: u64,
+    awaiting_start_file: bool,
     current_path: Option<PathBuf>,
     next_path: Option<PathBuf>,
+    next_appended: bool,
     file_loaded: bool,
     loaded_emitted: bool,
     pending_duration_ms: Option<u64>,
     pending_track_advanced: bool,
     pending_eof: bool,
+    pending_seek_ms: Option<u64>,
     playback_state: PlaybackState,
     mpv_paused: bool,
     last_volume: u8,
@@ -291,13 +301,18 @@ impl BackendState {
     fn new(on_event: EventCallback, initial_volume: u8) -> Self {
         Self {
             on_event,
+            active: false,
+            current_gen: 0,
+            awaiting_start_file: false,
             current_path: None,
             next_path: None,
+            next_appended: false,
             file_loaded: false,
             loaded_emitted: false,
             pending_duration_ms: None,
             pending_track_advanced: false,
             pending_eof: false,
+            pending_seek_ms: None,
             playback_state: PlaybackState::Idle,
             mpv_paused: false,
             last_volume: initial_volume,
@@ -312,24 +327,55 @@ impl BackendState {
         (self.on_event)(event);
     }
 
+    fn reset_inactive(&mut self) {
+        self.active = false;
+        self.awaiting_start_file = false;
+        self.current_path = None;
+        self.next_path = None;
+        self.next_appended = false;
+        self.file_loaded = false;
+        self.loaded_emitted = false;
+        self.pending_duration_ms = None;
+        self.pending_track_advanced = false;
+        self.pending_eof = false;
+        self.pending_seek_ms = None;
+        self.seek_in_progress = false;
+        self.seek_event_seen = false;
+        self.last_position_emit = None;
+        self.playback_state = PlaybackState::Idle;
+    }
+
     fn handle_command(&mut self, mpv: &Mpv, cmd: Command) {
         match cmd {
-            Command::Load { path, start_paused } => {
+            Command::Load {
+                path,
+                start_paused,
+                generation,
+            } => {
+                self.current_gen = generation;
                 let Some(path_str) = path.to_str() else {
+                    self.reset_inactive();
+                    let _ = mpv.command("stop", &[]);
                     self.emit(PlayerEvent::Error {
+                        generation,
                         path,
+                        next_track: false,
                         message: "file path is not valid UTF-8".to_owned(),
                     });
                     return;
                 };
 
+                self.active = true;
+                self.awaiting_start_file = true;
                 self.current_path = Some(path.clone());
                 self.next_path = None;
+                self.next_appended = false;
                 self.file_loaded = false;
                 self.loaded_emitted = false;
                 self.pending_duration_ms = None;
                 self.pending_track_advanced = false;
                 self.pending_eof = false;
+                self.pending_seek_ms = None;
                 self.seek_in_progress = false;
                 self.seek_event_seen = false;
                 self.last_position_emit = None;
@@ -337,16 +383,18 @@ impl BackendState {
                 self.mpv_paused = start_paused;
 
                 if let Err(err) = mpv.set_property("pause", start_paused) {
-                    self.emit(PlayerEvent::Error {
-                        path: path.clone(),
-                        message: describe_mpv_error(&err),
-                    });
+                    eprintln!(
+                        "wrenn-audio: failed to set pause={start_paused}: {}",
+                        describe_mpv_error(&err)
+                    );
                 }
 
                 if let Err(err) = mpv.command("loadfile", &[path_str, "replace"]) {
-                    self.current_path = None;
+                    self.reset_inactive();
                     self.emit(PlayerEvent::Error {
+                        generation,
                         path,
+                        next_track: false,
                         message: describe_mpv_error(&err),
                     });
                 }
@@ -355,7 +403,7 @@ impl BackendState {
                 self.apply_set_next(mpv, next);
             }
             Command::Play => {
-                if self.current_path.is_some() && mpv.set_property("pause", false).is_ok() {
+                if self.active && mpv.set_property("pause", false).is_ok() {
                     self.mpv_paused = false;
                     if self.file_loaded && self.loaded_emitted {
                         self.emit_playback_transition(false);
@@ -363,7 +411,7 @@ impl BackendState {
                 }
             }
             Command::Pause => {
-                if self.current_path.is_some() && mpv.set_property("pause", true).is_ok() {
+                if self.active && mpv.set_property("pause", true).is_ok() {
                     self.mpv_paused = true;
                     if self.file_loaded && self.loaded_emitted {
                         self.emit_playback_transition(true);
@@ -371,7 +419,7 @@ impl BackendState {
                 }
             }
             Command::Toggle => {
-                if self.current_path.is_some() {
+                if self.active {
                     let paused = mpv.get_property::<bool>("pause").unwrap_or(self.mpv_paused);
                     let next = !paused;
                     if mpv.set_property("pause", next).is_ok() {
@@ -383,32 +431,20 @@ impl BackendState {
                 }
             }
             Command::Stop => {
-                self.current_path = None;
-                self.next_path = None;
-                self.file_loaded = false;
-                self.loaded_emitted = false;
-                self.pending_duration_ms = None;
-                self.pending_track_advanced = false;
-                self.pending_eof = false;
-                self.seek_in_progress = false;
-                self.seek_event_seen = false;
-                self.last_position_emit = None;
-                self.playback_state = PlaybackState::Idle;
+                self.reset_inactive();
                 let _ = mpv.command("stop", &[]);
             }
             Command::Seek(position_ms) => {
-                if self.current_path.is_some() {
-                    let target = format!("{:.3}", position_ms as f64 / 1000.0);
-                    self.seek_in_progress = true;
-                    self.seek_event_seen = false;
-                    if let Err(err) = mpv.command("seek", &[&target, "absolute+exact"]) {
-                        self.seek_in_progress = false;
-                        self.seek_event_seen = false;
-                        self.emit(PlayerEvent::Error {
-                            path: self.current_path.clone().unwrap_or_default(),
-                            message: describe_mpv_error(&err),
-                        });
-                    }
+                if !self.active {
+                    return;
+                }
+                if self.file_loaded {
+                    self.pending_seek_ms = None;
+                    self.apply_seek(mpv, position_ms);
+                } else {
+                    // Defer seek until `Event::FileLoaded`; calling `seek` before mpv opens the
+                    // stream fails and must not be treated as a track-fatal error.
+                    self.pending_seek_ms = Some(position_ms);
                 }
             }
             Command::SetVolume(volume) => {
@@ -422,13 +458,40 @@ impl BackendState {
         }
     }
 
+    fn apply_seek(&mut self, mpv: &Mpv, position_ms: u64) {
+        let target = format!("{:.3}", position_ms as f64 / 1000.0);
+        self.seek_in_progress = true;
+        self.seek_event_seen = false;
+        if let Err(err) = mpv.command("seek", &[&target, "absolute+exact"]) {
+            self.seek_in_progress = false;
+            self.seek_event_seen = false;
+            eprintln!(
+                "wrenn-audio: seek to {position_ms} ms failed: {}",
+                describe_mpv_error(&err)
+            );
+        }
+    }
+
     fn apply_set_next(&mut self, mpv: &Mpv, next: Option<PathBuf>) {
         // Nothing is active; there is no current track to advance from.
-        if self.current_path.is_none() {
+        if !self.active {
             self.next_path = None;
+            self.next_appended = false;
             return;
         }
 
+        self.next_path = next;
+        self.next_appended = false;
+
+        // Wait until the current file has loaded (`Event::FileLoaded`) before appending the next
+        // track to mpv's playlist. That way, if the current track fails to open, mpv's playlist
+        // holds only the failed entry and cannot auto-advance behind the caller's back.
+        if self.file_loaded {
+            self.sync_mpv_next(mpv);
+        }
+    }
+
+    fn sync_mpv_next(&mut self, mpv: &Mpv) {
         let count = mpv.get_property::<i64>("playlist-count").unwrap_or(0);
         let pos = mpv.get_property::<i64>("playlist-pos").unwrap_or(-1);
 
@@ -439,6 +502,7 @@ impl BackendState {
             0
         } else {
             self.next_path = None;
+            self.next_appended = false;
             return;
         };
 
@@ -450,30 +514,31 @@ impl BackendState {
             let _ = mpv.command("playlist-remove", &["0"]);
         }
 
-        match next {
-            Some(path) => {
-                let Some(path_str) = path.to_str() else {
-                    self.next_path = None;
-                    self.emit(PlayerEvent::Error {
-                        path,
-                        message: "next file path is not valid UTF-8".to_owned(),
-                    });
-                    return;
-                };
+        let Some(path) = self.next_path.as_ref() else {
+            self.next_appended = false;
+            return;
+        };
 
-                if let Err(err) = mpv.command("loadfile", &[path_str, "append"]) {
-                    self.next_path = None;
-                    self.emit(PlayerEvent::Error {
-                        path,
-                        message: describe_mpv_error(&err),
-                    });
-                } else {
-                    self.next_path = Some(path);
-                }
-            }
-            None => {
-                self.next_path = None;
-            }
+        let Some(path_str) = path.to_str() else {
+            eprintln!(
+                "wrenn-audio: ignoring non-UTF-8 next track path: {}",
+                path.display()
+            );
+            self.next_path = None;
+            self.next_appended = false;
+            return;
+        };
+
+        if let Err(err) = mpv.command("loadfile", &[path_str, "append"]) {
+            eprintln!(
+                "wrenn-audio: failed to preload next track {}: {}",
+                path.display(),
+                describe_mpv_error(&err)
+            );
+            self.next_path = None;
+            self.next_appended = false;
+        } else {
+            self.next_appended = true;
         }
     }
 
@@ -481,10 +546,40 @@ impl BackendState {
     /// shutting down and the loop should exit.
     fn handle_mpv_event(&mut self, mpv: &Mpv, event: libmpv2::Result<Event<'_>>) -> bool {
         match event {
+            Ok(Event::Shutdown) => return false,
+            Ok(Event::PropertyChange {
+                reply_userdata: prop_id @ (PROP_VOLUME | PROP_MUTE),
+                change,
+                ..
+            }) => {
+                self.handle_global_property_change(prop_id, change);
+                return true;
+            }
+            _ => {}
+        }
+
+        if !self.active {
+            return true;
+        }
+
+        if self.awaiting_start_file {
+            if let Ok(Event::StartFile) = event {
+                self.awaiting_start_file = false;
+                self.file_loaded = false;
+                self.loaded_emitted = false;
+                self.pending_duration_ms = None;
+                self.pending_eof = false;
+                self.seek_in_progress = false;
+                self.seek_event_seen = false;
+            }
+            return true;
+        }
+
+        match event {
             Err(err) => {
                 // `libmpv2` turns `MPV_EVENT_END_FILE` with a non-zero `error` code into
                 // `Some(Err(libmpv2::Error::Raw(code)))` instead of `Event::EndFile(Error)`.
-                self.handle_file_error(describe_mpv_error(&err));
+                self.handle_file_error(mpv, describe_mpv_error(&err));
             }
             Ok(Event::Shutdown) => return false,
             Ok(Event::StartFile) => {
@@ -510,7 +605,10 @@ impl BackendState {
                         && let Some(ms) = secs_to_ms(secs)
                     {
                         self.last_position_emit = Some(Instant::now());
-                        self.emit(PlayerEvent::Position(ms));
+                        self.emit(PlayerEvent::Position {
+                            generation: self.current_gen,
+                            position_ms: ms,
+                        });
                     }
                 }
             }
@@ -519,7 +617,7 @@ impl BackendState {
                 change,
                 ..
             }) => {
-                self.handle_property_change(mpv, reply_userdata, change);
+                self.handle_playback_property_change(mpv, reply_userdata, change);
             }
             Ok(_) => {}
         }
@@ -537,7 +635,9 @@ impl BackendState {
                 .take()
                 .or_else(|| mpv.get_property::<String>("path").ok().map(PathBuf::from));
             self.current_path = next_path;
+            self.next_appended = false;
             self.pending_track_advanced = true;
+            self.pending_seek_ms = None;
 
             // Remove already-finished entries before `pos` so the playlist holds at most
             // `[current]` until the caller invokes `set_next`.
@@ -564,7 +664,10 @@ impl BackendState {
 
         if self.pending_track_advanced {
             self.pending_track_advanced = false;
-            self.emit(PlayerEvent::TrackAdvanced { path: path.clone() });
+            self.emit(PlayerEvent::TrackAdvanced {
+                generation: self.current_gen,
+                path: path.clone(),
+            });
         }
 
         let duration_ms = mpv
@@ -574,9 +677,21 @@ impl BackendState {
             .or(self.pending_duration_ms);
 
         if let Some(duration_ms) = duration_ms {
-            self.emit(PlayerEvent::Loaded { path, duration_ms });
+            self.emit(PlayerEvent::Loaded {
+                generation: self.current_gen,
+                path,
+                duration_ms,
+            });
             self.loaded_emitted = true;
             self.sync_playback_state(mpv);
+        }
+
+        if self.next_path.is_some() && !self.next_appended {
+            self.sync_mpv_next(mpv);
+        }
+
+        if let Some(position_ms) = self.pending_seek_ms.take() {
+            self.apply_seek(mpv, position_ms);
         }
     }
 
@@ -588,7 +703,11 @@ impl BackendState {
                 if self.file_loaded && !self.loaded_emitted {
                     let path = self.current_path.clone().unwrap_or_default();
                     let duration_ms = self.pending_duration_ms.unwrap_or(0);
-                    self.emit(PlayerEvent::Loaded { path, duration_ms });
+                    self.emit(PlayerEvent::Loaded {
+                        generation: self.current_gen,
+                        path,
+                        duration_ms,
+                    });
                     self.loaded_emitted = true;
                     self.sync_playback_state(mpv);
                 }
@@ -600,7 +719,7 @@ impl BackendState {
                 self.pending_eof = true;
             }
             mpv_end_file_reason::Error => {
-                self.handle_file_error("playback error".to_owned());
+                self.handle_file_error(mpv, "playback error".to_owned());
             }
             mpv_end_file_reason::Stop | mpv_end_file_reason::Quit => {
                 self.file_loaded = false;
@@ -614,23 +733,46 @@ impl BackendState {
         }
     }
 
-    fn handle_file_error(&mut self, message: String) {
+    fn handle_file_error(&mut self, mpv: &Mpv, message: String) {
+        let generation = self.current_gen;
         let path = self.current_path.clone().unwrap_or_default();
-        self.file_loaded = false;
-        self.loaded_emitted = false;
-        self.pending_duration_ms = None;
-        self.pending_track_advanced = false;
-        self.pending_eof = false;
-        self.seek_in_progress = false;
-        self.seek_event_seen = false;
-        self.playback_state = PlaybackState::Idle;
-        if self.next_path.is_none() {
-            self.current_path = None;
-        }
-        self.emit(PlayerEvent::Error { path, message });
+        let next_track = self.pending_track_advanced;
+        self.reset_inactive();
+        // Stop mpv explicitly so any preloaded next entry cannot auto-advance behind the caller.
+        let _ = mpv.command("stop", &[]);
+        self.emit(PlayerEvent::Error {
+            generation,
+            path,
+            next_track,
+            message,
+        });
     }
 
-    fn handle_property_change(&mut self, mpv: &Mpv, prop_id: u64, change: PropertyData<'_>) {
+    fn handle_global_property_change(&mut self, prop_id: u64, change: PropertyData<'_>) {
+        match (prop_id, change) {
+            (PROP_VOLUME, PropertyData::Double(vol)) => {
+                if vol.is_finite() {
+                    let rounded = vol.clamp(0.0, 100.0).round() as u8;
+                    if self.last_volume != rounded {
+                        self.last_volume = rounded;
+                        self.emit(PlayerEvent::Volume(rounded));
+                    }
+                }
+            }
+            (PROP_MUTE, PropertyData::Flag(muted)) if self.last_muted != muted => {
+                self.last_muted = muted;
+                self.emit(PlayerEvent::Muted(muted));
+            }
+            _ => {}
+        }
+    }
+
+    fn handle_playback_property_change(
+        &mut self,
+        mpv: &Mpv,
+        prop_id: u64,
+        change: PropertyData<'_>,
+    ) {
         match (prop_id, change) {
             (PROP_DURATION, PropertyData::Double(secs)) => {
                 if let Some(duration_ms) = secs_to_ms(secs) {
@@ -641,7 +783,11 @@ impl BackendState {
                             .clone()
                             .or_else(|| mpv.get_property::<String>("path").ok().map(PathBuf::from))
                             .unwrap_or_default();
-                        self.emit(PlayerEvent::Loaded { path, duration_ms });
+                        self.emit(PlayerEvent::Loaded {
+                            generation: self.current_gen,
+                            path,
+                            duration_ms,
+                        });
                         self.loaded_emitted = true;
                         self.sync_playback_state(mpv);
                     }
@@ -662,7 +808,10 @@ impl BackendState {
                     .is_none_or(|last| last.elapsed() >= POSITION_EMIT_INTERVAL)
                 {
                     self.last_position_emit = Some(Instant::now());
-                    self.emit(PlayerEvent::Position(ms));
+                    self.emit(PlayerEvent::Position {
+                        generation: self.current_gen,
+                        position_ms: ms,
+                    });
                 }
             }
             (PROP_PAUSE, PropertyData::Flag(paused)) => {
@@ -671,32 +820,10 @@ impl BackendState {
                     self.emit_playback_transition(paused);
                 }
             }
-            (PROP_VOLUME, PropertyData::Double(vol)) => {
-                if vol.is_finite() {
-                    let rounded = vol.clamp(0.0, 100.0).round() as u8;
-                    if self.last_volume != rounded {
-                        self.last_volume = rounded;
-                        self.emit(PlayerEvent::Volume(rounded));
-                    }
-                }
-            }
-            (PROP_MUTE, PropertyData::Flag(muted)) => {
-                if self.last_muted != muted {
-                    self.last_muted = muted;
-                    self.emit(PlayerEvent::Muted(muted));
-                }
-            }
             (PROP_IDLE_ACTIVE, PropertyData::Flag(true)) if self.pending_eof => {
-                self.pending_eof = false;
-                self.current_path = None;
-                self.next_path = None;
-                self.file_loaded = false;
-                self.loaded_emitted = false;
-                self.pending_duration_ms = None;
-                self.seek_in_progress = false;
-                self.seek_event_seen = false;
-                self.playback_state = PlaybackState::Idle;
-                self.emit(PlayerEvent::Ended);
+                let generation = self.current_gen;
+                self.reset_inactive();
+                self.emit(PlayerEvent::Ended { generation });
             }
             _ => {}
         }
@@ -717,8 +844,12 @@ impl BackendState {
         if self.playback_state != target {
             self.playback_state = target;
             match target {
-                PlaybackState::Playing => self.emit(PlayerEvent::Playing),
-                PlaybackState::Paused => self.emit(PlayerEvent::Paused),
+                PlaybackState::Playing => self.emit(PlayerEvent::Playing {
+                    generation: self.current_gen,
+                }),
+                PlaybackState::Paused => self.emit(PlayerEvent::Paused {
+                    generation: self.current_gen,
+                }),
                 PlaybackState::Idle => {}
             }
         }
@@ -740,15 +871,31 @@ fn run_event_loop(
             }
         }
 
+        let mut batch = Vec::new();
         loop {
             match cmd_rx.try_recv() {
                 Ok(Command::Shutdown) | Err(TryRecvError::Disconnected) => {
                     let _ = mpv.command("quit", &[]);
                     return;
                 }
-                Ok(cmd) => state.handle_command(mpv, cmd),
+                Ok(cmd) => batch.push(cmd),
                 Err(TryRecvError::Empty) => break,
             }
+        }
+
+        // If a batch contains multiple `Load`/`Stop` commands back-to-back, skip superseded
+        // playback commands before the last `Load`/`Stop` while still applying mixer commands.
+        let last_reset = batch
+            .iter()
+            .rposition(|cmd| matches!(cmd, Command::Load { .. } | Command::Stop));
+        for (idx, cmd) in batch.into_iter().enumerate() {
+            if let Some(reset_idx) = last_reset
+                && idx < reset_idx
+                && !matches!(cmd, Command::SetVolume(_) | Command::SetMuted(_))
+            {
+                continue;
+            }
+            state.handle_command(mpv, cmd);
         }
 
         // Block indefinitely until libmpv emits a playback event or `MpvPlayer::wake` updates

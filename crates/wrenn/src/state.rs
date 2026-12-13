@@ -79,7 +79,11 @@ impl View {
 /// Commands queued by UI handlers for the audio player backend to drain.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PlayerCommand {
-    Load { path: PathBuf, start_paused: bool },
+    Load {
+        path: PathBuf,
+        start_paused: bool,
+        generation: u64,
+    },
     SetNext(Option<PathBuf>),
     Play,
     Pause,
@@ -232,6 +236,12 @@ pub struct State {
     pub position_ms: u64,
     pub duration_ms: u64,
     pub playing: bool,
+    /// `true` when the player backend currently holds a loaded track for `current_track`.
+    /// Cleared on natural `Ended`, `Stop`, or track `Error`, so `play()` issues a fresh `Load`.
+    pub loaded_in_player: bool,
+    /// Monotonic generation counter bumped on every `Load` and `Stop` to discard stale events
+    /// emitted by superseded loads in the player backend.
+    pub playback_gen: u64,
     pub volume: u8,
     pub muted: bool,
     pub seek_preview: Option<f32>,
@@ -356,6 +366,8 @@ impl State {
             position_ms: 0,
             duration_ms: 0,
             playing: false,
+            loaded_in_player: false,
+            playback_gen: 0,
             volume: 75,
             muted: false,
             seek_preview: None,
@@ -659,6 +671,7 @@ impl State {
     /// the saved track paused at its saved position. Does not initialize `libmpv` until a track is
     /// actually loaded or playback starts.
     pub fn restore_playback(&mut self, pb: PersistedPlayback) {
+        self.consecutive_errors = 0;
         self.volume = pb.volume.min(100);
         self.muted = pb.muted;
         if self.player.is_some() {
@@ -689,6 +702,7 @@ impl State {
             self.position_ms = 0;
             self.duration_ms = 0;
             self.playing = false;
+            self.loaded_in_player = false;
             return;
         }
 
@@ -713,11 +727,17 @@ impl State {
             };
             self.position_ms = restored_pos;
             self.pending_restore_seek = (restored_pos > 0).then(|| (path.clone(), restored_pos));
+            self.playback_gen = self.playback_gen.wrapping_add(1);
+            let generation = self.playback_gen;
+            self.loaded_in_player = true;
             self.pending.push(PlayerCommand::Load {
                 path,
                 start_paused: true,
+                generation,
             });
             self.push_set_next();
+        } else {
+            self.loaded_in_player = false;
         }
     }
 
@@ -983,6 +1003,9 @@ impl State {
     }
 
     fn push_set_next(&mut self) {
+        if !self.loaded_in_player {
+            return;
+        }
         let next_path = self
             .queue
             .peek_next()
@@ -997,19 +1020,40 @@ impl State {
         self.seek_preview = None;
         self.pending_restore_seek = None;
         self.media_position_dirty = true;
+        self.playback_gen = self.playback_gen.wrapping_add(1);
+        let generation = self.playback_gen;
         if let Some(id) = self.current_track
             && let Some((dur, path)) = self.track(id).map(|tr| (tr.duration_ms, tr.path.clone()))
         {
             self.duration_ms = dur;
             self.playing = !start_paused;
-            self.pending
-                .push(PlayerCommand::Load { path, start_paused });
+            self.loaded_in_player = true;
+            self.pending.push(PlayerCommand::Load {
+                path,
+                start_paused,
+                generation,
+            });
             self.push_set_next();
         } else {
             self.duration_ms = 0;
             self.playing = false;
+            self.loaded_in_player = false;
             self.pending.push(PlayerCommand::Stop);
         }
+        self.mark_persist_dirty();
+    }
+
+    /// Stops playback in the backend while keeping `current_track` visible at 0:00 (used on
+    /// end-of-queue skip or unrecoverable track errors). Pressing Play afterwards reloads cleanly.
+    fn stop_player_keep_track(&mut self) {
+        self.playing = false;
+        self.loaded_in_player = false;
+        self.position_ms = 0;
+        self.seek_preview = None;
+        self.pending_restore_seek = None;
+        self.media_position_dirty = true;
+        self.playback_gen = self.playback_gen.wrapping_add(1);
+        self.pending.push(PlayerCommand::Stop);
         self.mark_persist_dirty();
     }
 
@@ -1493,7 +1537,10 @@ impl State {
     /// Starts or resumes playback, loading the first available track if currently stopped/idle.
     pub fn play(&mut self) {
         if self.current_track.is_some() {
-            if !self.playing {
+            if !self.loaded_in_player {
+                self.consecutive_errors = 0;
+                self.load_current(false);
+            } else if !self.playing {
                 self.playing = true;
                 self.pending.push(PlayerCommand::Play);
                 self.mark_persist_dirty();
@@ -1501,9 +1548,11 @@ impl State {
             return;
         }
         if self.queue.current().is_some() {
+            self.consecutive_errors = 0;
             self.load_current(false);
         } else if !self.queue.is_empty() {
             if self.queue.jump_to(0).is_some() {
+                self.consecutive_errors = 0;
                 self.load_current(false);
             }
         } else if let Some(&first_idx) = self.visible_tracks.first() {
@@ -1519,7 +1568,9 @@ impl State {
     pub fn pause(&mut self) {
         if self.current_track.is_some() && self.playing {
             self.playing = false;
-            self.pending.push(PlayerCommand::Pause);
+            if self.loaded_in_player {
+                self.pending.push(PlayerCommand::Pause);
+            }
             self.mark_persist_dirty();
         }
     }
@@ -1528,11 +1579,13 @@ impl State {
     pub fn stop_playback(&mut self) {
         self.current_track = None;
         self.playing = false;
+        self.loaded_in_player = false;
         self.position_ms = 0;
         self.duration_ms = 0;
         self.seek_preview = None;
         self.pending_restore_seek = None;
         self.media_position_dirty = true;
+        self.playback_gen = self.playback_gen.wrapping_add(1);
         self.pending.push(PlayerCommand::Stop);
         self.mark_persist_dirty();
     }
@@ -1548,19 +1601,22 @@ impl State {
 
     /// Advances to the next track in the queue.
     pub fn next_track(&mut self) {
+        if self.current_track.is_none() && self.queue.is_empty() {
+            return;
+        }
         self.consecutive_errors = 0;
         if self.queue.next().is_some() {
             self.load_current(false);
-        } else {
-            self.playing = false;
-            self.position_ms = 0;
-            self.pending.push(PlayerCommand::Pause);
-            self.mark_persist_dirty();
+        } else if self.current_track.is_some() || self.loaded_in_player {
+            self.stop_player_keep_track();
         }
     }
 
     /// Restarts the current track if past 3 seconds, otherwise steps to the previous track.
     pub fn prev_track(&mut self) {
+        if self.current_track.is_none() {
+            return;
+        }
         self.consecutive_errors = 0;
         if self.position_ms > 3_000 {
             self.seek_ms(0);
@@ -1575,6 +1631,9 @@ impl State {
 
     /// Seeks to `ms` clamped to `0..=duration_ms`.
     pub fn seek_ms(&mut self, ms: u64) {
+        if self.current_track.is_none() {
+            return;
+        }
         let clamped = if self.duration_ms > 0 {
             ms.min(self.duration_ms)
         } else {
@@ -1583,7 +1642,13 @@ impl State {
         self.position_ms = clamped;
         self.pending_restore_seek = None;
         self.media_position_dirty = true;
-        self.pending.push(PlayerCommand::Seek(clamped));
+        if self.loaded_in_player {
+            self.pending.push(PlayerCommand::Seek(clamped));
+        } else if clamped > 0 {
+            self.load_current(true);
+            self.position_ms = clamped;
+            self.pending.push(PlayerCommand::Seek(clamped));
+        }
         self.mark_persist_dirty();
     }
 
@@ -1715,8 +1780,15 @@ impl State {
     /// Applies one [`PlayerEvent`] from the audio backend to UI state. Returns `true` if visible
     /// state changed.
     pub fn apply_player_event(&mut self, ev: PlayerEvent) -> bool {
+        if let Some(ev_gen) = ev.generation()
+            && ev_gen != self.playback_gen
+        {
+            return false;
+        }
         match ev {
-            PlayerEvent::Loaded { path, duration_ms } => {
+            PlayerEvent::Loaded {
+                path, duration_ms, ..
+            } => {
                 self.consecutive_errors = 0;
                 if duration_ms > 0 {
                     self.duration_ms = duration_ms;
@@ -1737,20 +1809,20 @@ impl State {
                 }
                 true
             }
-            PlayerEvent::Position(ms) => {
+            PlayerEvent::Position { position_ms, .. } => {
                 if self.seek_preview.is_some() {
                     return false;
                 }
-                let changed = self.position_ms != ms;
-                self.position_ms = ms;
+                let changed = self.position_ms != position_ms;
+                self.position_ms = position_ms;
                 changed
             }
-            PlayerEvent::Playing => {
+            PlayerEvent::Playing { .. } => {
                 let changed = !self.playing;
                 self.playing = true;
                 changed
             }
-            PlayerEvent::Paused => {
+            PlayerEvent::Paused { .. } => {
                 let changed = self.playing;
                 self.playing = false;
                 if changed {
@@ -1758,50 +1830,88 @@ impl State {
                 }
                 changed
             }
-            PlayerEvent::TrackAdvanced { path } => {
+            PlayerEvent::TrackAdvanced { path, .. } => {
                 self.consecutive_errors = 0;
-                self.queue.next();
-                self.current_track = self.queue.current();
+                let expected_next_matches = self
+                    .queue
+                    .peek_next()
+                    .and_then(|id| self.track(id))
+                    .is_some_and(|tr| tr.path == path);
+
+                if expected_next_matches {
+                    self.queue.next();
+                    self.current_track = self.queue.current();
+                    self.position_ms = 0;
+                    self.seek_preview = None;
+                    self.pending_restore_seek = None;
+                    self.media_position_dirty = true;
+                    if let Some(dur) = self
+                        .current_track
+                        .and_then(|id| self.track(id))
+                        .map(|tr| tr.duration_ms)
+                    {
+                        self.duration_ms = dur;
+                    }
+                    self.push_set_next();
+                    self.mark_persist_dirty();
+                } else if self.queue.next().is_some() {
+                    // The upcoming queue changed right as the previous track ended in mpv; load
+                    // the actual next track instead of letting mpv play the stale preloaded one.
+                    self.load_current(!self.playing);
+                } else {
+                    self.stop_player_keep_track();
+                }
+                true
+            }
+            PlayerEvent::Ended { .. } => {
+                self.playing = false;
+                self.loaded_in_player = false;
                 self.position_ms = 0;
                 self.seek_preview = None;
                 self.pending_restore_seek = None;
                 self.media_position_dirty = true;
-                if let Some((tid, dur)) = self
-                    .current_track
-                    .and_then(|id| self.track(id))
-                    .or_else(|| self.track_by_path(&path))
-                    .map(|tr| (tr.id, tr.duration_ms))
-                {
-                    self.current_track = Some(tid);
-                    self.duration_ms = dur;
-                }
-                self.push_set_next();
                 self.mark_persist_dirty();
                 true
             }
-            PlayerEvent::Ended => {
-                self.playing = false;
-                self.position_ms = 0;
-                self.seek_preview = None;
-                self.media_position_dirty = true;
-                self.mark_persist_dirty();
-                true
-            }
-            PlayerEvent::Error { path, .. } => {
+            PlayerEvent::Error {
+                path, next_track, ..
+            } => {
+                let was_playing = self.playing;
+                self.loaded_in_player = false;
                 let title = self.title_for_error(&path);
                 self.show_toast(format!("Couldn't play {title}"), true);
                 self.consecutive_errors += 1;
 
+                let failed_was_next = next_track || {
+                    let matches_current = self
+                        .current_track
+                        .and_then(|id| self.track(id))
+                        .is_some_and(|tr| tr.path == path);
+                    let matches_next = self
+                        .queue
+                        .peek_next()
+                        .and_then(|id| self.track(id))
+                        .is_some_and(|tr| tr.path == path);
+                    !matches_current && matches_next
+                };
+
+                if failed_was_next && self.queue.next().is_some() {
+                    self.current_track = self.queue.current();
+                    if let Some(dur) = self
+                        .current_track
+                        .and_then(|id| self.track(id))
+                        .map(|tr| tr.duration_ms)
+                    {
+                        self.duration_ms = dur;
+                    }
+                }
+
                 let can_skip = self.queue.repeat() != Repeat::One
                     && self.consecutive_errors < self.queue.len().max(1);
                 if can_skip && self.queue.next().is_some() {
-                    self.load_current(false);
+                    self.load_current(!was_playing);
                 } else {
-                    self.playing = false;
-                    self.position_ms = 0;
-                    self.seek_preview = None;
-                    self.pending.push(PlayerCommand::Stop);
-                    self.mark_persist_dirty();
+                    self.stop_player_keep_track();
                 }
                 true
             }
@@ -1868,7 +1978,11 @@ impl State {
         let cmds = std::mem::take(&mut self.pending);
         for cmd in cmds {
             match cmd {
-                PlayerCommand::Load { path, start_paused } => player.load(&path, start_paused),
+                PlayerCommand::Load {
+                    path,
+                    start_paused,
+                    generation,
+                } => player.load(&path, start_paused, generation),
                 PlayerCommand::SetNext(path) => player.set_next(path.as_deref()),
                 PlayerCommand::Play => player.play(),
                 PlayerCommand::Pause => player.pause(),

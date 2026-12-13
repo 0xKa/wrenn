@@ -78,22 +78,26 @@ fn load_plays_to_ended_with_sane_duration() {
     let flac = core_fixture("tagged/01-sunrise.flac");
     assert!(flac.exists(), "fixture missing: {}", flac.display());
 
-    player.load(&flac, true);
-    let loaded_events = wait_for(&rx, TIMEOUT, |ev| matches!(ev, PlayerEvent::Paused));
+    player.load(&flac, true, 1);
+    let loaded_events = wait_for(&rx, TIMEOUT, |ev| {
+        matches!(ev, PlayerEvent::Paused { generation: 1 })
+    });
     let flac_loaded_idx = loaded_events
         .iter()
         .position(|ev| match ev {
-            PlayerEvent::Loaded { path, duration_ms } => {
-                path == &flac && (200..=500).contains(duration_ms)
-            }
+            PlayerEvent::Loaded {
+                generation: 1,
+                path,
+                duration_ms,
+            } => path == &flac && (200..=500).contains(duration_ms),
             _ => false,
         })
         .unwrap_or_else(|| {
-            panic!("expected Loaded with ~300 ms duration, got: {loaded_events:#?}")
+            panic!("expected Loaded(gen 1) with ~300 ms duration, got: {loaded_events:#?}")
         });
     let paused_idx = loaded_events
         .iter()
-        .position(|ev| matches!(ev, PlayerEvent::Paused))
+        .position(|ev| matches!(ev, PlayerEvent::Paused { generation: 1 }))
         .unwrap();
     assert!(
         flac_loaded_idx < paused_idx,
@@ -101,12 +105,14 @@ fn load_plays_to_ended_with_sane_duration() {
     );
 
     player.play();
-    let flac_tail = wait_for(&rx, TIMEOUT, |ev| matches!(ev, PlayerEvent::Ended));
+    let flac_tail = wait_for(&rx, TIMEOUT, |ev| {
+        matches!(ev, PlayerEvent::Ended { generation: 1 })
+    });
     assert!(
         flac_tail
             .iter()
-            .any(|ev| matches!(ev, PlayerEvent::Playing)),
-        "expected Playing after play(), got: {flac_tail:#?}"
+            .any(|ev| matches!(ev, PlayerEvent::Playing { generation: 1 })),
+        "expected Playing(gen 1) after play(), got: {flac_tail:#?}"
     );
     assert!(
         !loaded_events
@@ -119,22 +125,26 @@ fn load_plays_to_ended_with_sane_duration() {
     // 2. Direct unpaused load on a 3 s fixture (ample headroom against scheduling stalls),
     //    seeking near the end once Playing arrives so the test stays fast.
     let tone = audio_fixture("tone-3s.ogg");
-    player.load(&tone, false);
-    let start_events = wait_for(&rx, TIMEOUT, |ev| matches!(ev, PlayerEvent::Playing));
+    player.load(&tone, false, 2);
+    let start_events = wait_for(&rx, TIMEOUT, |ev| {
+        matches!(ev, PlayerEvent::Playing { generation: 2 })
+    });
     let loaded_idx = start_events
         .iter()
         .position(|ev| match ev {
-            PlayerEvent::Loaded { path, duration_ms } => {
-                path == &tone && (2_800..=3_200).contains(duration_ms)
-            }
+            PlayerEvent::Loaded {
+                generation: 2,
+                path,
+                duration_ms,
+            } => path == &tone && (2_800..=3_200).contains(duration_ms),
             _ => false,
         })
         .unwrap_or_else(|| {
-            panic!("expected Loaded with ~3000 ms duration, got: {start_events:#?}")
+            panic!("expected Loaded(gen 2) with ~3000 ms duration, got: {start_events:#?}")
         });
     let playing_idx = start_events
         .iter()
-        .position(|ev| matches!(ev, PlayerEvent::Playing))
+        .position(|ev| matches!(ev, PlayerEvent::Playing { generation: 2 }))
         .unwrap();
     assert!(
         loaded_idx < playing_idx,
@@ -142,7 +152,9 @@ fn load_plays_to_ended_with_sane_duration() {
     );
 
     player.seek(2_800);
-    let end_events = wait_for(&rx, TIMEOUT, |ev| matches!(ev, PlayerEvent::Ended));
+    let end_events = wait_for(&rx, TIMEOUT, |ev| {
+        matches!(ev, PlayerEvent::Ended { generation: 2 })
+    });
     assert!(
         !start_events
             .iter()
@@ -159,36 +171,47 @@ fn set_next_advances_gaplessly_then_ends() {
     let track_b = core_fixture("tagged/02-cafe.mp3");
     let track_c = core_fixture("untagged/plain-tone.wav");
 
-    player.load(&track_a, false);
+    player.load(&track_a, false, 1);
     player.set_next(Some(&track_b));
 
-    let first_leg = wait_for(
-        &rx,
-        TIMEOUT,
-        |ev| matches!(ev, PlayerEvent::TrackAdvanced { path } if path == &track_b),
-    );
+    let first_leg = wait_for(&rx, TIMEOUT, |ev| {
+        matches!(
+            ev,
+            PlayerEvent::TrackAdvanced { generation: 1, path } if path == &track_b
+        )
+    });
     assert!(
-        !first_leg.iter().any(|ev| matches!(ev, PlayerEvent::Ended)),
+        !first_leg
+            .iter()
+            .any(|ev| matches!(ev, PlayerEvent::Ended { .. })),
         "Ended must not fire before gapless advance: {first_leg:#?}"
     );
 
     // Queue a third track once mpv advances to track B.
     player.set_next(Some(&track_c));
 
-    let rest = wait_for(&rx, TIMEOUT, |ev| matches!(ev, PlayerEvent::Ended));
+    let rest = wait_for(&rx, TIMEOUT, |ev| {
+        matches!(ev, PlayerEvent::Ended { generation: 1 })
+    });
     assert!(
-        rest.iter()
-            .any(|ev| matches!(ev, PlayerEvent::TrackAdvanced { path } if path == &track_c)),
+        rest.iter().any(|ev| matches!(
+            ev,
+            PlayerEvent::TrackAdvanced { generation: 1, path } if path == &track_c
+        )),
         "expected TrackAdvanced to track C, got: {rest:#?}"
     );
     assert!(
-        rest.iter()
-            .any(|ev| matches!(ev, PlayerEvent::Loaded { path, .. } if path == &track_b)),
+        rest.iter().any(|ev| matches!(
+            ev,
+            PlayerEvent::Loaded { generation: 1, path, .. } if path == &track_b
+        )),
         "expected Loaded for track B, got: {rest:#?}"
     );
     assert!(
-        rest.iter()
-            .any(|ev| matches!(ev, PlayerEvent::Loaded { path, .. } if path == &track_c)),
+        rest.iter().any(|ev| matches!(
+            ev,
+            PlayerEvent::Loaded { generation: 1, path, .. } if path == &track_c
+        )),
         "expected Loaded for track C, got: {rest:#?}"
     );
 }
@@ -198,19 +221,24 @@ fn set_next_can_repeat_same_file_gaplessly() {
     let (player, rx) = headless_player();
     let track = core_fixture("untagged/plain-tone.wav");
 
-    player.load(&track, false);
+    player.load(&track, false, 1);
     player.set_next(Some(&track));
 
-    let events = wait_for(&rx, TIMEOUT, |ev| matches!(ev, PlayerEvent::Ended));
+    let events = wait_for(&rx, TIMEOUT, |ev| {
+        matches!(ev, PlayerEvent::Ended { generation: 1 })
+    });
     assert!(
-        events
-            .iter()
-            .any(|ev| matches!(ev, PlayerEvent::TrackAdvanced { path } if path == &track)),
+        events.iter().any(|ev| matches!(
+            ev,
+            PlayerEvent::TrackAdvanced { generation: 1, path } if path == &track
+        )),
         "expected TrackAdvanced for repeated track, got: {events:#?}"
     );
     let loaded_count = events
         .iter()
-        .filter(|ev| matches!(ev, PlayerEvent::Loaded { path, .. } if path == &track))
+        .filter(
+            |ev| matches!(ev, PlayerEvent::Loaded { generation: 1, path, .. } if path == &track),
+        )
         .count();
     assert_eq!(
         loaded_count, 2,
@@ -224,15 +252,19 @@ fn set_next_none_clears_preloaded_track() {
     let track_a = audio_fixture("tone-3s.ogg");
     let track_b = core_fixture("untagged/plain-tone.wav");
 
-    player.load(&track_a, false);
-    wait_for(&rx, TIMEOUT, |ev| matches!(ev, PlayerEvent::Playing));
+    player.load(&track_a, false, 1);
+    wait_for(&rx, TIMEOUT, |ev| {
+        matches!(ev, PlayerEvent::Playing { generation: 1 })
+    });
 
     player.set_next(Some(&track_b));
     player.set_next(None);
     // Seek near the end so the test finishes quickly.
     player.seek(2_750);
 
-    let events = wait_for(&rx, TIMEOUT, |ev| matches!(ev, PlayerEvent::Ended));
+    let events = wait_for(&rx, TIMEOUT, |ev| {
+        matches!(ev, PlayerEvent::Ended { generation: 1 })
+    });
     assert!(
         !events
             .iter()
@@ -248,24 +280,30 @@ fn set_next_replaces_previous_next_track() {
     let track_b = core_fixture("tagged/02-cafe.mp3");
     let track_c = core_fixture("untagged/plain-tone.wav");
 
-    player.load(&track_a, false);
-    wait_for(&rx, TIMEOUT, |ev| matches!(ev, PlayerEvent::Playing));
+    player.load(&track_a, false, 1);
+    wait_for(&rx, TIMEOUT, |ev| {
+        matches!(ev, PlayerEvent::Playing { generation: 1 })
+    });
 
     player.set_next(Some(&track_b));
     player.set_next(Some(&track_c));
     player.seek(2_750);
 
-    let events = wait_for(&rx, TIMEOUT, |ev| matches!(ev, PlayerEvent::Ended));
+    let events = wait_for(&rx, TIMEOUT, |ev| {
+        matches!(ev, PlayerEvent::Ended { generation: 1 })
+    });
     assert!(
-        events
-            .iter()
-            .any(|ev| matches!(ev, PlayerEvent::TrackAdvanced { path } if path == &track_c)),
+        events.iter().any(|ev| matches!(
+            ev,
+            PlayerEvent::TrackAdvanced { generation: 1, path } if path == &track_c
+        )),
         "expected TrackAdvanced to replacement track C, got: {events:#?}"
     );
     assert!(
-        !events
-            .iter()
-            .any(|ev| matches!(ev, PlayerEvent::TrackAdvanced { path } if path == &track_b)),
+        !events.iter().any(|ev| matches!(
+            ev,
+            PlayerEvent::TrackAdvanced { path, .. } if path == &track_b
+        )),
         "replaced track B must not play: {events:#?}"
     );
 }
@@ -277,18 +315,23 @@ fn load_replaces_active_track_and_preloaded_next() {
     let track_b = core_fixture("untagged/plain-tone.wav");
     let track_c = core_fixture("tagged/02-cafe.mp3");
 
-    player.load(&track_a, false);
-    wait_for(&rx, TIMEOUT, |ev| matches!(ev, PlayerEvent::Playing));
+    player.load(&track_a, false, 1);
+    wait_for(&rx, TIMEOUT, |ev| {
+        matches!(ev, PlayerEvent::Playing { generation: 1 })
+    });
     player.set_next(Some(&track_c));
 
     // Loading track B must interrupt A and discard preloaded C without emitting Ended for A.
-    player.load(&track_b, false);
-    let events = wait_for(&rx, TIMEOUT, |ev| matches!(ev, PlayerEvent::Ended));
+    player.load(&track_b, false, 2);
+    let events = wait_for(&rx, TIMEOUT, |ev| {
+        matches!(ev, PlayerEvent::Ended { generation: 2 })
+    });
     assert!(
-        events
-            .iter()
-            .any(|ev| matches!(ev, PlayerEvent::Loaded { path, .. } if path == &track_b)),
-        "expected Loaded for track B, got: {events:#?}"
+        events.iter().any(|ev| matches!(
+            ev,
+            PlayerEvent::Loaded { generation: 2, path, .. } if path == &track_b
+        )),
+        "expected Loaded(gen 2) for track B, got: {events:#?}"
     );
     assert!(
         !events
@@ -304,15 +347,23 @@ fn corrupt_preloaded_next_emits_error_without_track_advanced() {
     let valid = core_fixture("untagged/plain-tone.wav");
     let corrupt = core_fixture("broken/corrupt.mp3");
 
-    player.load(&valid, false);
+    player.load(&valid, false, 1);
     player.set_next(Some(&corrupt));
 
-    let events = wait_for(&rx, TIMEOUT, |ev| matches!(ev, PlayerEvent::Error { .. }));
+    let events = wait_for(&rx, TIMEOUT, |ev| {
+        matches!(ev, PlayerEvent::Error { generation: 1, .. })
+    });
     assert!(
-        events
-            .iter()
-            .any(|ev| matches!(ev, PlayerEvent::Error { path, .. } if path == &corrupt)),
-        "expected Error for corrupt next track, got: {events:#?}"
+        events.iter().any(|ev| matches!(
+            ev,
+            PlayerEvent::Error {
+                generation: 1,
+                path,
+                next_track: true,
+                ..
+            } if path == &corrupt
+        )),
+        "expected Error(next_track: true) for corrupt next track, got: {events:#?}"
     );
     assert!(
         !events
@@ -322,8 +373,137 @@ fn corrupt_preloaded_next_emits_error_without_track_advanced() {
     );
 
     // Player stays usable after a preloaded next track fails.
-    player.load(&valid, false);
-    wait_for(&rx, TIMEOUT, |ev| matches!(ev, PlayerEvent::Ended));
+    player.load(&valid, false, 2);
+    wait_for(&rx, TIMEOUT, |ev| {
+        matches!(ev, PlayerEvent::Ended { generation: 2 })
+    });
+}
+
+#[test]
+fn failing_load_with_set_next_does_not_auto_advance() {
+    let (player, rx) = headless_player();
+    let corrupt = core_fixture("broken/corrupt.mp3");
+    let valid = core_fixture("untagged/plain-tone.wav");
+
+    player.load(&corrupt, false, 1);
+    player.set_next(Some(&valid));
+
+    let events = wait_for(&rx, TIMEOUT, |ev| {
+        matches!(ev, PlayerEvent::Error { generation: 1, .. })
+    });
+    assert!(
+        events.iter().any(|ev| matches!(
+            ev,
+            PlayerEvent::Error {
+                generation: 1,
+                path,
+                next_track: false,
+                ..
+            } if path == &corrupt
+        )),
+        "expected Error(next_track: false) for corrupt load, got: {events:#?}"
+    );
+
+    // Wait briefly to confirm mpv did NOT auto-advance to `valid` behind the caller's back.
+    let deadline = Instant::now() + Duration::from_millis(350);
+    let mut stray = Vec::new();
+    while Instant::now() < deadline {
+        let rem = deadline.saturating_duration_since(Instant::now());
+        match rx.recv_timeout(rem) {
+            Ok(ev) => stray.push(ev),
+            Err(_) => break,
+        }
+    }
+    assert!(
+        stray.is_empty(),
+        "failing load with set_next must not auto-advance or emit stray events: {stray:#?}"
+    );
+
+    // Caller explicitly loads `valid` under a new generation and it plays cleanly.
+    player.load(&valid, false, 2);
+    let recovery = wait_for(&rx, TIMEOUT, |ev| {
+        matches!(ev, PlayerEvent::Ended { generation: 2 })
+    });
+    assert!(
+        recovery.iter().any(|ev| matches!(
+            ev,
+            PlayerEvent::Loaded { generation: 2, path, .. } if path == &valid
+        )),
+        "expected clean recovery on gen 2, got: {recovery:#?}"
+    );
+}
+
+#[test]
+fn seek_before_file_loaded_is_applied_without_error() {
+    let (player, rx) = headless_player();
+    let tone = audio_fixture("tone-3s.ogg");
+
+    // Issue Load + Seek back-to-back before FileLoaded can arrive (paused).
+    player.load(&tone, true, 1);
+    player.seek(1_500);
+
+    let events = wait_for(&rx, TIMEOUT, |ev| {
+        matches!(
+            ev,
+            PlayerEvent::Position {
+                generation: 1,
+                position_ms,
+            } if (1_300..=1_750).contains(position_ms)
+        )
+    });
+    assert!(
+        !events
+            .iter()
+            .any(|ev| matches!(ev, PlayerEvent::Error { .. })),
+        "seek before FileLoaded must not emit Error: {events:#?}"
+    );
+    assert!(
+        events
+            .iter()
+            .any(|ev| matches!(ev, PlayerEvent::Loaded { generation: 1, .. })),
+        "expected Loaded(gen 1) before deferred seek completed: {events:#?}"
+    );
+
+    // Also test unpaused Load + immediate Seek near end -> finishes quickly without Error.
+    player.load(&tone, false, 2);
+    player.seek(2_600);
+    let play_events = wait_for(&rx, TIMEOUT, |ev| {
+        matches!(ev, PlayerEvent::Ended { generation: 2 })
+    });
+    assert!(
+        !play_events
+            .iter()
+            .any(|ev| matches!(ev, PlayerEvent::Error { .. })),
+        "unpaused seek before FileLoaded must not emit Error: {play_events:#?}"
+    );
+}
+
+#[test]
+fn back_to_back_loads_fence_events_to_latest_generation() {
+    let (player, rx) = headless_player();
+    let corrupt = core_fixture("broken/corrupt.mp3");
+    let valid = core_fixture("untagged/plain-tone.wav");
+
+    // Load a corrupt file (gen 1) and immediately supersede it with a valid file (gen 2).
+    player.load(&corrupt, false, 1);
+    player.load(&valid, false, 2);
+
+    let events = wait_for(&rx, TIMEOUT, |ev| {
+        matches!(ev, PlayerEvent::Ended { generation: 2 })
+    });
+    assert!(
+        events.iter().any(|ev| matches!(
+            ev,
+            PlayerEvent::Loaded { generation: 2, path, .. } if path == &valid
+        )),
+        "expected Loaded(gen 2) for valid track, got: {events:#?}"
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|ev| matches!(ev, PlayerEvent::Error { generation: 2, .. })),
+        "gen 1 corrupt error must not leak into gen 2: {events:#?}"
+    );
 }
 
 #[test]
@@ -333,23 +513,32 @@ fn seek_emits_position_near_target_playing_and_paused() {
     assert!(tone.exists(), "fixture missing: {}", tone.display());
 
     // Start paused so we can test paused seek first.
-    player.load(&tone, true);
-    let loaded_events = wait_for(&rx, TIMEOUT, |ev| matches!(ev, PlayerEvent::Paused));
+    player.load(&tone, true, 1);
+    let loaded_events = wait_for(&rx, TIMEOUT, |ev| {
+        matches!(ev, PlayerEvent::Paused { generation: 1 })
+    });
     assert!(
-        loaded_events.iter().any(
-            |ev| matches!(ev, PlayerEvent::Loaded { duration_ms, .. } if (2_800..=3_200).contains(duration_ms))
-        ),
+        loaded_events.iter().any(|ev| matches!(
+            ev,
+            PlayerEvent::Loaded { generation: 1, duration_ms, .. }
+                if (2_800..=3_200).contains(duration_ms)
+        )),
         "expected ~3000 ms duration, got: {loaded_events:#?}"
     );
 
     // Seek while paused.
     player.seek(1_500);
-    let paused_seek = wait_for(&rx, TIMEOUT, |ev| matches!(ev, PlayerEvent::Position(_)));
+    let paused_seek = wait_for(&rx, TIMEOUT, |ev| {
+        matches!(ev, PlayerEvent::Position { generation: 1, .. })
+    });
     let pos_ms = paused_seek
         .iter()
         .rev()
         .find_map(|ev| match ev {
-            PlayerEvent::Position(ms) => Some(*ms),
+            PlayerEvent::Position {
+                generation: 1,
+                position_ms,
+            } => Some(*position_ms),
             _ => None,
         })
         .unwrap();
@@ -360,14 +549,20 @@ fn seek_emits_position_near_target_playing_and_paused() {
 
     // Resume and seek while playing.
     player.play();
-    wait_for(&rx, TIMEOUT, |ev| matches!(ev, PlayerEvent::Playing));
+    wait_for(&rx, TIMEOUT, |ev| {
+        matches!(ev, PlayerEvent::Playing { generation: 1 })
+    });
 
     player.seek(2_200);
-    let playing_seek = wait_for(
-        &rx,
-        TIMEOUT,
-        |ev| matches!(ev, PlayerEvent::Position(ms) if (2_000..=2_550).contains(ms)),
-    );
+    let playing_seek = wait_for(&rx, TIMEOUT, |ev| {
+        matches!(
+            ev,
+            PlayerEvent::Position {
+                generation: 1,
+                position_ms,
+            } if (2_000..=2_550).contains(position_ms)
+        )
+    });
     assert!(!playing_seek.is_empty());
 }
 
@@ -376,37 +571,50 @@ fn pause_resume_toggle_and_stop() {
     let (player, rx) = headless_player();
     let tone = audio_fixture("tone-3s.ogg");
 
-    player.load(&tone, false);
-    wait_for(&rx, TIMEOUT, |ev| matches!(ev, PlayerEvent::Playing));
+    player.load(&tone, false, 1);
+    wait_for(&rx, TIMEOUT, |ev| {
+        matches!(ev, PlayerEvent::Playing { generation: 1 })
+    });
 
     player.pause();
-    wait_for(&rx, TIMEOUT, |ev| matches!(ev, PlayerEvent::Paused));
+    wait_for(&rx, TIMEOUT, |ev| {
+        matches!(ev, PlayerEvent::Paused { generation: 1 })
+    });
 
     // While paused, playback must not advance to Ended.
     let quiet = rx.recv_timeout(Duration::from_millis(350));
     assert!(
-        !matches!(quiet, Ok(PlayerEvent::Ended)),
+        !matches!(quiet, Ok(PlayerEvent::Ended { .. })),
         "paused track should not end"
     );
 
     player.toggle();
-    wait_for(&rx, TIMEOUT, |ev| matches!(ev, PlayerEvent::Playing));
+    wait_for(&rx, TIMEOUT, |ev| {
+        matches!(ev, PlayerEvent::Playing { generation: 1 })
+    });
 
     player.toggle();
-    wait_for(&rx, TIMEOUT, |ev| matches!(ev, PlayerEvent::Paused));
+    wait_for(&rx, TIMEOUT, |ev| {
+        matches!(ev, PlayerEvent::Paused { generation: 1 })
+    });
 
     player.play();
-    wait_for(&rx, TIMEOUT, |ev| matches!(ev, PlayerEvent::Playing));
+    wait_for(&rx, TIMEOUT, |ev| {
+        matches!(ev, PlayerEvent::Playing { generation: 1 })
+    });
 
     player.stop();
     // Stop must not emit Ended; verify player stays usable afterwards.
     let short = core_fixture("untagged/plain-tone.wav");
-    player.load(&short, false);
-    let events = wait_for(&rx, TIMEOUT, |ev| matches!(ev, PlayerEvent::Ended));
+    player.load(&short, false, 2);
+    let events = wait_for(&rx, TIMEOUT, |ev| {
+        matches!(ev, PlayerEvent::Ended { generation: 2 })
+    });
     assert!(
-        events
-            .iter()
-            .any(|ev| matches!(ev, PlayerEvent::Loaded { path, .. } if path == &short)),
+        events.iter().any(|ev| matches!(
+            ev,
+            PlayerEvent::Loaded { generation: 2, path, .. } if path == &short
+        )),
         "expected Loaded after stop + load, got: {events:#?}"
     );
 }
@@ -434,8 +642,10 @@ fn position_updates_are_throttled_while_playing() {
     let (player, rx) = headless_player();
     let tone = audio_fixture("tone-3s.ogg");
 
-    player.load(&tone, false);
-    wait_for(&rx, TIMEOUT, |ev| matches!(ev, PlayerEvent::Playing));
+    player.load(&tone, false, 1);
+    wait_for(&rx, TIMEOUT, |ev| {
+        matches!(ev, PlayerEvent::Playing { generation: 1 })
+    });
 
     let window = Duration::from_millis(900);
     let start = Instant::now();
@@ -446,7 +656,10 @@ fn position_updates_are_throttled_while_playing() {
             break;
         }
         match rx.recv_timeout(rem) {
-            Ok(PlayerEvent::Position(ms)) => positions.push(ms),
+            Ok(PlayerEvent::Position {
+                generation: 1,
+                position_ms,
+            }) => positions.push(position_ms),
             Ok(_) => {}
             Err(_) => break,
         }
@@ -471,37 +684,56 @@ fn missing_and_corrupt_files_emit_error_and_player_recovers() {
     let corrupt = core_fixture("broken/corrupt.mp3");
     let valid = core_fixture("untagged/plain-tone.wav");
 
-    player.load(missing, false);
-    let missing_events = wait_for(&rx, TIMEOUT, |ev| matches!(ev, PlayerEvent::Error { .. }));
+    player.load(missing, false, 1);
+    let missing_events = wait_for(&rx, TIMEOUT, |ev| {
+        matches!(ev, PlayerEvent::Error { generation: 1, .. })
+    });
     assert!(
-        missing_events
-            .iter()
-            .any(|ev| matches!(ev, PlayerEvent::Error { path, message } if path == missing && !message.is_empty())),
+        missing_events.iter().any(|ev| matches!(
+            ev,
+            PlayerEvent::Error {
+                generation: 1,
+                path,
+                next_track: false,
+                message,
+            } if path == missing && !message.is_empty()
+        )),
         "expected Error for missing file, got: {missing_events:#?}"
     );
     assert!(
         !missing_events
             .iter()
-            .any(|ev| matches!(ev, PlayerEvent::Ended)),
+            .any(|ev| matches!(ev, PlayerEvent::Ended { .. })),
         "missing file must not emit Ended: {missing_events:#?}"
     );
 
-    player.load(&corrupt, false);
-    let corrupt_events = wait_for(&rx, TIMEOUT, |ev| matches!(ev, PlayerEvent::Error { .. }));
+    player.load(&corrupt, false, 2);
+    let corrupt_events = wait_for(&rx, TIMEOUT, |ev| {
+        matches!(ev, PlayerEvent::Error { generation: 2, .. })
+    });
     assert!(
-        corrupt_events
-            .iter()
-            .any(|ev| matches!(ev, PlayerEvent::Error { path, message } if path == &corrupt && !message.is_empty())),
+        corrupt_events.iter().any(|ev| matches!(
+            ev,
+            PlayerEvent::Error {
+                generation: 2,
+                path,
+                next_track: false,
+                message,
+            } if path == &corrupt && !message.is_empty()
+        )),
         "expected Error for corrupt file, got: {corrupt_events:#?}"
     );
 
     // Player must not get stuck; loading a valid file afterwards must play to Ended.
-    player.load(&valid, false);
-    let recovery = wait_for(&rx, TIMEOUT, |ev| matches!(ev, PlayerEvent::Ended));
+    player.load(&valid, false, 3);
+    let recovery = wait_for(&rx, TIMEOUT, |ev| {
+        matches!(ev, PlayerEvent::Ended { generation: 3 })
+    });
     assert!(
-        recovery
-            .iter()
-            .any(|ev| matches!(ev, PlayerEvent::Loaded { path, .. } if path == &valid)),
+        recovery.iter().any(|ev| matches!(
+            ev,
+            PlayerEvent::Loaded { generation: 3, path, .. } if path == &valid
+        )),
         "player did not recover after errors: {recovery:#?}"
     );
 }
@@ -523,8 +755,10 @@ fn drop_shuts_down_cleanly_while_playing_and_idle() {
     {
         let (player, rx) = headless_player();
         let tone = audio_fixture("tone-3s.ogg");
-        player.load(&tone, false);
-        wait_for(&rx, TIMEOUT, |ev| matches!(ev, PlayerEvent::Playing));
+        player.load(&tone, false, 1);
+        wait_for(&rx, TIMEOUT, |ev| {
+            matches!(ev, PlayerEvent::Playing { generation: 1 })
+        });
 
         let start = Instant::now();
         drop(player);
