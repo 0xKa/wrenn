@@ -1,7 +1,6 @@
 //! Persistence of playback state (queue, position, volume, mute, shuffle, repeat) in SQLite.
 
 use std::fmt::Write as _;
-use std::path::Path;
 
 use wrenn_core::{Library, Repeat, TrackId};
 
@@ -135,15 +134,6 @@ pub fn load_playback_state(lib: &Library) -> PersistedPlayback {
 pub fn save_playback_state(lib: &mut Library, state: &PersistedPlayback) -> wrenn_core::Result<()> {
     let encoded = state.encode();
     lib.set_setting(PLAYBACK_STATE_KEY, &encoded)
-}
-
-/// Opens `db_path` (SQLite WAL mode) and persists `state` synchronously (used on quit).
-pub fn save_playback_state_to_db(
-    db_path: &Path,
-    state: &PersistedPlayback,
-) -> wrenn_core::Result<()> {
-    let mut lib = Library::open(db_path)?;
-    save_playback_state(&mut lib, state)
 }
 
 #[cfg(test)]

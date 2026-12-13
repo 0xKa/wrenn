@@ -33,18 +33,23 @@ threads) communicate over `std::sync::mpsc` channels and Rune's `Waker`:
   `Player`, syncs system media controls on track/status/seek/volume changes, opens native folder
   pickers via `Tx::open_folder`, debounces persistence (500 ms), expires toasts, and updates the
   window title when playback changes. When paused or idle, `poll` arms no periodic timers (~0% idle
-  UI CPU). `App::on_quit` synchronously flushes playback state to SQLite (WAL mode) and shuts down
-  the workers, player, and media controls cleanly.
+  UI CPU). On quit (`App::on_quit` → `State::flush_on_quit`), the UI thread flushes any remaining
+  library intents and the final `SavePlayback` followed by `Shutdown` FIFO through `wrenn-library`'s
+  channel (never opening a second SQLite connection), sets an atomic scan-cancel flag so any
+  in-progress scan stops promptly without partial writes, joins `wrenn-library` with a bounded 2 s
+  timeout, and then drops `MediaControls` and `MpvPlayer` cleanly.
 - **The library/scanner thread (`wrenn-library` in `crates/wrenn/src/worker.rs`)** opens
   `$XDG_DATA_HOME/wrenn/library.db` (or `<data-dir>/library.db` under `--data-dir`), loads tracks,
   albums, artists, playlists, configured folders, and persisted playback state (`BgEvent::LibraryLoaded`),
-  then runs an incremental background `wrenn_core::scan` writing cover thumbnails to
+  then runs an incremental background `wrenn_core::scan_cancellable` writing cover thumbnails to
   `$XDG_CACHE_HOME/wrenn/covers/` (or `<data-dir>/covers/`). Afterwards it waits on
   `LibraryCommand` (`AddFolders`, `RemoveFolder`, `Rescan`, `SavePlayback`, playlist CRUD,
-  `ImportPlaylist`, `ExportPlaylist`, `Shutdown`). Every outbound `BgEvent` (`LibraryLoaded`,
-  `ScanStarted`, `ScanProgress`, `ScanFinished`, `FoldersUpdated`, `PlaylistsUpdated`,
-  `PlaylistImported`, `PlaylistExported`, `LibraryError`) invokes Rune's `Waker` so the UI wakes on
-  demand.
+  `ImportPlaylist`, `ExportPlaylist`, `Shutdown`). Every playlist-mutating command carries a
+  monotonic `playlist_seq` echoed back on `ScanFinished`, `FoldersUpdated`, `PlaylistsUpdated`, and
+  `PlaylistImported` so in-flight scans never revert optimistic playlist edits. Every outbound
+  `BgEvent` (`LibraryLoaded`, `ScanStarted`, `ScanProgress`, `ScanFinished`, `FoldersUpdated`,
+  `PlaylistsUpdated`, `PlaylistImported`, `PlaylistExported`, `LibraryError`) invokes Rune's
+  `Waker` so the UI wakes on demand.
 - **The player thread (`wrenn-mpv` in `crates/wrenn-audio`)** is initialized lazily off the UI
   thread on first playback demand (`wrenn-audio-init` starts only when a track is loaded, restored,
   or played, sending `BgEvent::PlayerReady` or `BgEvent::PlayerInitFailed`), owns the
@@ -53,8 +58,9 @@ threads) communicate over `std::sync::mpsc` channels and Rune's `Waker`:
   plus `waker()` directly to the UI. Dropping `MpvPlayer` sends `Shutdown`, issues `quit`, and joins
   the thread cleanly.
 - **The media controls service thread (in `crates/wrenn-platform`)** is initialized lazily off the
-  UI thread after frame 1 (`wrenn-media-init` sends `BgEvent::MediaControlsReady`; failure, such as no D-Bus
-  session bus, is logged and non-fatal). It registers `org.mpris.MediaPlayer2.wrenn` via `souvlaki`
+  UI thread on the first `AppSpec::poll` after frame 1 (`wrenn-media-init` sends
+  `BgEvent::MediaControlsReady`; failure, such as no D-Bus session bus, is logged and non-fatal). It
+  registers `org.mpris.MediaPlayer2.wrenn` via `souvlaki`
   (`use_zbus`), pushes track metadata (with `file://` cover art URLs), playback status, seek/anchor
   positions, and volume, and delivers incoming `ControlEvent`s wrapped in `BgEvent::MediaControl`
   plus `waker()` to the UI (`Raise` focuses the window, `Quit` quits cleanly). Dropping

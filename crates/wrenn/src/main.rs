@@ -2368,4 +2368,160 @@ mod tests {
         rt.settle_all();
         rt.frame(0.45);
     }
+
+    #[test]
+    fn quit_flushes_pending_commands_and_latest_playback_fifo_before_shutdown() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        let music_dir = tmp.path().join("music");
+        let export_path = tmp.path().join("exports/quit-export.wrenn");
+        copy_dir_recursive(&fixtures_dir().join("tagged"), &music_dir);
+
+        let paths = DataPaths::from_data_dir(&data_dir);
+        let pl_id = {
+            let mut lib = Library::open(&paths.db_path).unwrap();
+            lib.add_folder(&music_dir).unwrap();
+            scan(
+                std::slice::from_ref(&music_dir),
+                &mut lib,
+                &paths.covers_dir,
+                |_| {},
+            )
+            .unwrap();
+            let tracks = lib.all_tracks().unwrap();
+            let pl = lib.create_playlist("Before Quit").unwrap();
+            lib.set_playlist_entries(
+                pl.id,
+                &[wrenn_core::NewPlaylistEntry::from_track(&tracks[0])],
+            )
+            .unwrap();
+            pl.id
+        };
+
+        let mut rt = headless_rt(State::for_backend(BackendConfig {
+            paths: paths.clone(),
+            audio: AudioBackendMode::Disabled,
+            media_controls: false,
+        }));
+        wait_until(&mut rt, Duration::from_secs(5), |s| {
+            !s.loading && s.scan_progress.is_none() && s.tracks.len() == 2 && s.playlists.len() == 1
+        });
+
+        // Queue a stale older SavePlayback directly on the worker channel before the newer state.
+        let stale = persistence::PersistedPlayback {
+            queue: vec![rt.state.tracks[0].id],
+            current_index: Some(0),
+            position_ms: 1_000,
+            volume: 25,
+            muted: true,
+            shuffle: false,
+            repeat: Repeat::Off,
+        };
+        let _ = rt
+            .state
+            .backend
+            .as_ref()
+            .unwrap()
+            .lib_tx
+            .send(worker::LibraryCommand::SavePlayback(stale));
+
+        // Queue an optimistic rename, a playlist export, and update final playback state without
+        // pumping another poll frame before quit.
+        rt.state.renaming_playlist = Some(pl_id);
+        rt.state.rename_edit = TextEdit::new("Saved On Quit");
+        rt.state.commit_rename_playlist();
+        rt.state.export_playlist_to(pl_id, export_path.clone());
+        let first_id = rt.state.tracks[0].id;
+        rt.state.replace_queue(vec![first_id], 0);
+        rt.state.position_ms = 42_000;
+        rt.state.set_volume(88);
+
+        // `flush_on_quit` must send remaining intents + final SavePlayback + Shutdown FIFO and join
+        // `wrenn-library` before returning.
+        rt.state.flush_on_quit();
+
+        let lib = Library::open(&paths.db_path).unwrap();
+        let playlists = lib.playlists().unwrap();
+        assert_eq!(playlists.len(), 1);
+        assert_eq!(playlists[0].name, "Saved On Quit");
+        assert!(
+            export_path.is_file(),
+            "queued playlist export must finish before shutdown returns"
+        );
+        let exported_text = fs::read_to_string(&export_path).unwrap();
+        assert!(exported_text.contains("\"name\": \"Saved On Quit\""));
+
+        let saved = persistence::load_playback_state(&lib);
+        assert_eq!(saved.volume, 88);
+        assert_eq!(saved.position_ms, 42_000);
+        assert!(!saved.muted);
+    }
+
+    #[test]
+    fn scan_finished_does_not_revert_pending_optimistic_playlist_edit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        let music_dir = tmp.path().join("music");
+        copy_dir_recursive(&fixtures_dir().join("tagged"), &music_dir);
+
+        let paths = DataPaths::from_data_dir(&data_dir);
+        let pl_id = {
+            let mut lib = Library::open(&paths.db_path).unwrap();
+            lib.add_folder(&music_dir).unwrap();
+            scan(
+                std::slice::from_ref(&music_dir),
+                &mut lib,
+                &paths.covers_dir,
+                |_| {},
+            )
+            .unwrap();
+            lib.create_playlist("Original Name").unwrap().id
+        };
+
+        let mut rt = headless_rt(State::for_backend(BackendConfig {
+            paths: paths.clone(),
+            audio: AudioBackendMode::Disabled,
+            media_controls: false,
+        }));
+        wait_until(&mut rt, Duration::from_secs(5), |s| {
+            !s.loading && s.scan_progress.is_none() && s.tracks.len() == 2 && s.playlists.len() == 1
+        });
+
+        // Add a new audio file and queue a Rescan followed immediately by an optimistic rename so
+        // `ScanFinished` (built before the rename runs) arrives ahead of `PlaylistsUpdated`.
+        fs::copy(
+            fixtures_dir().join("folder-cover/01-rain.ogg"),
+            music_dir.join("01-rain.ogg"),
+        )
+        .unwrap();
+        rt.state.request_rescan();
+        rt.state.renaming_playlist = Some(pl_id);
+        rt.state.rename_edit = TextEdit::new("Renamed During Scan");
+        rt.state.commit_rename_playlist();
+
+        // Pump frame-by-frame until all 3 tracks are loaded; the playlist name must NEVER revert
+        // to "Original Name" on any intermediate frame!
+        let start = Instant::now();
+        let mut t = 0.05;
+        let mut saw_three_tracks = false;
+        while start.elapsed() < Duration::from_secs(5) {
+            rt.frame(t);
+            t += 0.05;
+            assert_eq!(
+                rt.state.playlist(pl_id).unwrap().name,
+                "Renamed During Scan",
+                "ScanFinished must not revert pending optimistic playlist edit"
+            );
+            if rt.state.tracks.len() == 3 && rt.state.scan_progress.is_none() {
+                saw_three_tracks = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(saw_three_tracks, "rescan should have indexed the 3rd track");
+
+        rt.state.flush_on_quit();
+        let lib = Library::open(&paths.db_path).unwrap();
+        assert_eq!(lib.playlists().unwrap()[0].name, "Renamed During Scan");
+    }
 }

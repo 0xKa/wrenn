@@ -20,11 +20,15 @@ use wrenn_platform::{
 
 use crate::demo;
 use crate::paths::{dropped_paths_to_folders, short_folder_label, tilde_path};
-use crate::persistence::{PersistedPlayback, save_playback_state_to_db};
+use crate::persistence::PersistedPlayback;
 use crate::worker::{
     BackendConfig, BackendHandles, BgEvent, LibraryCommand, LibrarySnapshot, PlaylistsSnapshot,
     PreparedLibrary, spawn_backend,
 };
+
+/// Bounded timeout when joining `wrenn-library` on quit so pending saves/edits finish without
+/// ever hanging app exit.
+const QUIT_JOIN_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Maximum number of cover image handles retained in memory at once (~4 album-grid viewports).
 const COVER_BUDGET: usize = 64;
@@ -101,33 +105,44 @@ pub enum AppIntent {
     RemoveFolder(PathBuf),
     RescanRequested,
     ImportPlaylistRequested,
-    ImportPlaylist(PathBuf),
+    ImportPlaylist {
+        seq: u64,
+        path: PathBuf,
+    },
     ExportPlaylistRequested(PlaylistId),
     ExportPlaylist {
         id: PlaylistId,
         path: PathBuf,
     },
     CreatePlaylist {
+        seq: u64,
         name: String,
         entries: Vec<NewPlaylistEntry>,
         open_after: bool,
         toast: Option<String>,
     },
     RenamePlaylist {
+        seq: u64,
         id: PlaylistId,
         name: String,
     },
-    DeletePlaylist(PlaylistId),
+    DeletePlaylist {
+        seq: u64,
+        id: PlaylistId,
+    },
     AppendPlaylistEntries {
+        seq: u64,
         id: PlaylistId,
         entries: Vec<NewPlaylistEntry>,
         toast: Option<String>,
     },
     RemovePlaylistEntry {
+        seq: u64,
         id: PlaylistId,
         position: usize,
     },
     MovePlaylistEntry {
+        seq: u64,
         id: PlaylistId,
         from: usize,
         to: usize,
@@ -265,6 +280,10 @@ pub struct State {
     consecutive_errors: usize,
     persist_dirty: bool,
     persist_due_at: Option<f64>,
+    /// Monotonic counter bumped whenever a playlist-mutating command is queued for `wrenn-library`,
+    /// so stale `ScanFinished`, `FoldersUpdated`, or earlier `PlaylistsUpdated` snapshots never
+    /// revert in-flight optimistic playlist edits.
+    playlist_seq: u64,
     last_window_title: String,
 
     // Chrome, overlays & theme state
@@ -387,6 +406,7 @@ impl State {
             consecutive_errors: 0,
             persist_dirty: false,
             persist_due_at: None,
+            playlist_seq: 0,
             last_window_title: "Wrenn".to_owned(),
             dark_override: None,
             narrow_rail_expanded: false,
@@ -484,9 +504,14 @@ impl State {
 
     /// Installs a pre-indexed [`PreparedLibrary`] built off the UI thread in O(1) time.
     pub fn apply_prepared_library(&mut self, prepared: PreparedLibrary) {
-        let entry_uids =
-            self.reconcile_playlist_uids(&prepared.playlists, &prepared.playlist_entries);
+        self.apply_prepared_library_inner(prepared, false);
+    }
 
+    fn apply_prepared_library_inner(
+        &mut self,
+        prepared: PreparedLibrary,
+        preserve_playlists: bool,
+    ) {
         self.tracks = prepared.tracks;
         self.track_keys = prepared.track_keys;
         self.track_durations = prepared.track_durations;
@@ -501,9 +526,13 @@ impl State {
         self.artist_keys = prepared.artist_keys;
         self.artist_search_keys = prepared.artist_search_keys;
         self.artist_tracks = prepared.artist_tracks;
-        self.playlists = prepared.playlists;
-        self.playlist_entries = prepared.playlist_entries;
-        self.playlist_entry_uids = entry_uids;
+        if !preserve_playlists {
+            let entry_uids =
+                self.reconcile_playlist_uids(&prepared.playlists, &prepared.playlist_entries);
+            self.playlists = prepared.playlists;
+            self.playlist_entries = prepared.playlist_entries;
+            self.playlist_entry_uids = entry_uids;
+        }
         self.search_index = prepared.search_index;
         self.recompute();
     }
@@ -578,12 +607,16 @@ impl State {
     /// Refreshes library data after a background scan or folder change while preserving selection,
     /// queue, and now-playing state by [`TrackId`].
     pub fn refresh_library(&mut self, snapshot: LibrarySnapshot) {
+        self.refresh_library_inner(snapshot, false);
+    }
+
+    fn refresh_library_inner(&mut self, snapshot: LibrarySnapshot, preserve_playlists: bool) {
         self.loading = false;
         self.music_folders = snapshot.folders;
 
         let selected_keys: Vec<String> = self.table.selected().map(str::to_owned).collect();
 
-        self.apply_prepared_library(snapshot.prepared);
+        self.apply_prepared_library_inner(snapshot.prepared, preserve_playlists);
 
         // Fall back gracefully if a drilled-in artist/album/playlist disappeared.
         match &self.view {
@@ -1196,6 +1229,11 @@ impl State {
         }
     }
 
+    fn next_playlist_seq(&mut self) -> u64 {
+        self.playlist_seq += 1;
+        self.playlist_seq
+    }
+
     fn create_playlist_with_entries(
         &mut self,
         name: String,
@@ -1204,7 +1242,9 @@ impl State {
         toast: Option<String>,
     ) {
         if self.backend.is_some() {
+            let seq = self.next_playlist_seq();
             self.intents.push(AppIntent::CreatePlaylist {
+                seq,
                 name,
                 entries,
                 open_after,
@@ -1305,7 +1345,9 @@ impl State {
         });
         self.recompute();
         if self.backend.is_some() {
+            let seq = self.next_playlist_seq();
             self.intents.push(AppIntent::RenamePlaylist {
+                seq,
                 id: pid,
                 name: new_name,
             });
@@ -1344,7 +1386,9 @@ impl State {
             self.show_toast(format!("Deleted {name}"), false);
         }
         if self.backend.is_some() {
-            self.intents.push(AppIntent::DeletePlaylist(pid));
+            let seq = self.next_playlist_seq();
+            self.intents
+                .push(AppIntent::DeletePlaylist { seq, id: pid });
         }
     }
 
@@ -1381,7 +1425,9 @@ impl State {
         self.show_toast(toast.clone(), false);
 
         if self.backend.is_some() {
+            let seq = self.next_playlist_seq();
             self.intents.push(AppIntent::AppendPlaylistEntries {
+                seq,
                 id: pid,
                 entries: vec![new_entry],
                 toast: None,
@@ -1413,8 +1459,12 @@ impl State {
         }
         self.recompute();
         if self.backend.is_some() {
-            self.intents
-                .push(AppIntent::RemovePlaylistEntry { id: pid, position });
+            let seq = self.next_playlist_seq();
+            self.intents.push(AppIntent::RemovePlaylistEntry {
+                seq,
+                id: pid,
+                position,
+            });
         }
     }
 
@@ -1443,8 +1493,13 @@ impl State {
         }
         self.recompute();
         if self.backend.is_some() {
-            self.intents
-                .push(AppIntent::MovePlaylistEntry { id: pid, from, to });
+            let seq = self.next_playlist_seq();
+            self.intents.push(AppIntent::MovePlaylistEntry {
+                seq,
+                id: pid,
+                from,
+                to,
+            });
         }
     }
 
@@ -1455,7 +1510,12 @@ impl State {
 
     /// Queues a playlist file path to be imported off the UI thread.
     pub fn request_import_playlist(&mut self, path: PathBuf) {
-        self.intents.push(AppIntent::ImportPlaylist(path));
+        let seq = if self.backend.is_some() {
+            self.next_playlist_seq()
+        } else {
+            0
+        };
+        self.intents.push(AppIntent::ImportPlaylist { seq, path });
     }
 
     /// Requests the host layer to open a save dialog to export playlist `pid`.
@@ -2202,10 +2262,15 @@ impl State {
                         changed = true;
                     }
                 }
-                BgEvent::ScanFinished { snapshot, report } => {
+                BgEvent::ScanFinished {
+                    snapshot,
+                    report,
+                    playlist_seq,
+                } => {
                     self.scan_progress = None;
                     if let Some(snapshot) = snapshot {
-                        self.refresh_library(snapshot);
+                        let preserve_playlists = playlist_seq < self.playlist_seq;
+                        self.refresh_library_inner(snapshot, preserve_playlists);
                     }
                     if let Some(first_skipped) = report.skipped_roots.first() {
                         let msg = if report.skipped_roots.len() == 1 {
@@ -2220,16 +2285,23 @@ impl State {
                     }
                     changed = true;
                 }
-                BgEvent::FoldersUpdated { snapshot } => {
-                    self.refresh_library(snapshot);
+                BgEvent::FoldersUpdated {
+                    snapshot,
+                    playlist_seq,
+                } => {
+                    let preserve_playlists = playlist_seq < self.playlist_seq;
+                    self.refresh_library_inner(snapshot, preserve_playlists);
                     changed = true;
                 }
                 BgEvent::PlaylistsUpdated {
                     playlists,
                     open_playlist,
                     toast,
+                    playlist_seq,
                 } => {
-                    self.refresh_playlists(playlists);
+                    if playlist_seq >= self.playlist_seq {
+                        self.refresh_playlists(playlists);
+                    }
                     if let Some(pid) = open_playlist {
                         self.set_view(View::Playlist(pid));
                     }
@@ -2238,8 +2310,14 @@ impl State {
                     }
                     changed = true;
                 }
-                BgEvent::PlaylistImported { playlists, report } => {
-                    self.refresh_playlists(playlists);
+                BgEvent::PlaylistImported {
+                    playlists,
+                    report,
+                    playlist_seq,
+                } => {
+                    if playlist_seq >= self.playlist_seq {
+                        self.refresh_playlists(playlists);
+                    }
                     self.show_toast(format_import_toast(&report), false);
                     changed = true;
                 }
@@ -2339,9 +2417,11 @@ impl State {
                         }
                     });
                 }
-                AppIntent::ImportPlaylist(path) => {
+                AppIntent::ImportPlaylist { seq, path } => {
                     if let Some(backend) = &self.backend {
-                        let _ = backend.lib_tx.send(LibraryCommand::ImportPlaylist(path));
+                        let _ = backend
+                            .lib_tx
+                            .send(LibraryCommand::ImportPlaylist { seq, path });
                     } else {
                         self.show_toast("Import requires a library database", true);
                     }
@@ -2383,6 +2463,7 @@ impl State {
                     }
                 }
                 AppIntent::CreatePlaylist {
+                    seq,
                     name,
                     entries,
                     open_after,
@@ -2390,6 +2471,7 @@ impl State {
                 } => {
                     if let Some(backend) = &self.backend {
                         let _ = backend.lib_tx.send(LibraryCommand::CreatePlaylist {
+                            seq,
                             name,
                             entries,
                             open_after,
@@ -2397,40 +2479,53 @@ impl State {
                         });
                     }
                 }
-                AppIntent::RenamePlaylist { id, name } => {
+                AppIntent::RenamePlaylist { seq, id, name } => {
+                    if let Some(backend) = &self.backend {
+                        let _ =
+                            backend
+                                .lib_tx
+                                .send(LibraryCommand::RenamePlaylist { seq, id, name });
+                    }
+                }
+                AppIntent::DeletePlaylist { seq, id } => {
                     if let Some(backend) = &self.backend {
                         let _ = backend
                             .lib_tx
-                            .send(LibraryCommand::RenamePlaylist { id, name });
+                            .send(LibraryCommand::DeletePlaylist { seq, id });
                     }
                 }
-                AppIntent::DeletePlaylist(id) => {
-                    if let Some(backend) = &self.backend {
-                        let _ = backend.lib_tx.send(LibraryCommand::DeletePlaylist(id));
-                    }
-                }
-                AppIntent::AppendPlaylistEntries { id, entries, toast } => {
+                AppIntent::AppendPlaylistEntries {
+                    seq,
+                    id,
+                    entries,
+                    toast,
+                } => {
                     if let Some(backend) = &self.backend {
                         let _ = backend.lib_tx.send(LibraryCommand::AppendPlaylistEntries {
+                            seq,
                             id,
                             entries,
                             toast,
                         });
                     }
                 }
-                AppIntent::RemovePlaylistEntry { id, position } => {
+                AppIntent::RemovePlaylistEntry { seq, id, position } => {
                     if let Some(backend) = &self.backend {
-                        let _ = backend
-                            .lib_tx
-                            .send(LibraryCommand::RemovePlaylistEntry { id, position });
+                        let _ = backend.lib_tx.send(LibraryCommand::RemovePlaylistEntry {
+                            seq,
+                            id,
+                            position,
+                        });
                     }
                 }
-                AppIntent::MovePlaylistEntry { id, from, to } => {
+                AppIntent::MovePlaylistEntry { seq, id, from, to } => {
                     if let Some(backend) = &self.backend {
-                        let _ =
-                            backend
-                                .lib_tx
-                                .send(LibraryCommand::MovePlaylistEntry { id, from, to });
+                        let _ = backend.lib_tx.send(LibraryCommand::MovePlaylistEntry {
+                            seq,
+                            id,
+                            from,
+                            to,
+                        });
                     }
                 }
             }
@@ -2498,14 +2593,97 @@ impl State {
         changed
     }
 
-    /// Persists playback state synchronously and cleanly shuts down background workers on quit.
+    /// Flushes queued library commands and final playback state FIFO through `wrenn-library`,
+    /// cancels any in-progress scan, and joins the worker with a bounded timeout before releasing
+    /// MPRIS and `libmpv`.
     pub fn flush_on_quit(&mut self) {
+        let remaining_intents = self.drain_intents();
         if let Some(backend) = self.backend.take() {
+            for intent in remaining_intents {
+                match intent {
+                    AppIntent::AddFolders(folders) => {
+                        let _ = backend.lib_tx.send(LibraryCommand::AddFolders(folders));
+                    }
+                    AppIntent::RemoveFolder(dir) => {
+                        let _ = backend.lib_tx.send(LibraryCommand::RemoveFolder(dir));
+                    }
+                    AppIntent::ImportPlaylist { seq, path } => {
+                        let _ = backend
+                            .lib_tx
+                            .send(LibraryCommand::ImportPlaylist { seq, path });
+                    }
+                    AppIntent::ExportPlaylist { id, path } => {
+                        let _ = backend
+                            .lib_tx
+                            .send(LibraryCommand::ExportPlaylist { id, path });
+                    }
+                    AppIntent::CreatePlaylist {
+                        seq,
+                        name,
+                        entries,
+                        open_after,
+                        toast,
+                    } => {
+                        let _ = backend.lib_tx.send(LibraryCommand::CreatePlaylist {
+                            seq,
+                            name,
+                            entries,
+                            open_after,
+                            toast,
+                        });
+                    }
+                    AppIntent::RenamePlaylist { seq, id, name } => {
+                        let _ =
+                            backend
+                                .lib_tx
+                                .send(LibraryCommand::RenamePlaylist { seq, id, name });
+                    }
+                    AppIntent::DeletePlaylist { seq, id } => {
+                        let _ = backend
+                            .lib_tx
+                            .send(LibraryCommand::DeletePlaylist { seq, id });
+                    }
+                    AppIntent::AppendPlaylistEntries {
+                        seq,
+                        id,
+                        entries,
+                        toast,
+                    } => {
+                        let _ = backend.lib_tx.send(LibraryCommand::AppendPlaylistEntries {
+                            seq,
+                            id,
+                            entries,
+                            toast,
+                        });
+                    }
+                    AppIntent::RemovePlaylistEntry { seq, id, position } => {
+                        let _ = backend.lib_tx.send(LibraryCommand::RemovePlaylistEntry {
+                            seq,
+                            id,
+                            position,
+                        });
+                    }
+                    AppIntent::MovePlaylistEntry { seq, id, from, to } => {
+                        let _ = backend.lib_tx.send(LibraryCommand::MovePlaylistEntry {
+                            seq,
+                            id,
+                            from,
+                            to,
+                        });
+                    }
+                    AppIntent::AddFolderRequested
+                    | AppIntent::RescanRequested
+                    | AppIntent::ImportPlaylistRequested
+                    | AppIntent::ExportPlaylistRequested(_) => {}
+                }
+            }
             if !self.loading {
                 let snapshot = self.persisted_playback();
-                let _ = save_playback_state_to_db(&backend.db_path, &snapshot);
+                let _ = backend.lib_tx.send(LibraryCommand::SavePlayback(snapshot));
             }
-            let _ = backend.lib_tx.send(LibraryCommand::Shutdown);
+            self.persist_dirty = false;
+            self.persist_due_at = None;
+            backend.shutdown_and_join(QUIT_JOIN_TIMEOUT);
         }
         // Dropping `MediaControls` detaches from MPRIS and releases the bus name cleanly.
         self.media_controls = None;
