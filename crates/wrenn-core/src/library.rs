@@ -1,7 +1,7 @@
 //! SQLite-backed music library store.
 
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OptionalExtension, Row, params};
@@ -11,6 +11,7 @@ use crate::model::{
     Album, AlbumId, Artist, CoverId, CoverInfo, FileState, NewPlaylistEntry, NewTrack, Playlist,
     PlaylistEntry, PlaylistId, Track, TrackId,
 };
+use crate::playlist_format::{LibraryMatcher, WrennTrack, compute_relative_path};
 
 const MUSIC_FOLDERS_KEY: &str = "music_folders";
 
@@ -151,7 +152,8 @@ impl Library {
         self.upsert_covers_and_tracks(&[], tracks)
     }
 
-    /// Upserts covers and tracks together in a single transaction.
+    /// Upserts covers and tracks together in a single transaction, then relinks any unlinked
+    /// playlist entries.
     pub fn upsert_covers_and_tracks(
         &mut self,
         covers: &[CoverInfo],
@@ -162,119 +164,115 @@ impl Library {
         }
 
         let tx = self.conn.transaction()?;
-        {
-            let mut insert_cover = tx.prepare_cached(
-                "INSERT OR IGNORE INTO covers (id, width, height) VALUES (?1, ?2, ?3)",
-            )?;
-            for cover in covers {
-                insert_cover.execute(params![
-                    cover.id.as_str(),
-                    i64::from(cover.width),
-                    i64::from(cover.height),
-                ])?;
-            }
-        }
-
-        let mut ids = Vec::with_capacity(tracks.len());
+        let ids = upsert_covers_and_tracks_in_tx(&tx, covers, tracks)?;
         if !tracks.is_empty() {
-            let mut album_cache: HashMap<(String, String), i64> = HashMap::new();
-            let mut insert_album = tx.prepare_cached(
-                "INSERT INTO albums (title, album_artist)
-                 VALUES (?1, ?2)
-                 ON CONFLICT(title, album_artist) DO NOTHING",
-            )?;
-            let mut select_album =
-                tx.prepare_cached("SELECT id FROM albums WHERE title = ?1 AND album_artist = ?2")?;
-            let mut upsert_track = tx.prepare_cached(
-                "INSERT INTO tracks (
-                     path, title, artist, album, album_artist, album_id,
-                     track_no, disc_no, year, genre, duration_ms, file_size, mtime, cover_id, mbid
-                 )
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
-                 ON CONFLICT(path) DO UPDATE SET
-                     title = excluded.title,
-                     artist = excluded.artist,
-                     album = excluded.album,
-                     album_artist = excluded.album_artist,
-                     album_id = excluded.album_id,
-                     track_no = excluded.track_no,
-                     disc_no = excluded.disc_no,
-                     year = excluded.year,
-                     genre = excluded.genre,
-                     duration_ms = excluded.duration_ms,
-                     file_size = excluded.file_size,
-                     mtime = excluded.mtime,
-                     cover_id = excluded.cover_id,
-                     mbid = excluded.mbid
-                 RETURNING id",
-            )?;
-            let mut relink_playlist = tx.prepare_cached(
-                "UPDATE playlist_entries
-                 SET track_id = ?1, title = ?2, artist = ?3, album = ?4, duration_ms = ?5
-                 WHERE track_id IS NULL AND path = ?6",
-            )?;
-
-            for track in tracks {
-                let path_str = path_to_str(&track.path)?;
-                let album_key = (track.album.clone(), track.album_artist.clone());
-                let album_id = if let Some(&id) = album_cache.get(&album_key) {
-                    id
-                } else {
-                    insert_album.execute(params![&track.album, &track.album_artist])?;
-                    let id: i64 = select_album
-                        .query_row(params![&track.album, &track.album_artist], |row| row.get(0))?;
-                    album_cache.insert(album_key, id);
-                    id
-                };
-
-                let duration_ms = u64_to_i64(track.duration_ms);
-                let file_size = u64_to_i64(track.file_size);
-                let track_id: i64 = upsert_track.query_row(
-                    params![
-                        path_str,
-                        &track.title,
-                        &track.artist,
-                        &track.album,
-                        &track.album_artist,
-                        album_id,
-                        track.track_no.map(i64::from),
-                        track.disc_no.map(i64::from),
-                        track.year,
-                        track.genre.as_deref(),
-                        duration_ms,
-                        file_size,
-                        track.mtime,
-                        track.cover.as_ref().map(CoverId::as_str),
-                        track.mbid.as_deref(),
-                    ],
-                    |row| row.get(0),
-                )?;
-
-                relink_playlist.execute(params![
-                    track_id,
-                    &track.title,
-                    &track.artist,
-                    &track.album,
-                    duration_ms,
-                    path_str,
-                ])?;
-
-                ids.push(TrackId(track_id));
-            }
-
             // Updating an existing track's album may leave its previous album empty.
             tx.execute(
                 "DELETE FROM albums WHERE id NOT IN (SELECT DISTINCT album_id FROM tracks)",
                 [],
             )?;
-
-            // Also attempt metadata fallback relinking for any remaining unlinked playlist entries
-            // (for example when files were moved to a different folder before a scan).
-            relink_remaining_missing_entries(&tx, tracks, &ids)?;
+            relink_missing_entries_in_tx(&tx, &HashMap::new())?;
         }
 
         tx.commit()?;
         Ok(ids)
+    }
+
+    /// Commits a scan's upserts, missing-file removals (under `accessible_roots` while never
+    /// deleting tracks under any `skipped_roots`), and playlist entry relinking in a single SQLite
+    /// transaction.
+    ///
+    /// Running relinking *after* both upserts and removals in the same transaction ensures files
+    /// that were moved or renamed inside a music folder keep their playlist entries linked instead
+    /// of being left `MISSING`.
+    pub fn commit_scan(
+        &mut self,
+        covers: &[CoverInfo],
+        tracks: &[NewTrack],
+        accessible_roots: &[&Path],
+        skipped_roots: &[PathBuf],
+        existing_paths: &HashSet<PathBuf>,
+    ) -> Result<(Vec<TrackId>, usize)> {
+        let to_remove =
+            self.find_missing_tracks_with_mbid(accessible_roots, skipped_roots, existing_paths)?;
+
+        if covers.is_empty() && tracks.is_empty() && to_remove.is_empty() {
+            return Ok((Vec::new(), 0));
+        }
+
+        let tx = self.conn.transaction()?;
+
+        // Capture MBIDs for playlist entries currently pointing at tracks about to be deleted so
+        // moved/renamed & retagged files with matching MBIDs still relink in step 3.
+        let mut entry_mbids: HashMap<(i64, i64), String> = HashMap::new();
+        let removed_mbids: HashMap<i64, &str> = to_remove
+            .iter()
+            .filter_map(|(id, mbid)| mbid.as_deref().map(|m| (*id, m)))
+            .collect();
+        if !removed_mbids.is_empty() {
+            let mut stmt = tx.prepare_cached(
+                "SELECT playlist_id, position, track_id
+                 FROM playlist_entries
+                 WHERE track_id IS NOT NULL",
+            )?;
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                let pl_id: i64 = row.get(0)?;
+                let pos: i64 = row.get(1)?;
+                let tid: i64 = row.get(2)?;
+                if let Some(&mbid) = removed_mbids.get(&tid) {
+                    entry_mbids.insert((pl_id, pos), mbid.to_owned());
+                }
+            }
+        }
+
+        let ids = upsert_covers_and_tracks_in_tx(&tx, covers, tracks)?;
+
+        if !to_remove.is_empty() {
+            let mut delete_track = tx.prepare_cached("DELETE FROM tracks WHERE id = ?1")?;
+            for (id, _) in &to_remove {
+                delete_track.execute(params![id])?;
+            }
+        }
+
+        if !tracks.is_empty() || !to_remove.is_empty() {
+            tx.execute(
+                "DELETE FROM albums WHERE id NOT IN (SELECT DISTINCT album_id FROM tracks)",
+                [],
+            )?;
+            relink_missing_entries_in_tx(&tx, &entry_mbids)?;
+        }
+
+        tx.commit()?;
+        Ok((ids, to_remove.len()))
+    }
+
+    fn find_missing_tracks_with_mbid(
+        &self,
+        accessible_roots: &[&Path],
+        skipped_roots: &[PathBuf],
+        existing_paths: &HashSet<PathBuf>,
+    ) -> Result<Vec<(i64, Option<String>)>> {
+        if accessible_roots.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT id, path, mbid FROM tracks")?;
+        let mut rows = stmt.query([])?;
+        let mut removed = Vec::new();
+        while let Some(row) = rows.next()? {
+            let id: i64 = row.get(0)?;
+            let path_str: String = row.get(1)?;
+            let path = Path::new(&path_str);
+            let under_accessible = accessible_roots.iter().any(|root| path.starts_with(root));
+            let under_skipped = skipped_roots.iter().any(|root| path.starts_with(root));
+            if under_accessible && !under_skipped && !existing_paths.contains(path) {
+                let mbid: Option<String> = row.get(2)?;
+                removed.push((id, mbid));
+            }
+        }
+        Ok(removed)
     }
 
     /// Returns a map from path to cached `(file_size, mtime)` for all tracks stored under `root`.
@@ -305,21 +303,20 @@ impl Library {
         root: &Path,
         existing_paths: &HashSet<PathBuf>,
     ) -> Result<usize> {
-        let to_remove: Vec<i64> = {
-            let mut stmt = self.conn.prepare_cached("SELECT id, path FROM tracks")?;
-            let mut rows = stmt.query([])?;
-            let mut ids = Vec::new();
-            while let Some(row) = rows.next()? {
-                let id: i64 = row.get(0)?;
-                let path_str: String = row.get(1)?;
-                let path = Path::new(&path_str);
-                if path.starts_with(root) && !existing_paths.contains(path) {
-                    ids.push(id);
-                }
-            }
-            ids
-        };
+        self.remove_missing_under_excluding(root, existing_paths, &[])
+    }
 
+    /// Removes tracks stored under `root` whose paths are absent from `existing_paths`, while
+    /// never removing tracks stored under any directory in `excluded_roots` (for example, an
+    /// unmounted nested music folder).
+    pub fn remove_missing_under_excluding(
+        &mut self,
+        root: &Path,
+        existing_paths: &HashSet<PathBuf>,
+        excluded_roots: &[PathBuf],
+    ) -> Result<usize> {
+        let to_remove =
+            self.find_missing_tracks_with_mbid(&[root], excluded_roots, existing_paths)?;
         if to_remove.is_empty() {
             return Ok(0);
         }
@@ -327,7 +324,7 @@ impl Library {
         let tx = self.conn.transaction()?;
         {
             let mut delete_track = tx.prepare_cached("DELETE FROM tracks WHERE id = ?1")?;
-            for id in &to_remove {
+            for (id, _) in &to_remove {
                 delete_track.execute(params![id])?;
             }
         }
@@ -799,17 +796,159 @@ fn track_from_row(row: &Row<'_>) -> rusqlite::Result<Track> {
     })
 }
 
-fn relink_remaining_missing_entries(
+fn upsert_covers_and_tracks_in_tx(
     conn: &Connection,
+    covers: &[CoverInfo],
     tracks: &[NewTrack],
-    ids: &[TrackId],
-) -> Result<()> {
-    if tracks.is_empty() {
-        return Ok(());
+) -> Result<Vec<TrackId>> {
+    if !covers.is_empty() {
+        let mut insert_cover = conn.prepare_cached(
+            "INSERT OR IGNORE INTO covers (id, width, height) VALUES (?1, ?2, ?3)",
+        )?;
+        for cover in covers {
+            insert_cover.execute(params![
+                cover.id.as_str(),
+                i64::from(cover.width),
+                i64::from(cover.height),
+            ])?;
+        }
     }
-    let missing: Vec<(i64, i64, String, String, String, u64)> = {
+
+    let mut ids = Vec::with_capacity(tracks.len());
+    if tracks.is_empty() {
+        return Ok(ids);
+    }
+
+    let mut album_cache: HashMap<(String, String), i64> = HashMap::new();
+    let mut insert_album = conn.prepare_cached(
+        "INSERT INTO albums (title, album_artist)
+         VALUES (?1, ?2)
+         ON CONFLICT(title, album_artist) DO NOTHING",
+    )?;
+    let mut select_album =
+        conn.prepare_cached("SELECT id FROM albums WHERE title = ?1 AND album_artist = ?2")?;
+    let mut upsert_track = conn.prepare_cached(
+        "INSERT INTO tracks (
+             path, title, artist, album, album_artist, album_id,
+             track_no, disc_no, year, genre, duration_ms, file_size, mtime, cover_id, mbid
+         )
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+         ON CONFLICT(path) DO UPDATE SET
+             title = excluded.title,
+             artist = excluded.artist,
+             album = excluded.album,
+             album_artist = excluded.album_artist,
+             album_id = excluded.album_id,
+             track_no = excluded.track_no,
+             disc_no = excluded.disc_no,
+             year = excluded.year,
+             genre = excluded.genre,
+             duration_ms = excluded.duration_ms,
+             file_size = excluded.file_size,
+             mtime = excluded.mtime,
+             cover_id = excluded.cover_id,
+             mbid = excluded.mbid
+         RETURNING id",
+    )?;
+
+    for track in tracks {
+        let path_str = path_to_str(&track.path)?;
+        let album_key = (track.album.clone(), track.album_artist.clone());
+        let album_id = if let Some(&id) = album_cache.get(&album_key) {
+            id
+        } else {
+            insert_album.execute(params![&track.album, &track.album_artist])?;
+            let id: i64 = select_album
+                .query_row(params![&track.album, &track.album_artist], |row| row.get(0))?;
+            album_cache.insert(album_key, id);
+            id
+        };
+
+        let duration_ms = u64_to_i64(track.duration_ms);
+        let file_size = u64_to_i64(track.file_size);
+        let track_id: i64 = upsert_track.query_row(
+            params![
+                path_str,
+                &track.title,
+                &track.artist,
+                &track.album,
+                &track.album_artist,
+                album_id,
+                track.track_no.map(i64::from),
+                track.disc_no.map(i64::from),
+                track.year,
+                track.genre.as_deref(),
+                duration_ms,
+                file_size,
+                track.mtime,
+                track.cover.as_ref().map(CoverId::as_str),
+                track.mbid.as_deref(),
+            ],
+            |row| row.get(0),
+        )?;
+
+        ids.push(TrackId(track_id));
+    }
+
+    Ok(ids)
+}
+
+fn load_all_tracks_in_tx(conn: &Connection) -> Result<Vec<Track>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT id, path, title, artist, album, album_artist,
+                track_no, disc_no, year, genre, duration_ms, file_size, mtime, cover_id, mbid
+         FROM tracks
+         ORDER BY id",
+    )?;
+    let rows = stmt.query_map([], track_from_row)?;
+    let mut tracks = Vec::new();
+    for row in rows {
+        tracks.push(row?);
+    }
+    Ok(tracks)
+}
+
+fn load_music_folders_in_tx(conn: &Connection) -> Result<Vec<PathBuf>> {
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key = ?1",
+            params![MUSIC_FOLDERS_KEY],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(raw) = raw else {
+        return Ok(Vec::new());
+    };
+    let strings: Vec<String> = serde_json::from_str(&raw).map_err(|err| Error::InvalidSetting {
+        key: MUSIC_FOLDERS_KEY.to_owned(),
+        reason: err.to_string(),
+    })?;
+    Ok(strings.into_iter().map(PathBuf::from).collect())
+}
+
+fn trailing_two_components(path: &Path) -> Option<String> {
+    let normal: Vec<String> = path
+        .components()
+        .filter_map(|c| match c {
+            Component::Normal(os) => Some(os.to_string_lossy().into_owned()),
+            _ => None,
+        })
+        .collect();
+    if normal.len() >= 2 {
+        let len = normal.len();
+        Some(format!("{}/{}", normal[len - 2], normal[len - 1]))
+    } else {
+        None
+    }
+}
+
+fn relink_missing_entries_in_tx(
+    conn: &Connection,
+    entry_mbids: &HashMap<(i64, i64), String>,
+) -> Result<()> {
+    let missing: Vec<(i64, i64, String, String, String, String, u64)> = {
         let mut stmt = conn.prepare_cached(
-            "SELECT playlist_id, position, title, artist, album, duration_ms
+            "SELECT playlist_id, position, path, title, artist, album, duration_ms
              FROM playlist_entries
              WHERE track_id IS NULL",
         )?;
@@ -820,7 +959,8 @@ fn relink_remaining_missing_entries(
                 row.get(2)?,
                 row.get(3)?,
                 row.get(4)?,
-                i64_to_u64(row.get(5)?),
+                row.get(5)?,
+                i64_to_u64(row.get(6)?),
             ))
         })?;
         let mut out = Vec::new();
@@ -833,16 +973,12 @@ fn relink_remaining_missing_entries(
         return Ok(());
     }
 
-    let folded_tracks: Vec<(String, String, String)> = tracks
-        .iter()
-        .map(|t| {
-            (
-                crate::search::fold_for_search(&t.artist),
-                crate::search::fold_for_search(&t.title),
-                crate::search::fold_for_search(&t.album),
-            )
-        })
-        .collect();
+    let all_tracks = load_all_tracks_in_tx(conn)?;
+    if all_tracks.is_empty() {
+        return Ok(());
+    }
+    let music_folders = load_music_folders_in_tx(conn)?;
+    let mut matcher = LibraryMatcher::new(&all_tracks, &music_folders);
 
     let mut update = conn.prepare_cached(
         "UPDATE playlist_entries
@@ -850,41 +986,30 @@ fn relink_remaining_missing_entries(
          WHERE playlist_id = ?7 AND position = ?8 AND track_id IS NULL",
     )?;
 
-    for (pl_id, pos, title, artist, album, duration_ms) in missing {
-        let f_artist = crate::search::fold_for_search(&artist);
-        let f_title = crate::search::fold_for_search(&title);
-        if f_artist.is_empty() || f_title.is_empty() {
-            continue;
-        }
-        let f_album = crate::search::fold_for_search(&album);
+    for (pl_id, pos, path_str, title, artist, album, duration_ms) in missing {
+        let path = PathBuf::from(&path_str);
+        let relative_path =
+            compute_relative_path(&path, &music_folders).or_else(|| trailing_two_components(&path));
+        let candidate = WrennTrack {
+            path: path_str,
+            relative_path,
+            title,
+            artist,
+            album,
+            album_artist: None,
+            track_no: None,
+            duration_ms,
+            size: None,
+            fingerprint: None,
+            mbid: entry_mbids.get(&(pl_id, pos)).cloned(),
+        };
 
-        let mut best: Option<(usize, bool, u64)> = None;
-        for (idx, (t_artist, t_title, t_album)) in folded_tracks.iter().enumerate() {
-            if t_artist != &f_artist || t_title != &f_title {
-                continue;
-            }
-            let diff = tracks[idx].duration_ms.abs_diff(duration_ms);
-            if duration_ms > 0 && diff > 2_000 {
-                continue;
-            }
-            let album_match = !f_album.is_empty() && t_album == &f_album;
-            let better = match best {
-                None => true,
-                Some((_, best_alb, best_diff)) => {
-                    (album_match && !best_alb) || (album_match == best_alb && diff < best_diff)
-                }
-            };
-            if better {
-                best = Some((idx, album_match, diff));
-            }
-        }
-
-        if let Some((idx, _, _)) = best {
-            let track = &tracks[idx];
-            let path_str = path_to_str(&track.path)?;
+        if let Some((idx, _)) = matcher.match_wrenn_track(&candidate) {
+            let track = &all_tracks[idx];
+            let matched_path = path_to_str(&track.path)?;
             update.execute(params![
-                ids[idx].0,
-                path_str,
+                track.id.0,
+                matched_path,
                 &track.title,
                 &track.artist,
                 &track.album,

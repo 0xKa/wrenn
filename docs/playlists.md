@@ -107,9 +107,11 @@ totals.
   `track_id = NULL` and their metadata/path snapshot intact, and reported in
   `ImportReport { playlist_id, name, matched_by: MatchCounts, missing }`.
 - Missing entries render dimmed with a `MISSING` badge and are skipped when playing the playlist.
-- When a later scan indexes a matching audio file, `Library::upsert_covers_and_tracks` automatically
-  relinks `track_id IS NULL` entries (by exact path first, then by normalized artist + title within
-  ±2 s with album tie-breaking).
+- When a later scan indexes a matching audio file (or moves/renames a file inside a music folder),
+  `Library::commit_scan` (and `Library::upsert_covers_and_tracks`) automatically relinks
+  `track_id IS NULL` entries *after* both upserts and missing-file removals in the same SQLite
+  transaction, using the conservative matching rules (including MBIDs preserved from tracks removed
+  during that scan).
 
 ## M3U / M3U8 support
 

@@ -25,14 +25,15 @@ Tables:
 | `albums` | Stable album IDs keyed by `UNIQUE(title, album_artist)`. Orphaned rows are pruned when tracks move or are removed. |
 | `tracks` | Indexed audio files keyed by `UNIQUE(path)` with a foreign key to `albums(id)`, optional `covers(id)`, and optional `mbid` (MusicBrainz recording ID). Upserts use `ON CONFLICT(path) DO UPDATE` so `TrackId` stays stable across rescans. |
 | `playlists` | Playlist headers (`id`, `name`, `created_at`, `updated_at`). |
-| `playlist_entries` | Ordered entries (`(playlist_id, position)`). Stores a nullable `track_id` (`ON DELETE SET NULL`) plus a metadata snapshot (`path`, `title`, `artist`, `album`, `duration_ms`) so entries remain readable if their file disappears. Re-indexing a track re-links matching null entries automatically (by exact path first, then by normalized artist + title within ±2 s with album tie-breaking). |
+| `playlist_entries` | Ordered entries (`(playlist_id, position)`). Stores a nullable `track_id` (`ON DELETE SET NULL`) plus a metadata snapshot (`path`, `title`, `artist`, `album`, `duration_ms`) so entries remain readable if their file disappears. `Library::commit_scan` (and `upsert_covers_and_tracks`) automatically relink `track_id IS NULL` entries *after* both upserts and missing-file removals in the same transaction using Wrenn's conservative playlist matcher (exact path, configured-folder relative path, MBID captured from removed tracks, conservative ≥2-component suffix without metadata contradiction, and normalized artist + title within ±2 s with album tie-breaking). |
 | `settings` | Key/value strings. `music_folders` stores the configured root directories as a `serde_json` string array. |
 
-Batch writes (`upsert_tracks`, `upsert_covers_and_tracks`, `remove_missing_under`, `remove_folder`,
-playlist mutations) each run in a single transaction. `all_tracks()` loads the entire library in
-one query. `add_folder(root)` and `remove_folder(root)` manage `music_folders`; `remove_folder`
-also removes tracks stored under that folder that are not covered by any remaining folder while
-keeping playlist entries readable with `track_id = NULL`.
+Batch writes (`upsert_tracks`, `upsert_covers_and_tracks`, `commit_scan`, `remove_missing_under`,
+`remove_missing_under_excluding`, `remove_folder`, playlist mutations) each run in a single
+transaction. `all_tracks()` loads the entire library in one query. `add_folder(root)` and
+`remove_folder(root)` manage `music_folders`; `remove_folder` also removes tracks stored under that
+folder that are not covered by any remaining folder while keeping playlist entries readable with
+`track_id = NULL`.
 
 ## Scanner (`scanner`)
 
@@ -51,23 +52,33 @@ Scanning runs in three phases:
    desktop stays responsive. Cover hashing and folder-cover lookups are deduplicated per hash/folder
    via `OnceLock` so shared album art is decoded once, while distinct covers process in parallel.
    Progress callbacks are emitted on the calling thread via an `mpsc` channel as files finish.
-3. **Batched SQLite write:** newly indexed/updated tracks are sorted back into deterministic path
-   order and upserted with their covers in a single SQLite transaction, followed by removing
-   missing files under accessible roots.
+3. **Batched SQLite commit (`Library::commit_scan`):** newly indexed/updated tracks are sorted back
+   into deterministic path order, upserted with their covers, missing files under accessible roots
+   (excluding any skipped nested roots) are removed, and unlinked playlist entries (including those
+   whose files were moved or renamed in this scan) are relinked — all inside a single SQLite
+   transaction.
 
 ### Safety and incremental rules
 
-- **Missing roots are skipped safely:** if a root does not exist or is not a directory (such as an
-  unmounted drive), `scan` skips that root without deleting its tracks, records it in
-  `ScanReport::skipped_roots`, and still scans all other accessible roots.
+- **Missing roots (including nested roots) are skipped safely:** if a root does not exist or is not
+  a directory (such as an unmounted drive), `scan` skips that root without deleting its tracks,
+  records it in `ScanReport::skipped_roots`, and still scans all other accessible roots. Even when
+  an accessible parent root (e.g. `~/Music`) contains a skipped child root (e.g.
+  `~/Music/External`), missing-file cleanup excludes every skipped root so the unmounted child's
+  tracks are never deleted.
+- **Cooperative cancellation:** `scan_cancellable` checks an `AtomicBool` cancel flag between
+  walked entries, stat checks, and worker chunks, stopping promptly before phase 3 without writing
+  partial state to SQLite (`ScanReport::cancelled = true`).
 - **Unchanged files are skipped:** each file's `(file_size, mtime)` (with nanosecond `mtime`
   precision) is compared against the database. Matching files are counted as `unchanged` without
   re-reading tags.
 - **Corrupt or unreadable files never panic:** files that fail metadata inspection, tag parsing, or
   have neither tags nor audio properties are skipped and counted in `ScanReport::failed`.
-- **Deleted files are removed:** after upserting added/updated tracks in one transaction, tracks
-  stored under a scanned root that were not found on disk are removed using path-boundary matching
-  (`Path::starts_with`), not raw string prefixes.
+- **Deleted files are removed and moved/renamed files relink:** inside `Library::commit_scan`,
+  tracks stored under a scanned root (and not under any skipped root) that were not found on disk
+  are removed using path-boundary matching (`Path::starts_with`), not raw string prefixes, and
+  playlist relinking runs immediately afterward in the same transaction so moved or renamed files
+  stay linked instead of turning `MISSING`.
 
 ### Tag fallbacks
 

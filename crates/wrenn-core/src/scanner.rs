@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -68,6 +68,8 @@ pub struct ScanReport {
     /// Configured roots that were missing or not directories and were skipped without deleting
     /// their existing tracks.
     pub skipped_roots: Vec<PathBuf>,
+    /// `true` when the scan was stopped early via a cancellation flag before writing to SQLite.
+    pub cancelled: bool,
     /// Wall-clock time taken by the scan.
     pub elapsed: Duration,
 }
@@ -113,34 +115,53 @@ struct WorkOutput {
 ///
 /// Files whose `(file_size, mtime)` match the last scan are skipped without re-reading tags or
 /// spawning worker threads. Files that need tag reading and cover thumbnailing are processed in
-/// parallel across roughly half the machine's CPU cores, then written to SQLite in a single
-/// transaction. Unreadable or corrupt audio files are skipped and counted in [`ScanReport::failed`].
-/// Tracks previously indexed under an accessible root that are no longer present on disk are
+/// parallel across roughly half the machine's CPU cores, then written to SQLite (upserts,
+/// missing-file removals, and playlist relinking) in a single transaction. Unreadable or corrupt
+/// audio files are skipped and counted in [`ScanReport::failed`]. Tracks previously indexed under
+/// an accessible root (and not under a skipped nested root) that are no longer present on disk are
 /// removed.
 ///
 /// If a root is missing or not a directory (for example, an unmounted drive), that root is skipped
-/// without deleting its existing tracks, reported in [`ScanReport::skipped_roots`], and the
-/// remaining roots are still scanned.
+/// without deleting its existing tracks (even if a parent directory is also configured), reported
+/// in [`ScanReport::skipped_roots`], and the remaining roots are still scanned.
 pub fn scan(
     roots: &[PathBuf],
     lib: &mut Library,
     covers_dir: &Path,
+    progress: impl FnMut(ScanProgress),
+) -> Result<ScanReport> {
+    let never_cancel = AtomicBool::new(false);
+    scan_cancellable(roots, lib, covers_dir, &never_cancel, progress)
+}
+
+/// Like [`scan`], but cooperatively checks `cancel` between directory entries, files, and worker
+/// chunks so an in-progress scan stops promptly on shutdown without writing partial state to
+/// SQLite.
+pub fn scan_cancellable(
+    roots: &[PathBuf],
+    lib: &mut Library,
+    covers_dir: &Path,
+    cancel: &AtomicBool,
     mut progress: impl FnMut(ScanProgress),
 ) -> Result<ScanReport> {
     let started = Instant::now();
     fs::create_dir_all(covers_dir)?;
 
-    let mut accessible_roots = Vec::with_capacity(roots.len());
+    let mut accessible_roots: Vec<&Path> = Vec::with_capacity(roots.len());
     let mut skipped_roots = Vec::new();
     for root in roots {
         match fs::metadata(root) {
-            Ok(meta) if meta.is_dir() => accessible_roots.push(root),
+            Ok(meta) if meta.is_dir() => accessible_roots.push(root.as_path()),
             _ => skipped_roots.push(root.clone()),
         }
     }
 
+    if cancel.load(Ordering::Relaxed) {
+        return Ok(cancelled_report(skipped_roots, 0, 0, started.elapsed()));
+    }
+
     let mut existing_states: HashMap<PathBuf, FileState> = HashMap::new();
-    for root in &accessible_roots {
+    for &root in &accessible_roots {
         existing_states.extend(lib.track_states_under(root)?);
     }
 
@@ -149,8 +170,24 @@ pub fn scan(
     let mut seen_candidates = HashSet::new();
     let mut failed = 0usize;
 
-    for root in &accessible_roots {
+    for &root in &accessible_roots {
+        if cancel.load(Ordering::Relaxed) {
+            return Ok(cancelled_report(
+                skipped_roots,
+                0,
+                failed,
+                started.elapsed(),
+            ));
+        }
         for entry in WalkDir::new(root).follow_links(false) {
+            if cancel.load(Ordering::Relaxed) {
+                return Ok(cancelled_report(
+                    skipped_roots,
+                    0,
+                    failed,
+                    started.elapsed(),
+                ));
+            }
             let Ok(entry) = entry else {
                 failed += 1;
                 continue;
@@ -179,6 +216,14 @@ pub fn scan(
     // threads.
     let mut work_items = Vec::new();
     for (order, path) in candidates.into_iter().enumerate() {
+        if cancel.load(Ordering::Relaxed) {
+            return Ok(cancelled_report(
+                skipped_roots,
+                unchanged,
+                failed,
+                started.elapsed(),
+            ));
+        }
         let state = match read_file_state(&path) {
             Ok(state) => state,
             Err(_) => {
@@ -231,6 +276,14 @@ pub fn scan(
     let workers = scanner_worker_count(work_items.len());
     if workers <= 1 {
         for item in work_items {
+            if cancel.load(Ordering::Relaxed) {
+                return Ok(cancelled_report(
+                    skipped_roots,
+                    unchanged,
+                    failed,
+                    started.elapsed(),
+                ));
+            }
             let res = read_track(&item.path, item.state, &cover_cache);
             match res {
                 Ok(track) => {
@@ -269,12 +322,18 @@ pub fn scan(
                     .name(format!("wrenn-scan-{worker_id}"))
                     .spawn_scoped(scope, move || {
                         loop {
+                            if cancel.load(Ordering::Relaxed) {
+                                break;
+                            }
                             let start = next_ref.fetch_add(chunk_size, Ordering::Relaxed);
                             if start >= work_slice.len() {
                                 break;
                             }
                             let end = (start + chunk_size).min(work_slice.len());
                             for item in &work_slice[start..end] {
+                                if cancel.load(Ordering::Relaxed) {
+                                    break;
+                                }
                                 let result = read_track(&item.path, item.state, covers_ref);
                                 let _ = worker_tx.send(WorkOutput {
                                     order: item.order,
@@ -315,15 +374,26 @@ pub fn scan(
         indexed.sort_unstable_by_key(|(order, _)| *order);
     }
 
-    // Phase 3: single-transaction SQLite upsert + missing-file cleanup.
+    if cancel.load(Ordering::Relaxed) {
+        return Ok(cancelled_report(
+            skipped_roots,
+            unchanged,
+            failed,
+            started.elapsed(),
+        ));
+    }
+
+    // Phase 3: single-transaction SQLite upsert + missing-file cleanup (excluding skipped nested
+    // roots) + playlist relinking.
     let to_upsert: Vec<NewTrack> = indexed.into_iter().map(|(_, track)| track).collect();
     let covers = cover_cache.into_recorded_covers();
-    lib.upsert_covers_and_tracks(&covers, &to_upsert)?;
-
-    let mut removed = 0usize;
-    for root in &accessible_roots {
-        removed += lib.remove_missing_under(root, &seen_candidates)?;
-    }
+    let (_, removed) = lib.commit_scan(
+        &covers,
+        &to_upsert,
+        &accessible_roots,
+        &skipped_roots,
+        &seen_candidates,
+    )?;
 
     Ok(ScanReport {
         added,
@@ -332,8 +402,27 @@ pub fn scan(
         unchanged,
         failed,
         skipped_roots,
+        cancelled: false,
         elapsed: started.elapsed(),
     })
+}
+
+fn cancelled_report(
+    skipped_roots: Vec<PathBuf>,
+    unchanged: usize,
+    failed: usize,
+    elapsed: Duration,
+) -> ScanReport {
+    ScanReport {
+        added: 0,
+        updated: 0,
+        removed: 0,
+        unchanged,
+        failed,
+        skipped_roots,
+        cancelled: true,
+        elapsed,
+    }
 }
 
 fn read_file_state(path: &Path) -> std::io::Result<FileState> {
