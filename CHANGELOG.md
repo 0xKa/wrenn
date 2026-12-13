@@ -5,6 +5,8 @@ Wrenn, not how the code changed.
 
 ## Unreleased
 
+- Open local audio files, folders, and `.wrenn` / `.m3u` / `.m3u8` playlists directly from the file
+  manager or command line (positional paths and `file://` URLs).
 - Faster launch, lower memory usage when browsing large album cover grids, faster first scan of
   large music folders (parallelized tag reading and cover thumbnailing), and smoother sorting and
   scrolling on 50k-track libraries.

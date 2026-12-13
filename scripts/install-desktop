@@ -22,7 +22,7 @@ Usage: scripts/install-desktop [options]
 
 Options:
   --uninstall      Remove the installed binary, .desktop file, and icons
-  --prefix DIR     Install under DIR/bin and DIR/share (unless XDG_DATA_HOME is set)
+  --prefix DIR     Install under DIR/bin and DIR/share
   --no-build       Skip `cargo build --release -p wrenn` and install an existing binary
   --bin PATH       Install the binary at PATH (implies --no-build)
   -h, --help       Show this help text
@@ -70,7 +70,7 @@ done
 
 if [[ -n "$prefix" ]]; then
   bin_dir="$prefix/bin"
-  data_dir="${XDG_DATA_HOME:-$prefix/share}"
+  data_dir="$prefix/share"
 else
   bin_dir="$HOME/.local/bin"
   data_dir="${XDG_DATA_HOME:-$HOME/.local/share}"

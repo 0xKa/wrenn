@@ -97,10 +97,22 @@ We also checked Rune at pinned revision `384de28`:
 - Headless, `--scene`, `--snap`, and test runs set `BackendConfig::media_controls = false` so they
   never register on the user's session bus.
 
-## Linux desktop entry and install script
+## Linux desktop entry, CLI file opening, and install script
 
 - **`packaging/linux/dev.wrenn.Wrenn.desktop`:** freedesktop desktop entry matching `APP_ID`
-  (`dev.wrenn.Wrenn`), validated with `desktop-file-validate`.
+  (`dev.wrenn.Wrenn`), validated with `desktop-file-validate`. Launches `Exec=wrenn %U` for audio
+  files and `.m3u`/`.m3u8` playlists.
+- **Opening files and `file://` URLs from CLI / file manager (`crates/wrenn/src/paths.rs`,
+  `state.rs`):** positional filesystem paths and percent-encoded `file://` URLs passed via
+  `rune::extra_args()` are handled once the library loads:
+  - Supported audio files are queued in argument order and played immediately if already indexed;
+    for files not yet in the library, Wrenn adds their parent folder(s) to the library, scans them,
+    and starts playback as soon as indexing finishes.
+  - `.wrenn`, `.m3u`, and `.m3u8` files are imported as playlists.
+  - Directory arguments are added as music folders and scanned.
+  - **Future work:** single-instance forwarding (sending files from a second launch to an
+    already-running Wrenn window over D-Bus/IPC) is not implemented yet; launching Wrenn with files
+    currently opens a new window.
 - **`scripts/install-desktop`:** builds a release binary (`nice -n 19 cargo build --release -p
   wrenn -j 4`) and installs:
   - `~/.local/bin/wrenn`
@@ -115,7 +127,7 @@ Supported flags:
 ```sh
 scripts/install-desktop                  # build release and install to ~/.local
 scripts/install-desktop --uninstall      # remove binary, .desktop entry, and icons
-scripts/install-desktop --prefix DIR     # install under DIR/bin and DIR/share
+scripts/install-desktop --prefix DIR     # install/uninstall strictly under DIR/bin and DIR/share (ignoring XDG_DATA_HOME)
 scripts/install-desktop --no-build       # skip cargo build and install an existing binary
 scripts/install-desktop --bin PATH       # install a specific binary (implies --no-build)
 ```

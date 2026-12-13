@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use rune::{App, AppSpec, ImageCache, Key, KeyEvent, PointerPress, TextEdit, Tx};
 use wrenn_core::{AlbumId, PlaylistId, Repeat};
 
-use paths::{DataPaths, parse_data_dir_arg};
+use paths::{DataPaths, parse_data_dir_arg, parse_launch_paths};
 use state::{ScanStatus, State, View};
 use worker::{AudioBackendMode, BackendConfig};
 
@@ -80,6 +80,7 @@ fn main() {
 
     let extra = rune::extra_args();
     let explicit_data_dir = parse_data_dir_arg(extra);
+    let launch_paths = parse_launch_paths(extra);
     let headless = rune::is_headless();
 
     if !headless && let Err(err) = rune::set_app_icon(APP_ICON_PNG) {
@@ -102,6 +103,7 @@ fn main() {
                 audio,
                 media_controls: !headless,
             })
+            .with_launch_paths(launch_paths.clone())
         } else if headless {
             // Headless runs without `--data-dir` stay on deterministic demo data and never touch
             // the user's real data directory, audio device, or session bus.
@@ -112,6 +114,7 @@ fn main() {
                 audio: AudioBackendMode::System,
                 media_controls: true,
             })
+            .with_launch_paths(launch_paths.clone())
         }
     })
     .on_key_capture(on_key)
@@ -2523,5 +2526,175 @@ mod tests {
         rt.state.flush_on_quit();
         let lib = Library::open(&paths.db_path).unwrap();
         assert_eq!(lib.playlists().unwrap()[0].name, "Renamed During Scan");
+    }
+
+    #[test]
+    fn launch_paths_play_audio_files_and_import_playlists() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        let music_dir = tmp.path().join("album");
+        copy_dir_recursive(&fixtures_dir().join("tagged"), &music_dir);
+        let sunrise_path = music_dir.join("01-sunrise.flac");
+        let cafe_path = music_dir.join("02-cafe.mp3");
+
+        let wrenn_path = tmp.path().join("launch-mix.wrenn");
+        let wrenn_json = format!(
+            r#"{{
+                "format": "wrenn-playlist",
+                "version": 1,
+                "name": "Launch Mix",
+                "tracks": [
+                    {{
+                        "path": "{}",
+                        "title": "Sunrise",
+                        "artist": "The Wrens",
+                        "album": "Morning Songs",
+                        "duration_ms": 300
+                    }}
+                ]
+            }}"#,
+            sunrise_path.display()
+        );
+        fs::write(&wrenn_path, wrenn_json).unwrap();
+
+        let paths = DataPaths::from_data_dir(&data_dir);
+        let fake = FakePlayer::default();
+        let mut state = State::for_backend(BackendConfig {
+            paths: paths.clone(),
+            audio: AudioBackendMode::Disabled,
+            media_controls: false,
+        })
+        .with_launch_paths(vec![cafe_path.clone(), sunrise_path.clone(), wrenn_path]);
+        state.set_player(Box::new(fake.clone()));
+
+        let mut rt = headless_rt(state);
+        // Opening audio files outside configured folders adds their parent folder, scans it,
+        // queues and plays them in argument order, and imports the `.wrenn` playlist too.
+        wait_until(&mut rt, Duration::from_secs(5), |s| {
+            !s.loading
+                && s.scan_progress.is_none()
+                && s.tracks.len() == 2
+                && s.playing
+                && s.playlists.len() == 1
+        });
+
+        let cur = rt
+            .state
+            .current_track
+            .and_then(|id| rt.state.track(id))
+            .unwrap();
+        assert_eq!(cur.path, cafe_path);
+        assert_eq!(rt.state.queue.len(), 2);
+        let second_id = rt.state.queue.items()[1];
+        assert_eq!(rt.state.track(second_id).unwrap().path, sunrise_path);
+        assert_eq!(rt.state.playlists[0].name, "Launch Mix");
+        let cmds = fake.take_commands();
+        assert!(cmds.iter().any(|cmd| matches!(
+            cmd,
+            PlayerCommand::Load { path, start_paused: false, .. } if *path == cafe_path
+        )));
+
+        rt.state.flush_on_quit();
+
+        // Second launch when files are already indexed plays immediately on LibraryLoaded without
+        // waiting for a rescan.
+        let fake2 = FakePlayer::default();
+        let mut state2 = State::for_backend(BackendConfig {
+            paths,
+            audio: AudioBackendMode::Disabled,
+            media_controls: false,
+        })
+        .with_launch_paths(vec![sunrise_path.clone()]);
+        state2.set_player(Box::new(fake2.clone()));
+
+        let mut rt2 = headless_rt(state2);
+        wait_until(&mut rt2, Duration::from_secs(5), |s| {
+            !s.loading && s.playing
+        });
+        let cur2 = rt2
+            .state
+            .current_track
+            .and_then(|id| rt2.state.track(id))
+            .unwrap();
+        assert_eq!(cur2.path, sunrise_path);
+        assert!(fake2.take_commands().iter().any(|cmd| matches!(
+            cmd,
+            PlayerCommand::Load { path, start_paused: false, .. } if *path == sunrise_path
+        )));
+
+        rt2.state.flush_on_quit();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn install_desktop_prefix_ignores_xdg_data_home() {
+        let tmp = tempfile::tempdir().unwrap();
+        let prefix = tmp.path().join("prefix");
+        let xdg_data = tmp.path().join("real-xdg-data");
+        fs::create_dir_all(&xdg_data).unwrap();
+        let dummy_bin = tmp.path().join("dummy-wrenn");
+        fs::write(&dummy_bin, "#!/bin/sh\nexit 0\n").unwrap();
+
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/install-desktop");
+
+        let install = std::process::Command::new(&script)
+            .args([
+                "--prefix",
+                prefix.to_str().unwrap(),
+                "--bin",
+                dummy_bin.to_str().unwrap(),
+            ])
+            .env("XDG_DATA_HOME", &xdg_data)
+            .output()
+            .unwrap();
+        assert!(
+            install.status.success(),
+            "install-desktop failed: {}",
+            String::from_utf8_lossy(&install.stderr)
+        );
+
+        assert!(prefix.join("bin/wrenn").is_file());
+        assert!(
+            prefix
+                .join("share/applications/dev.wrenn.Wrenn.desktop")
+                .is_file()
+        );
+        assert!(
+            prefix
+                .join("share/icons/hicolor/256x256/apps/dev.wrenn.Wrenn.png")
+                .is_file()
+        );
+        assert!(
+            fs::read_dir(&xdg_data).unwrap().next().is_none(),
+            "--prefix must never write into XDG_DATA_HOME"
+        );
+
+        // Place a sentinel file in XDG_DATA_HOME to verify --uninstall --prefix does not touch it.
+        let sentinel_dir = xdg_data.join("applications");
+        fs::create_dir_all(&sentinel_dir).unwrap();
+        let sentinel = sentinel_dir.join("dev.wrenn.Wrenn.desktop");
+        fs::write(&sentinel, "keep-me").unwrap();
+
+        let uninstall = std::process::Command::new(&script)
+            .args(["--uninstall", "--prefix", prefix.to_str().unwrap()])
+            .env("XDG_DATA_HOME", &xdg_data)
+            .output()
+            .unwrap();
+        assert!(
+            uninstall.status.success(),
+            "install-desktop --uninstall failed: {}",
+            String::from_utf8_lossy(&uninstall.stderr)
+        );
+
+        assert!(!prefix.join("bin/wrenn").exists());
+        assert!(
+            !prefix
+                .join("share/applications/dev.wrenn.Wrenn.desktop")
+                .exists()
+        );
+        assert!(
+            sentinel.is_file(),
+            "--uninstall --prefix must not delete files from XDG_DATA_HOME"
+        );
     }
 }

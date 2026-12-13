@@ -12,7 +12,7 @@ use wrenn_audio::{Player, PlayerEvent};
 use wrenn_core::{
     Album, AlbumId, Artist, CoverId, ImportReport, NewPlaylistEntry, Playlist, PlaylistEntry,
     PlaylistId, Queue, Repeat, SearchIndex, Track, TrackId, TrackSortColumn, fold_for_search,
-    is_supported_playlist_path, sort_track_indices,
+    is_supported_audio_path, is_supported_playlist_path, sort_track_indices,
 };
 use wrenn_platform::{
     ControlEvent, MediaControls, Metadata as MediaMetadata, Playback as MediaPlayback,
@@ -284,6 +284,13 @@ pub struct State {
     /// so stale `ScanFinished`, `FoldersUpdated`, or earlier `PlaylistsUpdated` snapshots never
     /// revert in-flight optimistic playlist edits.
     playlist_seq: u64,
+    /// Positional paths / `file://` URLs passed on launch, dispatched once `LibraryLoaded` arrives.
+    pending_launch_paths: Vec<PathBuf>,
+    /// Launch audio file paths waiting to be queued & played once indexed.
+    pending_launch_audio: Vec<PathBuf>,
+    /// Parent folders added on launch for unindexed audio files; we wait until they are scanned
+    /// before giving up on resolving `pending_launch_audio`.
+    pending_launch_wait_folders: Vec<PathBuf>,
     last_window_title: String,
 
     // Chrome, overlays & theme state
@@ -407,6 +414,9 @@ impl State {
             persist_dirty: false,
             persist_due_at: None,
             playlist_seq: 0,
+            pending_launch_paths: Vec::new(),
+            pending_launch_audio: Vec::new(),
+            pending_launch_wait_folders: Vec::new(),
             last_window_title: "Wrenn".to_owned(),
             dark_override: None,
             narrow_rail_expanded: false,
@@ -441,6 +451,13 @@ impl State {
         s.covers_dir = Some(config.paths.covers_dir.clone());
         s.backend_config = Some(config);
         s
+    }
+
+    /// Queues positional file/folder paths (e.g. from CLI arguments or `.desktop` `%U`) to be
+    /// opened once the library finishes loading.
+    pub fn with_launch_paths(mut self, paths: Vec<PathBuf>) -> Self {
+        self.pending_launch_paths = paths;
+        self
     }
 
     /// Constructs state preloaded with the deterministic 10k-track demo library.
@@ -592,7 +609,7 @@ impl State {
     }
 
     /// Applies the initial library snapshot loaded from SQLite and restores persisted playback
-    /// state paused at the saved position.
+    /// state paused at the saved position (unless audio files were passed on launch).
     pub fn apply_library_loaded(
         &mut self,
         snapshot: LibrarySnapshot,
@@ -601,7 +618,124 @@ impl State {
         self.loading = false;
         self.music_folders = snapshot.folders;
         self.apply_prepared_library(snapshot.prepared);
-        self.restore_playback(persisted);
+
+        let launch = std::mem::take(&mut self.pending_launch_paths);
+        if launch.is_empty() {
+            self.restore_playback(persisted);
+            return;
+        }
+
+        let mut playlist_files = Vec::new();
+        let mut audio_files = Vec::new();
+        let mut folder_paths = Vec::new();
+        for path in launch {
+            if is_supported_playlist_path(&path) {
+                playlist_files.push(path);
+            } else if is_supported_audio_path(&path) {
+                audio_files.push(path);
+            } else if path.is_dir() {
+                folder_paths.push(path);
+            }
+        }
+
+        if audio_files.is_empty() {
+            self.restore_playback(persisted);
+        } else {
+            self.restore_playback_inner(persisted, false);
+        }
+
+        for pl_path in playlist_files {
+            self.request_import_playlist(pl_path);
+        }
+        if !folder_paths.is_empty() {
+            self.add_music_folders(folder_paths);
+        }
+
+        if !audio_files.is_empty() {
+            self.pending_launch_audio = audio_files;
+            self.try_resolve_launch_audio(true);
+        }
+    }
+
+    fn resolve_track_id_for_path(&self, path: &Path) -> Option<TrackId> {
+        if let Some(tr) = self.tracks.iter().find(|t| t.path == path) {
+            return Some(tr.id);
+        }
+        let canon = std::fs::canonicalize(path).ok()?;
+        self.tracks
+            .iter()
+            .find(|t| std::fs::canonicalize(&t.path).ok().as_deref() == Some(canon.as_path()))
+            .map(|t| t.id)
+    }
+
+    fn try_resolve_launch_audio(&mut self, on_initial_load: bool) {
+        if self.pending_launch_audio.is_empty() {
+            return;
+        }
+        let mut resolved = Vec::with_capacity(self.pending_launch_audio.len());
+        let mut unresolved = Vec::new();
+        for path in &self.pending_launch_audio {
+            if let Some(tid) = self.resolve_track_id_for_path(path) {
+                resolved.push(tid);
+            } else {
+                unresolved.push(path.clone());
+            }
+        }
+
+        if unresolved.is_empty() {
+            self.pending_launch_audio.clear();
+            self.pending_launch_wait_folders.clear();
+            if !resolved.is_empty() {
+                self.replace_queue(resolved, 0);
+            }
+            return;
+        }
+
+        if on_initial_load {
+            let mut missing_folders = Vec::new();
+            for path in &unresolved {
+                if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty())
+                    && !self.music_folders.iter().any(|f| path.starts_with(f))
+                    && !missing_folders.iter().any(|f| f == parent)
+                {
+                    missing_folders.push(parent.to_path_buf());
+                }
+            }
+            if !missing_folders.is_empty() {
+                self.pending_launch_wait_folders = missing_folders.clone();
+                self.add_music_folders(missing_folders);
+                return;
+            }
+            // If all unresolved files are already under configured folders, the startup scan is
+            // already running on `wrenn-library` and will emit `ScanFinished` shortly.
+            if !self.music_folders.is_empty() {
+                return;
+            }
+        } else if !self.pending_launch_wait_folders.is_empty()
+            && !self
+                .pending_launch_wait_folders
+                .iter()
+                .all(|f| self.music_folders.contains(f))
+        {
+            // A pre-existing startup scan finished before `AddFolders` ran; wait for the scan
+            // triggered by `AddFolders`.
+            return;
+        }
+
+        // Scan finished: play whatever could be indexed, or show a clear error toast.
+        let first_missing = unresolved.first().cloned();
+        self.pending_launch_audio.clear();
+        self.pending_launch_wait_folders.clear();
+        if !resolved.is_empty() {
+            self.replace_queue(resolved, 0);
+        } else if let Some(path) = first_missing {
+            let name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .filter(|n| !n.is_empty())
+                .unwrap_or("audio file");
+            self.show_toast(format!("Couldn't open {name}"), true);
+        }
     }
 
     /// Refreshes library data after a background scan or folder change while preserving selection,
@@ -704,6 +838,10 @@ impl State {
     /// the saved track paused at its saved position. Does not initialize `libmpv` until a track is
     /// actually loaded or playback starts.
     pub fn restore_playback(&mut self, pb: PersistedPlayback) {
+        self.restore_playback_inner(pb, true);
+    }
+
+    fn restore_playback_inner(&mut self, pb: PersistedPlayback, load_queue: bool) {
         self.consecutive_errors = 0;
         self.volume = pb.volume.min(100);
         self.muted = pb.muted;
@@ -714,6 +852,10 @@ impl State {
 
         self.queue.set_repeat(pb.repeat);
         self.queue.set_shuffle(pb.shuffle);
+
+        if !load_queue {
+            return;
+        }
 
         // Keep only queue items that still exist in the library, remapping `current_index`.
         let mut surviving = Vec::with_capacity(pb.queue.len());
@@ -2271,6 +2413,9 @@ impl State {
                     if let Some(snapshot) = snapshot {
                         let preserve_playlists = playlist_seq < self.playlist_seq;
                         self.refresh_library_inner(snapshot, preserve_playlists);
+                    }
+                    if !self.pending_launch_audio.is_empty() {
+                        self.try_resolve_launch_audio(false);
                     }
                     if let Some(first_skipped) = report.skipped_roots.first() {
                         let msg = if report.skipped_roots.len() == 1 {
