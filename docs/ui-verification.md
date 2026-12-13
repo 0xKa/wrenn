@@ -57,6 +57,7 @@ Current scenes in `SCENES`:
 | `playlist-delete-confirm` | Playlists tab with the delete confirmation popover open on "Late Night Paper" (follows `--theme`) |
 | `menu` | Songs tab with track right-click context menu open |
 | `empty` | Empty library state with paper wren and "Add music folder" button (follows `--theme`) |
+| `empty-with-playlists` | Empty library with an imported playlist: normal paper-sheets shell, inline empty prompt inside Songs tab, and visible Playlists tab (follows `--theme`) |
 | `empty-queue` | Library loaded with nothing playing and empty queue (verifies wrapped hint text) |
 | `paused` | Same as `library`, paused (Play icon shown) |
 | `folders` | Songs tab with the desk Music folders popover open (follows `--theme`) |

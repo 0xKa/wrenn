@@ -319,7 +319,7 @@ pub fn generate() -> DemoLibrary {
     for tr in &tracks {
         if let Some(&a_i) = album_map.get(&(tr.album.clone(), tr.album_artist.clone())) {
             album_counts[a_i] += 1;
-            album_durs[a_i] += tr.duration_ms;
+            album_durs[a_i] = album_durs[a_i].saturating_add(tr.duration_ms);
         }
         *artist_track_counts.entry(tr.artist.clone()).or_insert(0) += 1;
     }

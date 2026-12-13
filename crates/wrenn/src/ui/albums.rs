@@ -15,17 +15,18 @@ const TILE: f32 = 176.0;
 
 pub fn grid(s: &State, t: &Tokens, avail_w: f32) -> El {
     if s.visible_albums.is_empty() {
+        let label = if s.albums.is_empty() && s.search.text.trim().is_empty() {
+            "No albums yet"
+        } else {
+            "No matching albums"
+        };
         return col()
             .key("albums-empty")
             .w_full()
             .grow(1.0)
             .min_h(0.0)
             .center()
-            .child(
-                text("No matching albums")
-                    .font(theme::BODY_MEDIUM)
-                    .color(t.muted),
-            );
+            .child(text(label).font(theme::BODY_MEDIUM).color(t.muted));
     }
 
     let compact = avail_w < 440.0;

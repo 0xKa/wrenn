@@ -10,17 +10,18 @@ use crate::theme::{self, Tokens};
 
 pub fn list(s: &State, t: &Tokens) -> El {
     if s.visible_artists.is_empty() {
+        let label = if s.artists.is_empty() && s.search.text.trim().is_empty() {
+            "No artists yet"
+        } else {
+            "No matching artists"
+        };
         return col()
             .key("artists-empty")
             .w_full()
             .grow(1.0)
             .min_h(0.0)
             .center()
-            .child(
-                text("No matching artists")
-                    .font(theme::BODY_MEDIUM)
-                    .color(t.muted),
-            );
+            .child(text(label).font(theme::BODY_MEDIUM).color(t.muted));
     }
 
     let tk = *t;

@@ -556,7 +556,9 @@ pub fn detail(
     let playlist_name = s
         .playlist(pid)
         .map_or("Playlist".to_owned(), |p| p.name.clone());
-    let total_ms: u64 = entries.iter().map(|e| e.duration_ms).sum();
+    let total_ms: u64 = entries
+        .iter()
+        .fold(0u64, |acc, e| acc.saturating_add(e.duration_ms));
     let missing_count = entries.iter().filter(|e| e.is_missing()).count();
     let missing_part = if missing_count > 0 {
         format!(" · {missing_count} missing")

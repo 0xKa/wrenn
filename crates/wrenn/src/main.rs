@@ -46,6 +46,7 @@ pub const SCENES: &[Scene] = &[
     ("playlist-delete-confirm", scene_playlist_delete_confirm),
     ("menu", scene_menu),
     ("empty", scene_empty),
+    ("empty-with-playlists", scene_empty_with_playlists),
     ("empty-queue", scene_empty_queue),
     ("paused", scene_paused),
     ("folders", scene_folders),
@@ -281,6 +282,51 @@ fn scene_menu(s: &mut State) {
 
 fn scene_empty(s: &mut State) {
     *s = State::empty();
+}
+
+fn scene_empty_with_playlists(s: &mut State) {
+    use std::collections::HashMap;
+    use wrenn_core::{Playlist, PlaylistEntry};
+
+    let pid = PlaylistId(1);
+    let playlists = vec![Playlist {
+        id: pid,
+        name: "Late Night Paper".to_owned(),
+        created_at: 1_760_000_000,
+        updated_at: 1_760_000_000,
+        track_count: 2,
+    }];
+    let mut playlist_entries = HashMap::new();
+    playlist_entries.insert(
+        pid,
+        vec![
+            PlaylistEntry {
+                position: 0,
+                track_id: None,
+                path: PathBuf::from("/music/Harbor/01-paper-boats.flac"),
+                title: "Paper Boats".to_owned(),
+                artist: "The Lanterns".to_owned(),
+                album: "Harbor".to_owned(),
+                duration_ms: 227_000,
+            },
+            PlaylistEntry {
+                position: 1,
+                track_id: None,
+                path: PathBuf::from("/music/Satellites/03-slow-orbit.flac"),
+                title: "Slow Orbit".to_owned(),
+                artist: "Mika Rhee".to_owned(),
+                album: "Satellites".to_owned(),
+                duration_ms: 303_000,
+            },
+        ],
+    );
+    *s = State::with_library(
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        playlists,
+        playlist_entries,
+    );
 }
 
 fn scene_empty_queue(s: &mut State) {
@@ -2696,5 +2742,59 @@ mod tests {
             sentinel.is_file(),
             "--uninstall --prefix must not delete files from XDG_DATA_HOME"
         );
+    }
+
+    #[test]
+    fn playlist_detail_saturates_huge_durations_without_panicking() {
+        use std::collections::HashMap;
+        use wrenn_core::{Playlist, PlaylistEntry};
+
+        let pid = PlaylistId(1);
+        let playlists = vec![Playlist {
+            id: pid,
+            name: "Crafted Huge".to_owned(),
+            created_at: 0,
+            updated_at: 0,
+            track_count: 3,
+        }];
+        let mut entries = HashMap::new();
+        entries.insert(
+            pid,
+            (0..3)
+                .map(|pos| PlaylistEntry {
+                    position: pos,
+                    track_id: None,
+                    path: PathBuf::from(format!("/gone/{pos}.flac")),
+                    title: format!("Huge {pos}"),
+                    artist: "Artist".to_owned(),
+                    album: "Album".to_owned(),
+                    duration_ms: i64::MAX as u64,
+                })
+                .collect(),
+        );
+        let mut s = State::with_library(Vec::new(), Vec::new(), Vec::new(), playlists, entries);
+        s.set_view(View::Playlist(pid));
+        let mut rt = headless_rt(s);
+        rt.frame(0.05);
+        assert!(rt.find("playlist-header").is_some());
+    }
+
+    #[test]
+    fn empty_library_with_playlists_shows_normal_shell_and_playlists_tab() {
+        let mut s = State::empty();
+        scene_empty_with_playlists(&mut s);
+        let mut rt = headless_rt(s);
+
+        // Songs tab shows the inline empty prompt while the folder tabs (including Playlists)
+        // stay visible.
+        assert!(rt.find("tracks-empty-library").is_some());
+        assert!(rt.find("add-folder").is_some());
+        assert!(rt.find("tab-playlists").is_some());
+
+        // Clicking Playlists opens the Playlists tab showing the imported playlist.
+        rt.click("tab-playlists");
+        rt.frame(0.05);
+        assert_eq!(rt.state.view, View::Playlists);
+        assert!(rt.find("pl-open-1").is_some());
     }
 }

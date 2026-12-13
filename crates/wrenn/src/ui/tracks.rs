@@ -22,6 +22,9 @@ pub fn table(
     compact_cols: bool,
     layer: &mut Vec<El>,
 ) -> El {
+    if s.tracks.is_empty() {
+        return super::empty::inline_prompt(s, t);
+    }
     if s.visible_tracks.is_empty() && !s.search.text.trim().is_empty() {
         return empty_search(t);
     }
@@ -196,6 +199,9 @@ pub fn table(
 /// Compact two-line virtualized track list used in small windows (< 680 px).
 /// Shares `s.table` selection so resizing across breakpoints preserves the selected track.
 pub fn compact_list(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> El {
+    if s.tracks.is_empty() {
+        return super::empty::inline_prompt(s, t);
+    }
     if s.visible_tracks.is_empty() && !s.search.text.trim().is_empty() {
         return empty_search(t);
     }

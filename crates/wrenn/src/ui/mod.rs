@@ -72,7 +72,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         LayoutMode::Small => 16.0,
     };
 
-    let main_area = if s.tracks.is_empty() {
+    let main_area = if s.loading || (s.tracks.is_empty() && s.playlists.is_empty()) {
         empty::view(s, &t, win_w)
     } else {
         match mode {
