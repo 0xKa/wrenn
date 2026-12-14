@@ -33,9 +33,6 @@ not how the code changed. That section becomes the GitHub release notes.
 
 ## Steps
 
-The `release-wrenn` agent skill runs all of these steps, including the push, and then watches the
-release workflow. By hand:
-
 1. **Check main is ready:** `scripts/release preflight <version>`. It is read-only. It checks that
    you are on a clean `main` equal to `origin/main`, that CI passed on that commit, that the version
    is higher than the last tag and not lower than `Cargo.toml`, that the tag and GitHub release
