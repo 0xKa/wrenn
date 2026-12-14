@@ -1,10 +1,13 @@
 # Changelog
 
 All notable changes to Wrenn are listed here. Each entry describes what changed for someone using
-Wrenn, not how the code changed.
+Wrenn, not how the code changed. Released versions group their entries under Added, Changed, Fixed
+and Removed. See docs/releasing.md.
 
 ## Unreleased
 
+- `wrenn --version` prints the version, and for builds that aren't a tagged release, the commit
+  they were built from.
 - Open local audio files, folders, and `.wrenn` / `.m3u` / `.m3u8` playlists directly from the file
   manager or command line (positional paths and `file://` URLs).
 - Faster launch, lower memory usage when browsing large album cover grids, faster first scan of

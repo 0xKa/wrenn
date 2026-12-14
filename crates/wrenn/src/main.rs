@@ -7,6 +7,7 @@ mod persistence;
 mod state;
 mod theme;
 mod ui;
+mod version;
 mod worker;
 
 use std::path::PathBuf;
@@ -80,6 +81,10 @@ fn main() {
     rune::set_app_id(APP_ID);
 
     let extra = rune::extra_args();
+    if version::wants_version(extra) {
+        println!("{}", version::version_line());
+        return;
+    }
     let explicit_data_dir = parse_data_dir_arg(extra);
     let launch_paths = parse_launch_paths(extra);
     let headless = rune::is_headless();
