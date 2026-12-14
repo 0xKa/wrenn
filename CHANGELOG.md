@@ -6,6 +6,10 @@ and Removed. See docs/releasing.md.
 
 ## Unreleased
 
+None.
+
+## 0.1.0 - 2026-12-14
+
 ### Added
 
 - Add music folders with the folder picker or by dropping them on the window. Wrenn scans them in
