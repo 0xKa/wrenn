@@ -54,7 +54,15 @@ Gapless playback relies on keeping **at most two entries** in mpv's internal pla
    for `A`** before appending `B` via `loadfile B append`. This guarantees that if `A` fails to
    open, mpv's playlist contains only `[A]` and mpv cannot auto-advance to `B` behind the caller's
    back. Once `A` is loaded, `set_next(Some(C))` or `set_next(None)` immediately trims any extra
-   playlist entries without interrupting `A` and optionally appends `C`.
+   playlist entries without interrupting `A` and optionally appends `C`. If a short `A` has
+   already reached EOF by the time the player thread gets there (`playlist-pos` is -1 while
+   `idle=yes` keeps the finished entry), `B` is **not** appended, because an `append` to an idle
+   mpv never starts. It stays queued, and the `idle-active` EOF handler starts it with
+   `loadfile B replace` and emits `TrackAdvanced` (or `Error { next_track: true }`) as usual.
+   The same handler covers an appended `B` that mpv never starts: when `B` can't be opened,
+   `prefetch-playlist` makes mpv skip it and go idle with no `StartFile` and no `EndFile` error.
+   Any next track still queued when mpv goes idle is therefore started explicitly, so a broken `B`
+   reports `Error { next_track: true }` instead of a silent `Ended`.
 3. If `seek(ms)` arrives while `A` is still opening (before `Event::FileLoaded`), `MpvPlayer`
    stores `pending_seek_ms` (coalescing multiple seeks) and runs `seek` automatically on
    `FileLoaded`, avoiding spurious `seek` errors.
@@ -70,8 +78,9 @@ Gapless playback relies on keeping **at most two entries** in mpv's internal pla
    exactly once (respecting whether playback was playing or paused).
 
 `loadfile` is always invoked with two arguments (`[path, "replace"]` or `[path, "append"]`) so it
-stays compatible across both older libmpv (2.2 / mpv 0.37 on Ubuntu 24.04 CI) and newer libmpv
-(2.5 / mpv 0.41 on Fedora, where the third argument became `insert-index`).
+stays compatible across both older libmpv (2.2 / mpv 0.37, as on Ubuntu 24.04) and newer libmpv
+(2.5 / mpv 0.41 on Fedora and on the Ubuntu 26.04 CI runner, where the third argument became
+`insert-index`).
 
 ## mpv options and backend notes
 

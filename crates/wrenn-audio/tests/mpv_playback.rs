@@ -168,7 +168,10 @@ fn load_plays_to_ended_with_sane_duration() {
 fn set_next_advances_gaplessly_then_ends() {
     let (player, rx) = headless_player();
     let track_a = core_fixture("tagged/01-sunrise.flac");
-    let track_b = core_fixture("tagged/02-cafe.mp3");
+    // Track B must be long enough for the test to queue track C after `TrackAdvanced` arrives.
+    // With a 300 ms fixture, the null audio output's buffer and gapless decode-ahead can finish B
+    // before `set_next(C)` reaches the player on a busy machine, which correctly ends playback.
+    let track_b = audio_fixture("tone-3s.ogg");
     let track_c = core_fixture("untagged/plain-tone.wav");
 
     player.load(&track_a, false, 1);

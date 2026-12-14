@@ -496,14 +496,10 @@ impl BackendState {
         let pos = mpv.get_property::<i64>("playlist-pos").unwrap_or(-1);
 
         // Keep only the active entry in mpv's playlist (at most 2 entries total: current + next).
-        let keep_idx = if pos >= 0 && pos < count {
-            pos
-        } else if count > 0 {
-            0
-        } else {
-            // The current track already reached EOF in mpv before `FileLoaded` was processed;
-            // keep `self.next_path` queued (`next_appended = false`) so the `idle-active` EOF
-            // handler can still advance to it cleanly.
+        let Some(keep_idx) = active_playlist_index(pos, count) else {
+            // The current track already reached EOF in mpv before this event was processed. Keep
+            // `self.next_path` queued (`next_appended = false`) so the `idle-active` EOF handler
+            // starts it with `start_deferred_next`.
             self.next_appended = false;
             return;
         };
@@ -824,9 +820,13 @@ impl BackendState {
             }
             (PROP_IDLE_ACTIVE, PropertyData::Flag(true)) if self.pending_eof => {
                 self.pending_eof = false;
-                if !self.next_appended
-                    && let Some(next_path) = self.next_path.take()
-                {
+                // A next track is still queued, but mpv went idle without a `StartFile` for it
+                // (which would have cleared `pending_eof` and taken `next_path`). Either it was
+                // never appended because the current track ended first, or mpv skipped the
+                // appended entry after its `prefetch-playlist` open failed, with no `EndFile`
+                // error. Start it explicitly, so a broken file still reports
+                // `Error { next_track: true }` instead of a silent `Ended`.
+                if let Some(next_path) = self.next_path.take() {
                     self.start_deferred_next(mpv, next_path);
                     return;
                 }
@@ -891,6 +891,15 @@ impl BackendState {
             }
         }
     }
+}
+
+/// The index of the entry mpv is playing, or `None` once the current track has already ended.
+///
+/// A short track on a busy machine can reach EOF before the event loop handles its `FileLoaded`.
+/// With `idle=yes` mpv then keeps the finished entry (`playlist-count` 1, `playlist-pos` -1), and
+/// a `loadfile append` to an idle player never starts, so the next track must be deferred instead.
+fn active_playlist_index(pos: i64, count: i64) -> Option<i64> {
+    (pos >= 0 && pos < count).then_some(pos)
 }
 
 fn run_event_loop(
@@ -976,5 +985,20 @@ fn describe_mpv_error(err: &libmpv2::Error) -> String {
         libmpv2::Error::VersionMismatch { linked, loaded } => {
             format!("libmpv version mismatch (linked {linked:#x}, loaded {loaded:#x})")
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::active_playlist_index;
+
+    #[test]
+    fn active_playlist_index_defers_next_after_current_already_ended() {
+        assert_eq!(active_playlist_index(0, 1), Some(0));
+        assert_eq!(active_playlist_index(1, 2), Some(1));
+        // Finished entry kept by `idle=yes`: appending here would never start playback.
+        assert_eq!(active_playlist_index(-1, 1), None);
+        assert_eq!(active_playlist_index(-1, 0), None);
+        assert_eq!(active_playlist_index(2, 2), None);
     }
 }
