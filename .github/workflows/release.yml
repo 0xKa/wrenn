@@ -1,0 +1,135 @@
+name: Release
+
+# Pushing a v<version> tag (see docs/releasing.md) checks, builds, packages and publishes a GitHub
+# release. Pull requests that touch the release tooling run everything except publishing, and
+# upload the tarball as a workflow artifact.
+on:
+  push:
+    tags: ["v[0-9]*"]
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - scripts/release
+      - scripts/install-desktop
+      - packaging/**
+      - crates/wrenn/build.rs
+      - crates/wrenn/src/version.rs
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # `wrenn --version` and `verify-tag` need the history and the annotated tag.
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Install system dependencies
+        run: sudo apt-get update && sudo apt-get install -y libmpv-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release
+
+      - name: Read the Rune pin
+        id: pin
+        run: echo "rev=$(jq -r .rev .rune-pin.json)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache rune-cli
+        id: rune-cli
+        uses: actions/cache@v6
+        with:
+          path: ~/.cargo/bin/rune
+          key: rune-cli-${{ runner.os }}-${{ steps.pin.outputs.rev }}
+
+      - name: Install rune-cli
+        if: steps.rune-cli.outputs.cache-hit != 'true'
+        run: cargo install --locked --git https://github.com/anomalyco/rune --rev "${{ steps.pin.outputs.rev }}" rune-cli
+
+      - name: Version
+        id: version
+        run: |
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            version="${GITHUB_REF_NAME#v}"
+            scripts/release verify-tag "$version"
+            echo "dev=false" >> "$GITHUB_OUTPUT"
+          else
+            version="$(sed -n '/^\[workspace\.package\]/,/^\[/ s/^version = "\(.*\)"$/\1/p' Cargo.toml)"
+            echo "dev=true" >> "$GITHUB_OUTPUT"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Version: $version"
+
+      - name: Formatting
+        run: cargo fmt --all --check
+
+      - name: Rune pins and cargo check
+        run: rune check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Tests
+        run: cargo test --workspace
+
+      - name: Release build
+        run: cargo build --release --locked -p wrenn
+
+      - name: Package
+        id: package
+        run: |
+          dev_flag=()
+          [[ "${{ steps.version.outputs.dev }}" == "true" ]] && dev_flag=(--dev)
+          scripts/release package "${{ steps.version.outputs.version }}" dist "${dev_flag[@]}"
+          echo "sha256=$(cut -d' ' -f1 dist/*.tar.gz.sha256)" >> "$GITHUB_OUTPUT"
+
+      - name: Release notes
+        run: |
+          if [[ "${{ steps.version.outputs.dev }}" == "true" ]]; then
+            scripts/release notes --unreleased --sha256 "${{ steps.package.outputs.sha256 }}" > dist/notes.md
+          else
+            scripts/release notes "${{ steps.version.outputs.version }}" --sha256 "${{ steps.package.outputs.sha256 }}" > dist/notes.md
+          fi
+          cat dist/notes.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the package (pull requests)
+        if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@v7
+        with:
+          name: wrenn-${{ steps.version.outputs.version }}-dry-run
+          path: dist/
+
+      - name: Publish the GitHub release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          # Every 0.x release is a pre-release until Wrenn's real launch.
+          prerelease=()
+          [[ "$VERSION" == 0.* ]] && prerelease=(--prerelease)
+          gh release create "v$VERSION" dist/*.tar.gz dist/*.tar.gz.sha256 \
+            --verify-tag \
+            --title "Wrenn $VERSION" \
+            --notes-file dist/notes.md \
+            "${prerelease[@]}"
+
+          # Check that the uploaded tarball is the one that was built.
+          mkdir -p check
+          gh release download "v$VERSION" --pattern '*.tar.gz' --dir check
+          (cd check && echo "${{ steps.package.outputs.sha256 }}  $(ls *.tar.gz)" | sha256sum -c -)
+          gh release view "v$VERSION" --json url --jq .url >> "$GITHUB_STEP_SUMMARY"

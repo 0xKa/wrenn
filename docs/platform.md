@@ -132,6 +132,9 @@ scripts/install-desktop --no-build       # skip cargo build and install an exist
 scripts/install-desktop --bin PATH       # install a specific binary (implies --no-build)
 ```
 
+Release tarballs ship `scripts/install-desktop` with `packaging/linux/install.sh`, a wrapper that
+runs it with `--bin` pointing at the bundled binary. See docs/releasing.md.
+
 ## macOS and Windows notes
 
 `souvlaki` already targets macOS (`MPNowPlayingInfoCenter` / `MPRemoteCommandCenter`) and Windows

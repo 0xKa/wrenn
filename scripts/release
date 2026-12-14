@@ -1,0 +1,371 @@
+#!/usr/bin/env bash
+# Prepares, checks and packages Wrenn releases. See docs/releasing.md.
+#
+# Usage:
+#   scripts/release preflight <version>    read-only: is main ready to release <version>?
+#   scripts/release prepare <version>      run every check, then commit "Release <version>" and tag v<version>
+#   scripts/release notes <version> [--sha256 DIGEST]
+#   scripts/release notes --unreleased     print the GitHub release body
+#   scripts/release package <version> <out-dir> [--bin PATH] [--dev]
+#                                          build the Linux tarball and its .sha256 from a release binary
+#   scripts/release verify-tag <version>   CI: check that tag v<version> matches HEAD, Cargo.toml and the changelog
+#
+# Nothing here pushes, creates a GitHub release or moves a tag. Publishing is
+# `git push --atomic origin main v<version>`, which starts .github/workflows/release.yml.
+set -euo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$root"
+
+changelog="CHANGELOG.md"
+crates=(wrenn wrenn-audio wrenn-core wrenn-platform)
+
+usage() {
+  sed -n '2,14p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
+  exit 2
+}
+
+fail() {
+  echo "release: $*" >&2
+  exit 1
+}
+
+step() {
+  echo
+  echo "==> $*"
+}
+
+check_version_arg() {
+  [[ "${1:-}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "version must look like 1.2.3, got '${1:-}'"
+}
+
+# True when $1 is a strictly higher version than $2.
+version_gt() {
+  [[ "$1" != "$2" && "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -1)" == "$1" ]]
+}
+
+cargo_version() {
+  sed -n '/^\[workspace\.package\]/,/^\[/ s/^version = "\(.*\)"$/\1/p' Cargo.toml
+}
+
+latest_tag() {
+  git tag -l 'v[0-9]*' --sort=-v:refname | head -1
+}
+
+# Prints the body of a changelog section, without its heading and surrounding blank lines.
+# $1 is the heading's text after "## " up to the first " - " (a version, or "Unreleased").
+changelog_section() {
+  awk -v want="$1" '
+    /^## / {
+      if (inside) exit
+      heading = substr($0, 4)
+      sub(/ - .*$/, "", heading)
+      if (heading == want) { inside = 1; next }
+    }
+    inside { print }
+  ' "$changelog" | sed -e '/./,$!d' | tac | sed -e '/./,$!d' | tac
+}
+
+has_changelog_heading() {
+  grep -qE "^## $(printf '%s' "$1" | sed 's/\./\\./g') - [0-9]{4}-[0-9]{2}-[0-9]{2}$" "$changelog"
+}
+
+require_tools() {
+  local tool
+  for tool in "$@"; do
+    command -v "$tool" >/dev/null 2>&1 || fail "'$tool' is not installed"
+  done
+}
+
+# Checks shared by preflight and prepare. $2 is "strict" (HEAD must equal origin/main and CI must
+# have passed on it) or "ahead-ok" (HEAD may hold local commits, such as the changelog update).
+check_ready() {
+  local version="$1" mode="$2" tag="v$1" current previous head
+  require_tools git gh sort awk
+
+  [[ "$(git branch --show-current)" == "main" ]] || fail "not on main"
+  [[ -z "$(git status --porcelain)" ]] || fail "the working tree has uncommitted or untracked changes"
+
+  git fetch --quiet --tags origin main || fail "git fetch origin failed"
+  git merge-base --is-ancestor origin/main HEAD || fail "main is behind origin/main; pull first"
+  head="$(git rev-parse HEAD)"
+  if [[ "$mode" == "strict" ]]; then
+    [[ "$head" == "$(git rev-parse origin/main)" ]] ||
+      fail "main has $(git rev-list --count origin/main..HEAD) commit(s) not on origin/main; release what is pushed"
+  fi
+
+  current="$(cargo_version)"
+  [[ -n "$current" ]] || fail "could not read [workspace.package] version from Cargo.toml"
+  previous="$(latest_tag)"
+  if [[ -n "$previous" ]]; then
+    version_gt "$version" "${previous#v}" || fail "$version is not higher than the last release $previous"
+  fi
+  if [[ "$version" != "$current" ]]; then
+    version_gt "$version" "$current" || fail "$version is lower than the Cargo.toml version $current"
+  fi
+
+  git rev-parse -q --verify "refs/tags/$tag" >/dev/null && fail "tag $tag already exists locally"
+  [[ -z "$(git ls-remote --tags origin "refs/tags/$tag")" ]] || fail "tag $tag already exists on origin"
+  gh auth status >/dev/null 2>&1 || fail "gh is not logged in"
+  if gh release view "$tag" >/dev/null 2>&1; then
+    fail "GitHub release $tag already exists"
+  fi
+
+  has_changelog_heading "$version" && fail "$changelog already has a section for $version"
+  changelog_section Unreleased | grep -q '^- ' || fail "$changelog has no entries under ## Unreleased"
+
+  if [[ "$mode" == "strict" ]]; then
+    local ci
+    ci="$(gh run list --workflow ci.yml --commit "$head" --limit 1 --json status,conclusion \
+      --jq '.[0] | "\(.status) \(.conclusion)"' 2>/dev/null || true)"
+    case "$ci" in
+      "completed success") ;;
+      "") fail "no CI run found for $(git rev-parse --short HEAD)" ;;
+      completed*) fail "CI did not pass for $(git rev-parse --short HEAD) ($ci)" ;;
+      *) fail "CI is still running for $(git rev-parse --short HEAD); wait for it" ;;
+    esac
+  fi
+}
+
+cmd_preflight() {
+  [[ $# -eq 1 ]] || usage
+  check_version_arg "$1"
+  check_ready "$1" strict
+  local previous
+  previous="$(latest_tag)"
+  echo "Ready to release $1."
+  echo "  Cargo.toml version: $(cargo_version)"
+  echo "  last release:       ${previous:-none}"
+  echo "  commits since:      $(git rev-list --count "${previous:-HEAD}"..HEAD 2>/dev/null || git rev-list --count HEAD)"
+  echo "  CI on HEAD:         passed"
+}
+
+run_checks() {
+  step "Formatting"
+  cargo fmt --all --check
+  step "Rune pins and cargo check"
+  nice -n 19 rune check
+  step "Clippy"
+  nice -n 19 cargo clippy --workspace --all-targets -j 4 -- -D warnings
+  step "Tests"
+  nice -n 19 cargo test --workspace -j 4
+  step "MPRIS tests on a private bus"
+  scripts/mpris-test
+  step "Render every scene"
+  scripts/snaps
+}
+
+set_cargo_version() {
+  local version="$1" tmp
+  tmp="$(mktemp)"
+  awk -v v="$version" '
+    /^\[/ { section = $0 }
+    section == "[workspace.package]" && /^version = "/ && !done { print "version = \"" v "\""; done = 1; next }
+    { print }
+  ' Cargo.toml >"$tmp"
+  cat "$tmp" >Cargo.toml
+  rm -f "$tmp"
+  [[ "$(cargo_version)" == "$version" ]] || fail "could not set the Cargo.toml version"
+
+  # Update only Wrenn's own crates in Cargo.lock; never dependencies or Rune.
+  nice -n 19 cargo update --workspace --offline --quiet
+  local unexpected
+  unexpected="$(git diff -U0 Cargo.lock | grep -E '^[-+][^-+]' |
+    grep -vE '^[-+]version = "[0-9]+\.[0-9]+\.[0-9]+"$' || true)"
+  [[ -z "$unexpected" ]] || fail "Cargo.lock changed more than Wrenn's versions:"$'\n'"$unexpected"
+  local name
+  for name in "${crates[@]}"; do
+    awk -v n="$name" -v v="$version" '
+      $0 == "name = \"" n "\"" { getline; if ($0 == "version = \"" v "\"") found = 1 }
+      END { exit !found }
+    ' Cargo.lock || fail "Cargo.lock does not list $name $version"
+  done
+  rune pins check >/dev/null || fail "rune pins check failed after the version bump"
+}
+
+date_changelog() {
+  local version="$1" date tmp
+  date="$(date +%F)"
+  tmp="$(mktemp)"
+  awk -v v="$version" -v d="$date" '
+    $0 == "## Unreleased" && !done { print; print ""; print "## " v " - " d; done = 1; next }
+    { print }
+  ' "$changelog" >"$tmp"
+  cat "$tmp" >"$changelog"
+  rm -f "$tmp"
+  has_changelog_heading "$version" || fail "could not date the changelog section"
+}
+
+release_files_dirty=0
+restore_release_files() {
+  if [[ "$release_files_dirty" -eq 1 ]]; then
+    git reset --quiet -- Cargo.toml Cargo.lock "$changelog" || true
+    git checkout -- Cargo.toml Cargo.lock "$changelog" || true
+    echo "release: stopped; Cargo.toml, Cargo.lock and $changelog were restored." >&2
+  fi
+}
+
+cmd_prepare() {
+  [[ $# -eq 1 ]] || usage
+  local version="$1" tag="v$1"
+  check_version_arg "$version"
+  require_tools rune cargo
+  check_ready "$version" ahead-ok
+
+  echo "Checking main at $(git log -1 --format='%h %s') before releasing $version."
+  run_checks
+
+  step "Version $version"
+  # Any failure before the release commit exists puts the three files back as they were.
+  release_files_dirty=1
+  trap restore_release_files EXIT
+  if [[ "$(cargo_version)" != "$version" ]]; then
+    set_cargo_version "$version"
+  fi
+  date_changelog "$version"
+  git add Cargo.toml Cargo.lock "$changelog"
+  git commit --quiet -m "Release $version"
+  release_files_dirty=0
+  git tag -a "$tag" -m "Wrenn $version" ||
+    fail "the release commit was made but tagging failed; undo with: git reset --keep HEAD~1"
+
+  local commits
+  commits="$(git rev-list --count origin/main..HEAD)"
+  echo
+  echo "Prepared Wrenn $version locally. Nothing was pushed."
+  echo "  commit: $(git log -1 --format='%h %s')"
+  echo "  tag:    $tag"
+  echo "  push:   $commits commit(s) to main, then $tag"
+  echo
+  echo "Publish (starts .github/workflows/release.yml):"
+  echo "  git push --atomic origin main $tag"
+  echo "Undo instead:"
+  echo "  git tag -d $tag && git reset --keep origin/main"
+}
+
+cmd_notes() {
+  local version="" digest="" section heading name
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --unreleased) version="Unreleased"; shift ;;
+      --sha256) [[ $# -ge 2 ]] || usage; digest="$2"; shift 2 ;;
+      -*) usage ;;
+      *) version="$1"; shift ;;
+    esac
+  done
+  [[ -n "$version" ]] || usage
+  if [[ "$version" == "Unreleased" ]]; then
+    heading="Unreleased"
+    name="wrenn-$(cargo_version)-linux-$(uname -m)"
+  else
+    check_version_arg "$version"
+    has_changelog_heading "$version" || fail "$changelog has no dated section for $version"
+    heading="$version"
+    name="wrenn-$version-linux-$(uname -m)"
+  fi
+  section="$(changelog_section "$heading")"
+  [[ -n "$section" ]] || fail "the $heading section of $changelog is empty"
+
+  printf '%s\n\n' "$section"
+  cat <<EOF
+## Install
+
+This is a development build for Linux $(uname -m). It needs mpv's library: \`sudo dnf install mpv-libs\` on Fedora, or \`sudo apt install libmpv2\` on Debian and Ubuntu.
+
+\`\`\`sh
+tar xf $name.tar.gz
+$name/install.sh
+\`\`\`
+
+\`install.sh\` puts Wrenn in \`~/.local\` with its launcher and icon. \`install.sh --uninstall\` removes them and keeps your library.
+EOF
+  if [[ -n "$digest" ]]; then
+    printf '\nSHA-256 of `%s.tar.gz`: `%s`\n' "$name" "$digest"
+  fi
+}
+
+cmd_package() {
+  local version="" out="" bin="target/release/wrenn" dev=0
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --bin) [[ $# -ge 2 ]] || usage; bin="$2"; shift 2 ;;
+      --dev) dev=1; shift ;;
+      -*) usage ;;
+      *)
+        if [[ -z "$version" ]]; then version="$1"; elif [[ -z "$out" ]]; then out="$1"; else usage; fi
+        shift
+        ;;
+    esac
+  done
+  [[ -n "$version" && -n "$out" ]] || usage
+  check_version_arg "$version"
+  require_tools tar gzip sha256sum timeout
+  [[ -x "$bin" ]] || fail "no binary at $bin; build it with cargo build --release -p wrenn"
+
+  local reported
+  # No display and a timeout: a binary without --version support must not open a window.
+  reported="$(env -u WAYLAND_DISPLAY -u DISPLAY timeout 20 "$bin" --version 2>/dev/null || true)"
+  if [[ "$dev" -eq 1 ]]; then
+    [[ "$reported" == "wrenn $version" || "$reported" == "wrenn $version ("* ]] ||
+      fail "$bin reports '$reported', expected wrenn $version"
+  else
+    [[ "$reported" == "wrenn $version" ]] ||
+      fail "$bin reports '$reported', expected exactly 'wrenn $version' (is v$version tagged at HEAD?)"
+  fi
+
+  local name staging dir mtime
+  name="wrenn-$version-linux-$(uname -m)"
+  staging="$(mktemp -d)"
+  trap 'rm -rf "$staging"' RETURN
+  dir="$staging/$name"
+  install -Dm755 "$bin" "$dir/wrenn"
+  install -Dm755 packaging/linux/install.sh "$dir/install.sh"
+  install -Dm755 scripts/install-desktop "$dir/scripts/install-desktop"
+  install -Dm644 packaging/linux/dev.wrenn.Wrenn.desktop "$dir/packaging/linux/dev.wrenn.Wrenn.desktop"
+  install -Dm644 assets/icons/wrenn.svg "$dir/assets/icons/wrenn.svg"
+  local png
+  for png in assets/icons/png/wrenn-*.png; do
+    install -Dm644 "$png" "$dir/$png"
+  done
+  for license in assets/fonts/OFL-*.txt; do
+    install -Dm644 "$license" "$dir/licenses/$(basename "$license")"
+  done
+  install -Dm644 "$changelog" "$dir/CHANGELOG.md"
+
+  mkdir -p "$out"
+  out="$(cd "$out" && pwd)"
+  mtime="$(git log -1 --format=%ct)"
+  tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$mtime" -C "$staging" -cf - "$name" |
+    gzip -9n >"$out/$name.tar.gz"
+  (cd "$out" && sha256sum "$name.tar.gz" >"$name.tar.gz.sha256")
+
+  echo "$out/$name.tar.gz"
+  echo "$out/$name.tar.gz.sha256"
+  echo "sha256: $(cut -d' ' -f1 "$out/$name.tar.gz.sha256")"
+}
+
+cmd_verify_tag() {
+  [[ $# -eq 1 ]] || usage
+  local version="$1" tag="v$1"
+  check_version_arg "$version"
+  git rev-parse -q --verify "refs/tags/$tag" >/dev/null || fail "tag $tag is not present"
+  [[ "$(git cat-file -t "$tag")" == "tag" ]] || fail "$tag is not an annotated tag"
+  [[ "$(git rev-parse "$tag^{commit}")" == "$(git rev-parse HEAD)" ]] || fail "$tag does not point at HEAD"
+  [[ "$(cargo_version)" == "$version" ]] || fail "Cargo.toml version is $(cargo_version), expected $version"
+  has_changelog_heading "$version" || fail "$changelog has no dated section for $version"
+  [[ -n "$(changelog_section "$version")" ]] || fail "the $version section of $changelog is empty"
+  echo "Tag $tag matches HEAD, Cargo.toml and $changelog."
+}
+
+[[ $# -ge 1 ]] || usage
+command="$1"
+shift
+case "$command" in
+  preflight) cmd_preflight "$@" ;;
+  prepare) cmd_prepare "$@" ;;
+  notes) cmd_notes "$@" ;;
+  package) cmd_package "$@" ;;
+  verify-tag) cmd_verify_tag "$@" ;;
+  -h | --help | help) usage ;;
+  *) usage ;;
+esac
