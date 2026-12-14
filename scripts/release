@@ -113,6 +113,9 @@ check_ready() {
 
   has_changelog_heading "$version" && fail "$changelog already has a section for $version"
   changelog_section Unreleased | grep -q '^- ' || fail "$changelog has no entries under ## Unreleased"
+  if changelog_section Unreleased | grep -qx 'None\.'; then
+    fail "## Unreleased in $changelog has entries but still says None.; remove that line"
+  fi
 
   if [[ "$mode" == "strict" ]]; then
     local ci
@@ -136,7 +139,11 @@ cmd_preflight() {
   echo "Ready to release $1."
   echo "  Cargo.toml version: $(cargo_version)"
   echo "  last release:       ${previous:-none}"
-  echo "  commits since:      $(git rev-list --count "${previous:-HEAD}"..HEAD 2>/dev/null || git rev-list --count HEAD)"
+  if [[ -n "$previous" ]]; then
+    echo "  commits since:      $(git rev-list --count "$previous"..HEAD)"
+  else
+    echo "  commits since:      $(git rev-list --count HEAD) (first release)"
+  fi
   echo "  CI on HEAD:         passed"
 }
 
@@ -188,7 +195,7 @@ date_changelog() {
   date="$(date +%F)"
   tmp="$(mktemp)"
   awk -v v="$version" -v d="$date" '
-    $0 == "## Unreleased" && !done { print; print ""; print "## " v " - " d; done = 1; next }
+    $0 == "## Unreleased" && !done { print; print ""; print "None."; print ""; print "## " v " - " d; done = 1; next }
     { print }
   ' "$changelog" >"$tmp"
   cat "$tmp" >"$changelog"

@@ -25,27 +25,26 @@ AppStream metadata and Flatpak, comes later.
 
 ## Changelog
 
-`CHANGELOG.md` keeps an `## Unreleased` section at the top. Each released version has a section
+`CHANGELOG.md` keeps an `## Unreleased` section at the top. Right after a release it says `None.`,
+and the first change after that replaces `None.` with its entry. Each released version has a section
 headed `## <version> - <YYYY-MM-DD>`, with its entries grouped under `### Added`, `### Changed`,
 `### Fixed` and `### Removed`, in that order. Entries describe what a person using Wrenn notices,
 not how the code changed. That section becomes the GitHub release notes.
 
 ## Steps
 
-The `release-wrenn` agent skill runs these steps. By hand:
-
 1. **Check main is ready:** `scripts/release preflight <version>`. It is read-only. It checks that
    you are on a clean `main` equal to `origin/main`, that CI passed on that commit, that the version
    is higher than the last tag and not lower than `Cargo.toml`, that the tag and GitHub release
-   don't exist yet, and that `## Unreleased` has entries.
+   don't exist yet, and that `## Unreleased` has entries and no leftover `None.`.
 2. **Finish the changelog:** make `## Unreleased` complete and grouped, and commit it alone as
    `Update the changelog for <version>`.
 3. **Prepare:** `scripts/release prepare <version>`. It repeats the preflight (allowing local
    commits such as the changelog update), then runs formatting, `rune check`, clippy,
    `cargo test --workspace`, `scripts/mpris-test` and `scripts/snaps`, all at low priority. Then it
    sets the version in `Cargo.toml`, updates only Wrenn's own crates in `Cargo.lock` (never
-   dependencies or Rune), dates the changelog section, commits `Release <version>` and creates the
-   annotated tag `v<version>`. It takes several minutes. If anything fails, it stops and leaves
+   dependencies or Rune), dates the changelog section under a new `## Unreleased` that says
+   `None.`, commits `Release <version>` and creates the annotated tag `v<version>`. It takes several minutes. If anything fails, it stops and leaves
    `Cargo.toml`, `Cargo.lock` and `CHANGELOG.md` as they were. Nothing is pushed.
 4. **Preview the notes:** `scripts/release notes <version>` prints the release body.
 5. **Publish:** `git push --atomic origin main v<version>`. The tag starts
