@@ -1,0 +1,9 @@
+[package]
+name = "wrenn-audio"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+libmpv2.workspace = true
+thiserror.workspace = true

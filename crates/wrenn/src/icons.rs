@@ -1,0 +1,172 @@
+//! Sharp-origami 24×24 SVG UI icons and the isometric paper wren mark.
+//!
+//! Geometry comes directly from the decided icon set (`docs/design.md`): `1.75 px` square-cap,
+//! miter-join strokes for utility icons, and solid filled glyphs for transport controls.
+
+use rune::Icon;
+
+/// Isometric white paper wren app mark (multi-color SVG, 128×128 viewBox).
+pub static WREN: Icon = Icon::svg(
+    "wrenn-mark",
+    r##"<svg viewBox="0 0 128 128">
+  <g stroke="#000" stroke-opacity="0.08" stroke-width="1" stroke-linejoin="round">
+    <polygon points="24.19,64 55.35,46 24.19,28" fill="#FAF8F3"/>
+    <polygon points="24.19,28 55.35,10 55.35,46" fill="#DAD4C8"/>
+    <polygon points="55.35,82 55.35,46 86.5,64" fill="#FFFFFF"/>
+    <polygon points="55.35,82 86.5,64 86.5,100" fill="#FAF8F3"/>
+    <polygon points="55.35,82 86.5,100 55.35,118" fill="#DAD4C8"/>
+    <polygon points="55.35,82 55.35,118 24.19,100" fill="#C4BDB0"/>
+    <polygon points="55.35,82 24.19,100 24.19,64" fill="#DAD4C8"/>
+    <polygon points="55.35,82 24.19,64 55.35,46" fill="#ECE7DE"/>
+    <polygon points="55.35,46 86.5,64 86.5,28" fill="#FFFFFF"/>
+    <polygon points="86.5,37.69 103.81,46 86.5,54.31" fill="#EE9A4D" stroke="none"/>
+    <circle cx="76.12" cy="43.23" r="4.15" fill="#2E2A26" stroke="none"/>
+  </g>
+</svg>"##,
+);
+
+pub static PLAY: Icon = Icon {
+    name: "play",
+    view: 24.0,
+    body: r#"<polygon points="7,4.5 20,12 7,19.5" fill="currentColor"/>"#,
+};
+
+pub static PAUSE: Icon = Icon {
+    name: "pause",
+    view: 24.0,
+    body: r#"<rect x="6" y="4.5" width="4.2" height="15" fill="currentColor"/><rect x="13.8" y="4.5" width="4.2" height="15" fill="currentColor"/>"#,
+};
+
+pub static PREV: Icon = Icon {
+    name: "prev",
+    view: 24.0,
+    body: r#"<rect x="5" y="5" width="2.4" height="14" fill="currentColor"/><polygon points="19,5 9.2,12 19,19" fill="currentColor"/>"#,
+};
+
+pub static NEXT: Icon = Icon {
+    name: "next",
+    view: 24.0,
+    body: r#"<polygon points="5,5 14.8,12 5,19" fill="currentColor"/><rect x="16.6" y="5" width="2.4" height="14" fill="currentColor"/>"#,
+};
+
+pub static SHUFFLE: Icon = Icon {
+    name: "shuffle",
+    view: 24.0,
+    body: r#"<path d="M3 7h4.5l9 10H21M3 17h4.5l2.7-3M13.8 10l2.7-3H21M18 4l3 3-3 3M18 14l3 3-3 3" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"/>"#,
+};
+
+pub static REPEAT: Icon = Icon {
+    name: "repeat",
+    view: 24.0,
+    body: r#"<path d="M4 11V7h16M17 4l3 3-3 3M20 13v4H4M7 20l-3-3 3-3" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"/>"#,
+};
+
+pub static REPEAT_ONE: Icon = Icon {
+    name: "repeat-one",
+    view: 24.0,
+    body: r#"<path d="M4 11V7h16M17 4l3 3-3 3M20 13v4H4M7 20l-3-3 3-3" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"/><path d="M12.3 9.5v5M11 10.6l1.3-1.1" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="square" stroke-linejoin="miter"/>"#,
+};
+
+pub static VOLUME: Icon = Icon {
+    name: "volume",
+    view: 24.0,
+    body: r#"<polygon points="3.5,9 8,9 13,4.5 13,19.5 8,15 3.5,15" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"/><path d="M16.2 9.2 18.2 12l-2 2.8M18.8 6.5 21.5 12l-2.7 5.5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"/>"#,
+};
+
+pub static MUTE: Icon = Icon {
+    name: "mute",
+    view: 24.0,
+    body: r#"<polygon points="3.5,9 8,9 13,4.5 13,19.5 8,15 3.5,15" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"/><path d="M16.5 9.5 21 14M21 9.5 16.5 14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"/>"#,
+};
+
+#[allow(dead_code)] // Reserved for narrow/small responsive layouts (docs/design.md).
+pub static QUEUE: Icon = Icon {
+    name: "queue",
+    view: 24.0,
+    body: r#"<path d="M3.5 6.5h13M3.5 12h13M3.5 17.5h8.5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"/><polygon points="16.5,14.2 21.5,17.2 16.5,20.2" fill="currentColor"/>"#,
+};
+
+pub static SEARCH: Icon = Icon {
+    name: "search",
+    view: 24.0,
+    body: r#"<circle cx="10.5" cy="10.5" r="6.2" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"/><path d="M15.2 15.2 20.5 20.5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"/>"#,
+};
+
+pub static DISC: Icon = Icon {
+    name: "disc",
+    view: 24.0,
+    body: r#"<circle cx="12" cy="12" r="8.2" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"/><circle cx="12" cy="12" r="2.3" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"/>"#,
+};
+
+pub static FOLDER: Icon = Icon {
+    name: "folder",
+    view: 24.0,
+    body: r#"<polygon points="3.5,5.5 9.5,5.5 11.5,8 20.5,8 20.5,18.5 3.5,18.5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"/>"#,
+};
+
+pub static PLAYLIST: Icon = Icon {
+    name: "playlist",
+    view: 24.0,
+    body: r#"<path d="M3.5 6.5h11M3.5 11.5h11M3.5 16.5h7M18 6v10" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"/><rect x="14.2" y="14.5" width="3.8" height="3.2" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"/><path d="M18 6l3 1.4" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"/>"#,
+};
+
+pub static CHEV_LEFT: Icon = Icon {
+    name: "chev-left",
+    view: 24.0,
+    body: r#"<polyline points="15,5.5 8.5,12 15,18.5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"/>"#,
+};
+
+pub static CHEV_RIGHT: Icon = Icon {
+    name: "chev-right",
+    view: 24.0,
+    body: r#"<polyline points="9,5.5 15.5,12 9,18.5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"/>"#,
+};
+
+#[allow(dead_code)] // Reserved for narrow/small responsive layouts (docs/design.md).
+pub static MORE: Icon = Icon {
+    name: "more",
+    view: 24.0,
+    body: r#"<rect x="4.5" y="10.6" width="2.8" height="2.8" fill="currentColor"/><rect x="10.6" y="10.6" width="2.8" height="2.8" fill="currentColor"/><rect x="16.7" y="10.6" width="2.8" height="2.8" fill="currentColor"/>"#,
+};
+
+pub static CLOSE: Icon = Icon {
+    name: "close",
+    view: 24.0,
+    body: r#"<path d="M6.5 6.5 17.5 17.5M17.5 6.5 6.5 17.5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"/>"#,
+};
+
+pub static PLUS: Icon = Icon {
+    name: "plus",
+    view: 24.0,
+    body: r#"<path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"/>"#,
+};
+
+pub static IMPORT: Icon = Icon {
+    name: "import",
+    view: 24.0,
+    body: r#"<path d="M12 4.5v10.5M8 11l4 4 4-4M4.5 15.5v4h15v-4" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"/>"#,
+};
+
+pub static EXPORT: Icon = Icon {
+    name: "export",
+    view: 24.0,
+    body: r#"<path d="M12 15V4.5M8 8.5l4-4 4 4M4.5 15.5v4h15v-4" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"/>"#,
+};
+
+pub static EDIT: Icon = Icon {
+    name: "edit",
+    view: 24.0,
+    body: r#"<polygon points="4.5,19.5 6,14.5 15.8,4.7 19.3,8.2 9.5,18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"/>"#,
+};
+
+pub static TRASH: Icon = Icon {
+    name: "trash",
+    view: 24.0,
+    body: r#"<path d="M4.5 6.5h15M9 6.5V4.5h6v2M6.5 6.5l1 13h9l1-13M10 10.5v5.5M14 10.5v5.5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"/>"#,
+};
+
+pub static CHECK: Icon = Icon {
+    name: "check",
+    view: 24.0,
+    body: r#"<polyline points="5,12.5 10,17.5 19.5,7" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"/>"#,
+};

@@ -1,38 +1,2800 @@
 #![forbid(unsafe_code)]
 
-mod view;
+mod demo;
+mod icons;
+mod paths;
+mod persistence;
+mod state;
+mod theme;
+mod ui;
+mod worker;
 
-use rune::AppSpec;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-#[derive(Default)]
-pub struct State {}
+use rune::{App, AppSpec, ImageCache, Key, KeyEvent, PointerPress, TextEdit, Tx};
+use wrenn_core::{AlbumId, PlaylistId, Repeat};
+
+use paths::{DataPaths, parse_data_dir_arg, parse_launch_paths};
+use state::{ScanStatus, State, View};
+use worker::{AudioBackendMode, BackendConfig};
+
+/// Provisional application ID reported to Wayland/X11 so KDE Plasma groups Wrenn's window and
+/// matches its `.desktop` entry.
+pub const APP_ID: &str = "dev.wrenn.Wrenn";
+
+/// 256×256 PNG window icon passed to `rune::set_app_icon` (Wayland `xdg-toplevel-icon-v1`,
+/// X11 `_NET_WM_ICON`, Windows/macOS window icon).
+const APP_ICON_PNG: &[u8] = include_bytes!("../../../assets/icons/png/wrenn-256.png");
 
 /// A named starting state for headless snapshots, scripts and tests. See docs/ui-verification.md.
 pub type Scene = (&'static str, fn(&mut State));
 
-pub const SCENES: &[Scene] = &[("empty", |_| {})];
+/// Named scenes rendered by `scripts/snaps` and targeted by `--scene`.
+pub const SCENES: &[Scene] = &[
+    ("library", scene_library),
+    ("light", scene_light),
+    ("search", scene_search),
+    ("artists", scene_artists),
+    ("artist", scene_artist),
+    ("albums", scene_albums),
+    ("album", scene_album),
+    ("playlists", scene_playlists),
+    ("playlist", scene_playlist),
+    ("playlist-menu", scene_playlist_menu),
+    ("playlist-rename", scene_playlist_rename),
+    ("playlist-delete-confirm", scene_playlist_delete_confirm),
+    ("menu", scene_menu),
+    ("empty", scene_empty),
+    ("empty-with-playlists", scene_empty_with_playlists),
+    ("empty-queue", scene_empty_queue),
+    ("paused", scene_paused),
+    ("folders", scene_folders),
+    ("scanning", scene_scanning),
+    ("narrow", scene_narrow),
+    ("narrow-expanded", scene_narrow_expanded),
+    ("narrow-light", scene_narrow_light),
+    ("narrow-expanded-light", scene_narrow_expanded_light),
+    ("small", scene_small),
+    ("small-songs", scene_small_songs),
+    ("small-light", scene_small_light),
+    ("small-songs-light", scene_small_songs_light),
+];
+
+fn app_spec() -> AppSpec<State> {
+    AppSpec::<State> {
+        scenes: SCENES,
+        min_size: Some((380.0, 560.0)),
+        fonts: theme::BUNDLED_FONTS,
+        families: theme::FONT_FAMILIES,
+        setup: Some(|s, waker| {
+            s.cache = Some(ImageCache::new(waker.clone()));
+            s.start_backend(waker);
+        }),
+        poll: Some(poll),
+        ..AppSpec::new("Wrenn", (1280.0, 800.0), State::demo, ui::view)
+    }
+}
 
 fn main() {
-    rune::run(AppSpec::<State> {
-        scenes: SCENES,
-        min_size: Some((900.0, 600.0)),
-        ..AppSpec::new("Wrenn", (1280.0, 800.0), State::default, view::view)
+    rune::set_app_id(APP_ID);
+
+    let extra = rune::extra_args();
+    let explicit_data_dir = parse_data_dir_arg(extra);
+    let launch_paths = parse_launch_paths(extra);
+    let headless = rune::is_headless();
+
+    if !headless && let Err(err) = rune::set_app_icon(APP_ICON_PNG) {
+        eprintln!("wrenn: failed to set app icon: {err}");
+    }
+
+    let log_startup = std::env::var_os("WRENN_STARTUP_LOG").is_some_and(|v| v != "0");
+    let first_drawn = AtomicBool::new(false);
+    let first_presented = AtomicBool::new(false);
+
+    App::new_with(app_spec(), move || {
+        if let Some(dir) = explicit_data_dir {
+            let audio = if headless {
+                AudioBackendMode::Null
+            } else {
+                AudioBackendMode::System
+            };
+            State::for_backend(BackendConfig {
+                paths: DataPaths::from_data_dir(dir),
+                audio,
+                media_controls: !headless,
+            })
+            .with_launch_paths(launch_paths.clone())
+        } else if headless {
+            // Headless runs without `--data-dir` stay on deterministic demo data and never touch
+            // the user's real data directory, audio device, or session bus.
+            State::demo()
+        } else {
+            State::for_backend(BackendConfig {
+                paths: DataPaths::xdg_default(),
+                audio: AudioBackendMode::System,
+                media_controls: true,
+            })
+            .with_launch_paths(launch_paths.clone())
+        }
+    })
+    .on_key_capture(on_key)
+    .on_rest(|s, _| {
+        s.trim_cover_cache();
+        false
+    })
+    .on_memory_warning(|s, _| {
+        s.trim_cover_cache();
+        false
+    })
+    .on_frame_drawn(move |_| {
+        if log_startup && !first_drawn.swap(true, Ordering::Relaxed) {
+            let ms = rune::process_age().map_or(0.0, |d| d.as_secs_f64() * 1000.0);
+            eprintln!("WRENN_FIRST_FRAME_MS={ms:.1}");
+        }
+    })
+    .on_frame_presented(move |_| {
+        if log_startup && !first_presented.swap(true, Ordering::Relaxed) {
+            let ms = rune::process_age().map_or(0.0, |d| d.as_secs_f64() * 1000.0);
+            eprintln!("WRENN_FIRST_PRESENTED_MS={ms:.1}");
+        }
+    })
+    .on_quit(|s, _| s.flush_on_quit())
+    .run();
+}
+
+/// Window-wide keyboard shortcuts. Runs before focused controls, so typing keys stay untouched
+/// while the search field has focus.
+fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let typing = tx.text_focused();
+    match &ev.key {
+        Key::Command('f') => {
+            tx.focus("search", true);
+            true
+        }
+        Key::Command('e') => {
+            s.toggle_narrow_rail();
+            true
+        }
+        Key::Text(t) if t == "/" && !typing => {
+            tx.focus("search", true);
+            true
+        }
+        Key::Text(t) if t == " " && !typing && !ev.mods.cmd => {
+            s.toggle_play();
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Drains background thread events, player commands, UI intents, debounced persistence, toast
+/// expiry, and window title updates. Arms no periodic timer when idle or paused.
+fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
+    s.poll_background(t, tx)
+}
+
+// ---- Scenes --------------------------------------------------------------------------------
+// Every scene resets `State` to isolated demo/empty data (`backend_config = None`) so scenes
+// never touch the real data directory or start real audio.
+
+/// Configures the canonical showcase playback state ("Paper Boats" at 1:26, repeat all).
+fn setup_showcase_playback(s: &mut State) {
+    *s = State::demo();
+    if s.tracks.len() > 4 {
+        let playing_id = s.tracks[1].id;
+        s.play_from_visible(playing_id);
+        s.position_ms = 86_000;
+        s.queue.set_repeat(Repeat::All);
+        s.table.select(s.track_keys[4].clone());
+        s.pending.clear();
+    }
+}
+
+fn scene_library(s: &mut State) {
+    setup_showcase_playback(s);
+    s.dark_override = Some(true);
+}
+
+fn scene_light(s: &mut State) {
+    setup_showcase_playback(s);
+    s.dark_override = Some(false);
+}
+
+fn scene_search(s: &mut State) {
+    setup_showcase_playback(s);
+    s.dark_override = Some(true);
+    s.search = TextEdit::new("harbor");
+    s.recompute();
+}
+
+fn scene_artists(s: &mut State) {
+    setup_showcase_playback(s);
+    s.dark_override = Some(true);
+    s.set_view(View::Artists);
+}
+
+fn scene_artist(s: &mut State) {
+    setup_showcase_playback(s);
+    s.dark_override = Some(true);
+    s.set_view(View::Artist("The Lanterns".to_owned()));
+}
+
+fn scene_albums(s: &mut State) {
+    setup_showcase_playback(s);
+    s.dark_override = Some(true);
+    s.set_view(View::Albums);
+}
+
+fn scene_album(s: &mut State) {
+    setup_showcase_playback(s);
+    s.dark_override = Some(true);
+    s.set_view(View::Album(AlbumId(2)));
+}
+
+fn scene_playlists(s: &mut State) {
+    setup_showcase_playback(s);
+    s.set_view(View::Playlists);
+}
+
+fn scene_playlist(s: &mut State) {
+    setup_showcase_playback(s);
+    s.set_view(View::Playlist(PlaylistId(1)));
+}
+
+fn scene_playlist_menu(s: &mut State) {
+    setup_showcase_playback(s);
+    s.small_show_queue = false;
+    if s.visible_tracks.len() > 4 {
+        let idx = s.visible_tracks[4];
+        let tid = s.tracks[idx].id;
+        s.table.select(s.track_keys[idx].clone());
+        s.menu_track = Some(tid);
+        s.menu_playlist_sub = true;
+        s.menu = Some(PointerPress { x: 140.0, y: 300.0 });
+    }
+}
+
+fn scene_playlist_rename(s: &mut State) {
+    setup_showcase_playback(s);
+    s.set_view(View::Playlists);
+    s.renaming_playlist = Some(PlaylistId(1));
+    s.rename_edit = TextEdit::new("Late Night Paper");
+}
+
+fn scene_playlist_delete_confirm(s: &mut State) {
+    setup_showcase_playback(s);
+    s.set_view(View::Playlists);
+    s.delete_confirm = Some((PlaylistId(1), "pl-delete-1".to_owned()));
+}
+
+fn scene_menu(s: &mut State) {
+    setup_showcase_playback(s);
+    s.dark_override = Some(true);
+    if s.visible_tracks.len() > 4 {
+        let idx = s.visible_tracks[4];
+        let tid = s.tracks[idx].id;
+        s.table.select(s.track_keys[idx].clone());
+        s.menu_track = Some(tid);
+        s.menu = Some(PointerPress { x: 420.0, y: 274.0 });
+    }
+}
+
+fn scene_empty(s: &mut State) {
+    *s = State::empty();
+}
+
+fn scene_empty_with_playlists(s: &mut State) {
+    use std::collections::HashMap;
+    use wrenn_core::{Playlist, PlaylistEntry};
+
+    let pid = PlaylistId(1);
+    let playlists = vec![Playlist {
+        id: pid,
+        name: "Late Night Paper".to_owned(),
+        created_at: 1_760_000_000,
+        updated_at: 1_760_000_000,
+        track_count: 2,
+    }];
+    let mut playlist_entries = HashMap::new();
+    playlist_entries.insert(
+        pid,
+        vec![
+            PlaylistEntry {
+                position: 0,
+                track_id: None,
+                path: PathBuf::from("/music/Harbor/01-paper-boats.flac"),
+                title: "Paper Boats".to_owned(),
+                artist: "The Lanterns".to_owned(),
+                album: "Harbor".to_owned(),
+                duration_ms: 227_000,
+            },
+            PlaylistEntry {
+                position: 1,
+                track_id: None,
+                path: PathBuf::from("/music/Satellites/03-slow-orbit.flac"),
+                title: "Slow Orbit".to_owned(),
+                artist: "Mika Rhee".to_owned(),
+                album: "Satellites".to_owned(),
+                duration_ms: 303_000,
+            },
+        ],
+    );
+    *s = State::with_library(
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        playlists,
+        playlist_entries,
+    );
+}
+
+fn scene_empty_queue(s: &mut State) {
+    *s = State::demo();
+    s.dark_override = Some(true);
+}
+
+fn scene_paused(s: &mut State) {
+    setup_showcase_playback(s);
+    s.dark_override = Some(true);
+    s.playing = false;
+}
+
+fn scene_folders(s: &mut State) {
+    setup_showcase_playback(s);
+    s.music_folders = vec![
+        PathBuf::from("/home/listener/Music/Library"),
+        PathBuf::from("/home/listener/Music/Jazz"),
+        PathBuf::from("/mnt/archive/Lossless/2025"),
+    ];
+    s.folders_open = true;
+}
+
+fn scene_scanning(s: &mut State) {
+    setup_showcase_playback(s);
+    s.scan_progress = Some(ScanStatus {
+        scanned: 1_234,
+        total: 5_000,
     });
 }
 
+fn scene_narrow(s: &mut State) {
+    setup_showcase_playback(s);
+    s.dark_override = Some(true);
+    s.narrow_rail_expanded = false;
+}
+
+fn scene_narrow_expanded(s: &mut State) {
+    setup_showcase_playback(s);
+    s.dark_override = Some(true);
+    s.narrow_rail_expanded = true;
+}
+
+fn scene_narrow_light(s: &mut State) {
+    setup_showcase_playback(s);
+    s.dark_override = Some(false);
+    s.narrow_rail_expanded = false;
+}
+
+fn scene_narrow_expanded_light(s: &mut State) {
+    setup_showcase_playback(s);
+    s.dark_override = Some(false);
+    s.narrow_rail_expanded = true;
+}
+
+fn scene_small(s: &mut State) {
+    setup_showcase_playback(s);
+    s.dark_override = Some(true);
+    s.small_show_queue = true;
+}
+
+fn scene_small_songs(s: &mut State) {
+    setup_showcase_playback(s);
+    s.dark_override = Some(true);
+    s.small_show_queue = false;
+    s.set_view(View::Songs);
+}
+
+fn scene_small_light(s: &mut State) {
+    setup_showcase_playback(s);
+    s.dark_override = Some(false);
+    s.small_show_queue = true;
+}
+
+fn scene_small_songs_light(s: &mut State) {
+    setup_showcase_playback(s);
+    s.dark_override = Some(false);
+    s.small_show_queue = false;
+    s.set_view(View::Songs);
+}
+
+// ---- Headless Runtime Tests ----------------------------------------------------------------
+
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use rune::{Env, Runtime};
+    use std::fs;
+    use std::path::Path;
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
 
-    #[test]
-    fn shows_the_app_name() {
+    use rune::{Env, FileDialogKind, Key, KeyEvent, Runtime, SaveFileChoice};
+    use wrenn_audio::{Player, PlayerEvent};
+    use wrenn_core::{Library, TrackId, scan};
+
+    use super::*;
+    use state::PlayerCommand;
+
+    fn headless_rt(state: State) -> Runtime<State> {
         let env = Env {
             system_dark: true,
             scale: 1.0,
         };
-        let mut rt = Runtime::new(State::default(), view::view, (1280.0, 800.0), env);
+        let mut rt = App::new(app_spec())
+            .with_state(state)
+            .on_key_capture(on_key)
+            .headless_runtime((1280.0, 800.0), env);
         rt.frame(0.0);
-        assert!(rt.find("title").is_some());
+        rt
+    }
+
+    fn key(k: Key) -> KeyEvent {
+        KeyEvent::from(k)
+    }
+
+    fn fixtures_dir() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../wrenn-core/tests/fixtures")
+    }
+
+    fn copy_dir_recursive(src: &Path, dst: &Path) {
+        fs::create_dir_all(dst).unwrap();
+        for entry in fs::read_dir(src).unwrap() {
+            let entry = entry.unwrap();
+            let src_path = entry.path();
+            let dst_path = dst.join(entry.file_name());
+            if src_path.is_dir() {
+                copy_dir_recursive(&src_path, &dst_path);
+            } else {
+                fs::copy(&src_path, &dst_path).unwrap();
+            }
+        }
+    }
+
+    /// Pumps headless frames until `pred` holds or `timeout` elapses, for background worker tests.
+    fn wait_until(
+        rt: &mut Runtime<State>,
+        timeout: Duration,
+        mut pred: impl FnMut(&State) -> bool,
+    ) {
+        let start = Instant::now();
+        let mut t = 0.05;
+        while !pred(&rt.state) {
+            assert!(
+                start.elapsed() < timeout,
+                "timed out waiting for expected state"
+            );
+            std::thread::sleep(Duration::from_millis(15));
+            rt.frame(t);
+            t += 0.05;
+        }
+    }
+
+    /// Recording fake `Player` so playback state-machine tests run deterministically without audio.
+    #[derive(Clone, Default)]
+    struct FakePlayer {
+        cmds: Arc<Mutex<Vec<PlayerCommand>>>,
+    }
+
+    impl FakePlayer {
+        fn take_commands(&self) -> Vec<PlayerCommand> {
+            std::mem::take(&mut *self.cmds.lock().unwrap())
+        }
+    }
+
+    impl Player for FakePlayer {
+        fn load(&self, path: &Path, start_paused: bool, generation: u64) {
+            self.cmds.lock().unwrap().push(PlayerCommand::Load {
+                path: path.to_path_buf(),
+                start_paused,
+                generation,
+            });
+        }
+        fn set_next(&self, path: Option<&Path>) {
+            self.cmds
+                .lock()
+                .unwrap()
+                .push(PlayerCommand::SetNext(path.map(Path::to_path_buf)));
+        }
+        fn play(&self) {
+            self.cmds.lock().unwrap().push(PlayerCommand::Play);
+        }
+        fn pause(&self) {
+            self.cmds.lock().unwrap().push(PlayerCommand::Pause);
+        }
+        fn toggle(&self) {}
+        fn stop(&self) {
+            self.cmds.lock().unwrap().push(PlayerCommand::Stop);
+        }
+        fn seek(&self, position_ms: u64) {
+            self.cmds
+                .lock()
+                .unwrap()
+                .push(PlayerCommand::Seek(position_ms));
+        }
+        fn set_volume(&self, volume: u8) {
+            self.cmds
+                .lock()
+                .unwrap()
+                .push(PlayerCommand::SetVolume(volume));
+        }
+        fn set_muted(&self, muted: bool) {
+            self.cmds
+                .lock()
+                .unwrap()
+                .push(PlayerCommand::SetMuted(muted));
+        }
+    }
+
+    #[test]
+    fn enter_plays_selected_row_and_queues_load() {
+        let mut rt = headless_rt(State::demo());
+
+        // Click the third track row ("Slow Orbit", id 3) to focus and select it.
+        let target_key = rt.state.track_keys[2].clone();
+        let expected_id = rt.state.tracks[2].id;
+        let expected_path = rt.state.tracks[2].path.clone();
+
+        rt.click(&target_key);
+        rt.frame(0.05);
+
+        rt.key(key(Key::Enter));
+        rt.frame(0.1);
+
+        assert_eq!(rt.state.current_track, Some(expected_id));
+        assert!(rt.state.playing);
+        assert_eq!(rt.state.queue.items().first(), Some(&expected_id));
+        assert_eq!(rt.state.queue.len(), rt.state.visible_tracks.len() - 2);
+        assert!(rt.state.pending.iter().any(|cmd| matches!(
+            cmd,
+            PlayerCommand::Load { path, start_paused: false, .. } if *path == expected_path
+        )));
+    }
+
+    #[test]
+    fn sort_header_toggles_ascending_and_descending() {
+        let mut rt = headless_rt(State::demo());
+
+        let (x, y) = rt
+            .find("tracks-col-title")
+            .or_else(|| rt.find("title"))
+            .expect("table title header should exist");
+        let header_pos = if y > 60.0 { (x, y) } else { (220.0, 108.0) };
+
+        rt.pointer_down(header_pos.0, header_pos.1);
+        rt.pointer_up(header_pos.0, header_pos.1);
+        rt.frame(0.1);
+
+        let first_asc = rt.state.tracks[rt.state.visible_tracks[0]].title.clone();
+        let last_asc = rt.state.tracks[*rt.state.visible_tracks.last().unwrap()]
+            .title
+            .clone();
+        assert!(
+            first_asc.to_lowercase() <= last_asc.to_lowercase(),
+            "ascending sort expected {first_asc:?} <= {last_asc:?}"
+        );
+
+        rt.pointer_down(header_pos.0, header_pos.1);
+        rt.pointer_up(header_pos.0, header_pos.1);
+        rt.frame(0.2);
+
+        let first_desc = rt.state.tracks[rt.state.visible_tracks[0]].title.clone();
+        let last_desc = rt.state.tracks[*rt.state.visible_tracks.last().unwrap()]
+            .title
+            .clone();
+        assert!(
+            first_desc.to_lowercase() >= last_desc.to_lowercase(),
+            "descending sort expected {first_desc:?} >= {last_desc:?}"
+        );
+        assert_ne!(first_asc, first_desc);
+    }
+
+    #[test]
+    fn search_filters_with_diacritics_folding_and_escape_clears() {
+        let mut rt = headless_rt(State::demo());
+        let total = rt.state.visible_tracks.len();
+        assert_eq!(total, 10_000);
+
+        rt.key(key(Key::Text("/".into())));
+        rt.frame(0.05);
+        for ch in "sigur ros".chars() {
+            rt.key(key(Key::Text(ch.to_string())));
+        }
+        rt.frame(0.1);
+
+        assert_eq!(rt.state.search.text, "sigur ros");
+        assert!(!rt.state.visible_tracks.is_empty());
+        assert!(rt.state.visible_tracks.len() < total);
+        assert!(
+            rt.state
+                .visible_tracks
+                .iter()
+                .all(|&i| rt.state.tracks[i].artist.contains("Sigur Rós"))
+        );
+
+        rt.key(key(Key::Escape));
+        rt.frame(0.15);
+        assert!(rt.state.search.text.is_empty());
+        assert_eq!(rt.state.visible_tracks.len(), total);
+    }
+
+    #[test]
+    fn context_menu_play_next_inserts_after_current_track() {
+        let mut s = State::demo();
+        setup_showcase_playback(&mut s);
+        let current_id = s.current_track.expect("showcase track should be playing");
+        let target_idx = s.visible_tracks[5];
+        let target_id = s.tracks[target_idx].id;
+        let target_key = s.track_keys[target_idx].clone();
+
+        let mut rt = headless_rt(s);
+        let (x, y) = rt.find(&target_key).expect("target row should be visible");
+        rt.secondary_down(x, y);
+        rt.secondary_up(x, y);
+        rt.frame(0.1);
+        assert!(rt.state.menu.is_some());
+
+        rt.click("ctx-play-next");
+        rt.frame(0.2);
+
+        assert!(rt.state.menu.is_none(), "menu item must close the menu");
+        assert_eq!(rt.state.queue.current(), Some(current_id));
+        let cur_idx = rt.state.queue.current_index().unwrap();
+        assert_eq!(rt.state.queue.items()[cur_idx + 1], target_id);
+    }
+
+    #[test]
+    fn space_toggles_play_pause_only_when_search_unfocused() {
+        let mut s = State::demo();
+        setup_showcase_playback(&mut s);
+        let mut rt = headless_rt(s);
+
+        assert!(rt.state.playing);
+        rt.key(key(Key::Text(" ".into())));
+        rt.frame(0.05);
+        assert!(!rt.state.playing);
+        assert_eq!(rt.state.pending.last(), Some(&PlayerCommand::Pause));
+
+        rt.key(key(Key::Text("/".into())));
+        rt.frame(0.1);
+        rt.key(key(Key::Text(" ".into())));
+        rt.frame(0.15);
+        assert!(!rt.state.playing);
+        assert_eq!(rt.state.search.text, " ");
+    }
+
+    #[test]
+    fn empty_state_add_folder_opens_folder_dialog_and_adds_selected_path() {
+        let mut rt = headless_rt(State::empty());
+        rt.click("add-folder");
+        rt.frame(0.05);
+
+        let (kind, opts) = rt
+            .file_dialog()
+            .expect("clicking add-folder should open native folder picker");
+        assert_eq!(kind, FileDialogKind::Folder);
+        assert_eq!(opts.title, "Add music folder");
+
+        let chosen = PathBuf::from("/tmp/wrenn-test-music/Jazz");
+        rt.resolve_file_dialog(Some(chosen.clone())).unwrap();
+        rt.frame(0.1);
+
+        assert_eq!(rt.state.music_folders, vec![chosen]);
+        assert_eq!(
+            rt.state.toast.as_ref().map(|t| t.message.as_str()),
+            Some("Added folder wrenn-test-music/Jazz")
+        );
+    }
+
+    #[test]
+    fn loads_library_from_temp_data_dir_and_rescans_in_background() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        let music_dir = tmp.path().join("music");
+        copy_dir_recursive(&fixtures_dir(), &music_dir);
+
+        // Pre-populate the temp DB using wrenn-core's scanner (never touching real user dirs).
+        let paths = DataPaths::from_data_dir(&data_dir);
+        {
+            let mut lib = Library::open(&paths.db_path).unwrap();
+            lib.add_folder(&music_dir).unwrap();
+            let report = scan(
+                std::slice::from_ref(&music_dir),
+                &mut lib,
+                &paths.covers_dir,
+                |_| {},
+            )
+            .unwrap();
+            assert_eq!(report.added, 6);
+        }
+
+        let state = State::for_backend(BackendConfig {
+            paths,
+            audio: AudioBackendMode::Disabled,
+            media_controls: false,
+        });
+        assert!(state.loading, "startup must not block on SQLite");
+        assert!(state.tracks.is_empty());
+
+        let mut rt = headless_rt(state);
+        wait_until(&mut rt, Duration::from_secs(5), |s| {
+            !s.loading && s.scan_progress.is_none() && s.tracks.len() == 6
+        });
+
+        assert_eq!(rt.state.tracks.len(), 6);
+        assert_eq!(rt.state.albums.len(), 3);
+        assert_eq!(rt.state.music_folders, vec![music_dir]);
+
+        rt.state.flush_on_quit();
+    }
+
+    #[test]
+    fn track_advanced_advances_queue_and_preloads_next_with_repeat_modes() {
+        let mut s = State::demo();
+        let fake = FakePlayer::default();
+        s.set_player(Box::new(fake.clone()));
+
+        let ids: Vec<TrackId> = s.tracks[0..3].iter().map(|t| t.id).collect();
+        let paths: Vec<PathBuf> = s.tracks[0..3].iter().map(|t| t.path.clone()).collect();
+        s.replace_queue(ids.clone(), 0);
+        s.flush_player_commands();
+        let init_cmds = fake.take_commands();
+        let gen1 = s.playback_gen;
+        assert_eq!(
+            init_cmds,
+            vec![
+                PlayerCommand::Load {
+                    path: paths[0].clone(),
+                    start_paused: false,
+                    generation: gen1,
+                },
+                PlayerCommand::SetNext(Some(paths[1].clone())),
+            ]
+        );
+
+        // Gapless advance from track 0 -> track 1 must advance queue and preload track 2.
+        assert!(s.apply_player_event(PlayerEvent::TrackAdvanced {
+            generation: gen1,
+            path: paths[1].clone(),
+        }));
+        s.flush_player_commands();
+        assert_eq!(s.current_track, Some(ids[1]));
+        assert_eq!(s.queue.current_index(), Some(1));
+        assert_eq!(
+            fake.take_commands(),
+            vec![PlayerCommand::SetNext(Some(paths[2].clone()))]
+        );
+
+        // Gapless advance to last track under Repeat::Off preloads None.
+        s.apply_player_event(PlayerEvent::TrackAdvanced {
+            generation: gen1,
+            path: paths[2].clone(),
+        });
+        s.flush_player_commands();
+        assert_eq!(s.current_track, Some(ids[2]));
+        assert_eq!(fake.take_commands(), vec![PlayerCommand::SetNext(None)]);
+
+        // Switching to Repeat::All at the last track wraps and preloads track 0.
+        s.cycle_repeat();
+        s.flush_player_commands();
+        assert_eq!(s.queue.repeat(), Repeat::All);
+        assert_eq!(
+            fake.take_commands(),
+            vec![PlayerCommand::SetNext(Some(paths[0].clone()))]
+        );
+
+        // Switching to Repeat::One preloads the current track (track 2) for gapless repeat.
+        s.cycle_repeat();
+        s.flush_player_commands();
+        assert_eq!(s.queue.repeat(), Repeat::One);
+        assert_eq!(
+            fake.take_commands(),
+            vec![PlayerCommand::SetNext(Some(paths[2].clone()))]
+        );
+    }
+
+    #[test]
+    fn player_error_shows_toast_skips_to_next_and_stops_when_all_fail() {
+        let mut s = State::demo();
+        let fake = FakePlayer::default();
+        s.set_player(Box::new(fake.clone()));
+
+        let t0 = s.tracks[0].clone();
+        let t1 = s.tracks[1].clone();
+        s.replace_queue(vec![t0.id, t1.id], 0);
+        s.flush_player_commands();
+        fake.take_commands();
+
+        // Error on track 0 -> toast "Couldn't play <title>" and load track 1.
+        let gen1 = s.playback_gen;
+        s.apply_player_event(PlayerEvent::Error {
+            generation: gen1,
+            path: t0.path.clone(),
+            next_track: false,
+            message: "corrupt".to_owned(),
+        });
+        s.flush_player_commands();
+
+        assert_eq!(
+            s.toast.as_ref().map(|n| n.message.as_str()),
+            Some(format!("Couldn't play {}", t0.title).as_str())
+        );
+        assert_eq!(s.current_track, Some(t1.id));
+        let gen2 = s.playback_gen;
+        assert!(gen2 > gen1);
+        let cmds = fake.take_commands();
+        assert!(cmds.contains(&PlayerCommand::Load {
+            path: t1.path.clone(),
+            start_paused: false,
+            generation: gen2,
+        }));
+
+        // If track 1 also fails, playback stops instead of looping forever.
+        s.apply_player_event(PlayerEvent::Error {
+            generation: gen2,
+            path: t1.path.clone(),
+            next_track: false,
+            message: "missing".to_owned(),
+        });
+        s.flush_player_commands();
+        assert!(!s.playing);
+        assert!(fake.take_commands().contains(&PlayerCommand::Stop));
+    }
+
+    #[test]
+    fn persistence_round_trip_restores_queue_position_and_volume_paused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        let music_dir = tmp.path().join("music");
+        copy_dir_recursive(&fixtures_dir().join("tagged"), &music_dir);
+
+        let paths = DataPaths::from_data_dir(&data_dir);
+        {
+            let mut lib = Library::open(&paths.db_path).unwrap();
+            lib.add_folder(&music_dir).unwrap();
+            scan(
+                std::slice::from_ref(&music_dir),
+                &mut lib,
+                &paths.covers_dir,
+                |_| {},
+            )
+            .unwrap();
+        }
+
+        // First session: play, set queue/position/volume/mute/shuffle/repeat, then quit.
+        let (saved_queue, saved_current, saved_path) = {
+            let mut rt = headless_rt(State::for_backend(BackendConfig {
+                paths: paths.clone(),
+                audio: AudioBackendMode::Disabled,
+                media_controls: false,
+            }));
+            wait_until(&mut rt, Duration::from_secs(5), |s| {
+                !s.loading && s.tracks.len() == 2 && s.scan_progress.is_none()
+            });
+
+            let ids: Vec<TrackId> = rt.state.tracks.iter().map(|t| t.id).collect();
+            rt.state.replace_queue(ids.clone(), 1);
+            rt.state.position_ms = 120;
+            rt.state.set_volume(62);
+            rt.state.toggle_mute();
+            rt.state.cycle_repeat(); // Repeat::All
+            rt.state.toggle_shuffle();
+
+            let cur = rt.state.current_track.unwrap();
+            let path = rt.state.track(cur).unwrap().path.clone();
+            rt.state.flush_on_quit();
+            (ids, cur, path)
+        };
+
+        // Second session: verify state is restored paused and seeks once Loaded arrives.
+        let fake = FakePlayer::default();
+        let mut rt2 = headless_rt(State::for_backend(BackendConfig {
+            paths,
+            audio: AudioBackendMode::Disabled,
+            media_controls: false,
+        }));
+        rt2.state.set_player(Box::new(fake.clone()));
+        wait_until(&mut rt2, Duration::from_secs(5), |s| {
+            !s.loading && s.tracks.len() == 2 && s.scan_progress.is_none()
+        });
+
+        assert_eq!(rt2.state.queue.items(), saved_queue.as_slice());
+        assert_eq!(rt2.state.current_track, Some(saved_current));
+        assert!(!rt2.state.playing, "restored session must start paused");
+        assert_eq!(rt2.state.position_ms, 120);
+        assert_eq!(rt2.state.volume, 62);
+        assert!(rt2.state.muted);
+        assert!(rt2.state.queue.is_shuffled());
+        assert_eq!(rt2.state.queue.repeat(), Repeat::All);
+
+        let boot_cmds = fake.take_commands();
+        let restored_gen = rt2.state.playback_gen;
+        assert!(boot_cmds.contains(&PlayerCommand::SetVolume(62)));
+        assert!(boot_cmds.contains(&PlayerCommand::SetMuted(true)));
+        assert!(boot_cmds.contains(&PlayerCommand::Load {
+            path: saved_path.clone(),
+            start_paused: true,
+            generation: restored_gen,
+        }));
+
+        // Once libmpv reports Loaded, the deferred Seek to the saved position is issued.
+        rt2.state.apply_player_event(PlayerEvent::Loaded {
+            generation: restored_gen,
+            path: saved_path,
+            duration_ms: 300,
+        });
+        rt2.state.flush_player_commands();
+        assert!(fake.take_commands().contains(&PlayerCommand::Seek(120)));
+
+        rt2.state.flush_on_quit();
+    }
+
+    #[test]
+    fn file_drop_adds_parent_folder_and_folders_popover_removes_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        let music_dir = tmp.path().join("Jazz");
+        copy_dir_recursive(&fixtures_dir().join("tagged"), &music_dir);
+
+        let paths = DataPaths::from_data_dir(&data_dir);
+        let mut rt = headless_rt(State::for_backend(BackendConfig {
+            paths,
+            audio: AudioBackendMode::Disabled,
+            media_controls: false,
+        }));
+        wait_until(&mut rt, Duration::from_secs(5), |s| !s.loading);
+        assert!(rt.state.tracks.is_empty());
+
+        // Drop a single audio file onto the window: adds its parent folder and scans it.
+        let dropped_file = music_dir.join("01-sunrise.flac");
+        rt.drop_files(vec![dropped_file], None);
+        rt.frame(0.1);
+
+        assert!(
+            rt.state
+                .toast
+                .as_ref()
+                .is_some_and(|t| t.message.starts_with("Added folder ")),
+            "expected Added folder toast, got {:?}",
+            rt.state.toast
+        );
+
+        wait_until(&mut rt, Duration::from_secs(5), |s| {
+            s.tracks.len() == 2 && s.scan_progress.is_none()
+        });
+        assert_eq!(rt.state.music_folders, vec![music_dir]);
+
+        // Open the folders popover and remove the folder.
+        rt.click("folders-btn");
+        rt.frame(0.2);
+        assert!(rt.state.folders_open);
+
+        rt.click("folder-remove-0");
+        rt.frame(0.3);
+        wait_until(&mut rt, Duration::from_secs(5), |s| {
+            s.music_folders.is_empty() && s.tracks.is_empty()
+        });
+
+        rt.state.flush_on_quit();
+    }
+
+    #[test]
+    fn window_title_reflects_playing_state() {
+        let mut s = State::demo();
+        assert_eq!(s.window_title(), "Wrenn");
+
+        let tr = s.tracks[1].clone();
+        s.play_from_visible(tr.id);
+        assert_eq!(
+            s.window_title(),
+            format!("{} — {} · Wrenn", tr.title, tr.artist)
+        );
+
+        s.toggle_play(); // pause
+        assert_eq!(s.window_title(), "Wrenn");
+    }
+
+    #[test]
+    fn end_to_end_null_mpv_plays_scanned_fixture_to_ended() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        let music_dir = tmp.path().join("music");
+        copy_dir_recursive(&fixtures_dir().join("untagged"), &music_dir);
+
+        let paths = DataPaths::from_data_dir(&data_dir);
+        {
+            let mut lib = Library::open(&paths.db_path).unwrap();
+            lib.add_folder(&music_dir).unwrap();
+            scan(
+                std::slice::from_ref(&music_dir),
+                &mut lib,
+                &paths.covers_dir,
+                |_| {},
+            )
+            .unwrap();
+        }
+
+        let mut rt = headless_rt(State::for_backend(BackendConfig {
+            paths,
+            audio: AudioBackendMode::Null,
+            media_controls: false,
+        }));
+
+        // Wait for library load and initial scan; libmpv stays uninitialized until first playback.
+        wait_until(&mut rt, Duration::from_secs(5), |s| {
+            !s.loading && s.tracks.len() == 2 && s.scan_progress.is_none()
+        });
+        assert!(
+            rt.state.player.is_none(),
+            "MpvPlayer should initialize lazily on first playback demand"
+        );
+
+        let wav = rt
+            .state
+            .tracks
+            .iter()
+            .find(|t| t.path.extension().and_then(|e| e.to_str()) == Some("wav"))
+            .expect("plain-tone.wav fixture should be indexed")
+            .id;
+
+        rt.state.replace_queue(vec![wav], 0);
+        rt.frame(0.1);
+
+        // Wait for lazy libmpv (ao=null) init + playback of the ~300 ms WAV fixture to Ended.
+        wait_until(&mut rt, Duration::from_secs(5), |s| {
+            s.player.is_some() && !s.playing && s.duration_ms > 0
+        });
+        assert_eq!(rt.state.current_track, Some(wav));
+
+        rt.state.flush_on_quit();
+    }
+
+    #[test]
+    fn refresh_library_preserves_selection_queue_and_now_playing_by_track_id() {
+        let mut s = State::demo();
+        setup_showcase_playback(&mut s);
+
+        let playing_id = s.current_track.unwrap();
+        let selected_key = s.table.selected().next().unwrap().to_owned();
+        let queue_before = s.queue.items().to_vec();
+        let current_idx_before = s.queue.current_index();
+
+        // Simulate a rescan snapshot with the same TrackIds intact.
+        let snapshot = worker::LibrarySnapshot {
+            prepared: worker::PreparedLibrary::build(
+                s.tracks.clone(),
+                s.albums.clone(),
+                s.artists.clone(),
+                s.playlists.clone(),
+                s.playlist_entries.clone(),
+            ),
+            folders: vec![PathBuf::from("/music/main")],
+        };
+        s.refresh_library(snapshot);
+
+        assert_eq!(s.current_track, Some(playing_id));
+        assert_eq!(s.queue.items(), queue_before.as_slice());
+        assert_eq!(s.queue.current_index(), current_idx_before);
+        assert!(s.table.is_selected(&selected_key));
+    }
+
+    #[test]
+    fn responsive_resize_across_breakpoints_preserves_state_and_toggles_columns() {
+        let mut s = State::demo();
+        setup_showcase_playback(&mut s);
+        s.search = TextEdit::new("harbor");
+        s.recompute();
+        let selected_key = s.track_keys[s.visible_tracks[0]].clone();
+        s.table.select(selected_key.clone());
+
+        let mut rt = headless_rt(s);
+
+        // 1. Desktop (1280x800): all 5 columns and volume bar present.
+        assert!(rt.find("header/album").is_some());
+        assert!(rt.find("np-volume-row").is_some());
+        assert!(rt.find("rail-tucked").is_none());
+
+        // 2. Resize to Narrow (900x600): tucked by default, 5 columns kept, state preserved.
+        rt.set_viewport((900.0, 600.0), 1.0);
+        rt.settle_all();
+        rt.frame(0.05);
+        assert!(rt.find("rail-tucked").is_some());
+        assert!(rt.find("now-playing-peek").is_some());
+        assert!(rt.find("header/album").is_some());
+        assert!(rt.find("np-volume-row").is_none());
+        assert_eq!(rt.state.search.text, "harbor");
+        assert!(rt.state.table.is_selected(&selected_key));
+
+        // 3. Expand narrow rail via chevron: 264 px rail, Album column hidden, state preserved.
+        rt.click("rail-toggle");
+        rt.settle_all();
+        rt.frame(0.30);
+        assert!(rt.state.narrow_rail_expanded);
+        assert!(rt.find("rail-expanded").is_some());
+        assert!(rt.find("header/album").is_none());
+        assert_eq!(rt.state.search.text, "harbor");
+        assert!(rt.state.table.is_selected(&selected_key));
+
+        // 4. Resize to Small (420x620): stacked sheets with Up next tab, then switch to Songs.
+        rt.set_viewport((420.0, 620.0), 1.0);
+        rt.settle_all();
+        rt.frame(0.35);
+        assert!(rt.find("tab-queue").is_some());
+        assert!(rt.find("now-playing").is_some());
+        assert!(rt.find("rail-expanded").is_none());
+        assert_eq!(rt.state.search.text, "harbor");
+        assert!(rt.state.table.is_selected(&selected_key));
+
+        rt.click("tab-songs");
+        rt.settle_all();
+        rt.frame(0.40);
+        assert!(rt.find("tracks-compact-rows").is_some());
+        assert!(rt.state.table.is_selected(&selected_key));
+
+        // 5. Resize back to Desktop (1280x800): 5-column desktop restored, state intact.
+        rt.set_viewport((1280.0, 800.0), 1.0);
+        rt.settle_all();
+        rt.frame(0.45);
+        assert!(rt.find("header/album").is_some());
+        assert!(rt.find("np-volume-row").is_some());
+        assert_eq!(rt.state.search.text, "harbor");
+        assert!(rt.state.table.is_selected(&selected_key));
+    }
+
+    #[test]
+    fn ctrl_e_toggles_narrow_rail_tucked_and_expanded() {
+        let mut s = State::demo();
+        setup_showcase_playback(&mut s);
+        let env = Env {
+            system_dark: true,
+            scale: 1.0,
+        };
+        let mut rt = App::new(app_spec())
+            .with_state(s)
+            .on_key_capture(on_key)
+            .headless_runtime((900.0, 600.0), env);
+        rt.frame(0.0);
+
+        assert!(!rt.state.narrow_rail_expanded);
+        assert!(rt.find("rail-tucked").is_some());
+        assert!(rt.find("header/album").is_some());
+
+        rt.key(key(Key::Command('e')));
+        rt.settle_all();
+        rt.frame(0.30);
+        assert!(rt.state.narrow_rail_expanded);
+        assert!(rt.find("rail-expanded").is_some());
+        assert!(rt.find("header/album").is_none());
+
+        rt.key(key(Key::Command('e')));
+        rt.settle_all();
+        rt.frame(0.60);
+        assert!(!rt.state.narrow_rail_expanded);
+        assert!(rt.find("rail-tucked").is_some());
+        assert!(rt.find("header/album").is_some());
+    }
+
+    #[test]
+    fn popovers_and_empty_queue_stay_inside_window_at_380px() {
+        let mut s = State::demo();
+        s.music_folders = vec![PathBuf::from("/home/listener/Music/Library")];
+        let env = Env {
+            system_dark: true,
+            scale: 1.0,
+        };
+        let mut rt = App::new(app_spec())
+            .with_state(s)
+            .on_key_capture(on_key)
+            .headless_runtime((380.0, 560.0), env);
+        rt.frame(0.0);
+
+        // Empty queue hint text must stay inside the 380 px window width.
+        let empty_q = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("queue-empty"))
+            .expect("queue-empty container should mount when queue is empty");
+        assert!(
+            empty_q.rect[0] >= 0.0 && empty_q.rect[0] + empty_q.rect[2] <= 380.0 + 0.5,
+            "queue-empty rect overflowed 380 px window: {:?}",
+            empty_q.rect
+        );
+
+        // Folders popover must stay inside the 380x560 window.
+        rt.click("folders-btn");
+        rt.settle_all();
+        rt.frame(0.2);
+        let pop = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("folders-popover-content"))
+            .expect("folders popover content should be open");
+        assert!(
+            pop.rect[0] >= 0.0 && pop.rect[0] + pop.rect[2] <= 380.0 + 0.5,
+            "folders popover overflowed horizontally at 380 px: {:?}",
+            pop.rect
+        );
+        assert!(
+            pop.rect[1] >= 0.0 && pop.rect[1] + pop.rect[3] <= 560.0 + 0.5,
+            "folders popover overflowed vertically at 560 px: {:?}",
+            pop.rect
+        );
+
+        // Close folders popover, switch to Songs tab, and open context menu near right edge.
+        rt.key(key(Key::Escape));
+        rt.settle_all();
+        rt.frame(0.3);
+        assert!(
+            !rt.state.folders_open,
+            "Escape should close folders popover"
+        );
+        rt.click("tab-songs");
+        rt.settle_all();
+        rt.frame(0.4);
+        assert!(
+            !rt.state.small_show_queue,
+            "tab-songs should switch to Songs"
+        );
+        rt.frame(0.45);
+        let target_key = rt.state.track_keys[rt.state.visible_tracks[0]].clone();
+        let (_x, y) = rt.find(&target_key).expect("first compact song row");
+        rt.secondary_down(340.0, y);
+        rt.secondary_up(340.0, y);
+        rt.settle_all();
+        rt.frame(0.5);
+        assert!(rt.state.menu.is_some());
+        let menu_item = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("ctx-play"))
+            .expect("context menu item should mount");
+        assert!(
+            menu_item.rect[0] >= 0.0 && menu_item.rect[0] + menu_item.rect[2] <= 380.0 + 0.5,
+            "context menu overflowed horizontally at 380 px: {:?}",
+            menu_item.rect
+        );
+    }
+
+    #[derive(Clone, Debug, PartialEq)]
+    enum MediaCall {
+        Metadata(wrenn_platform::Metadata),
+        Playback(wrenn_platform::Playback),
+        Volume(f64),
+    }
+
+    #[derive(Clone, Default)]
+    struct FakeMediaControls {
+        calls: Arc<Mutex<Vec<MediaCall>>>,
+    }
+
+    impl FakeMediaControls {
+        fn take(&self) -> Vec<MediaCall> {
+            std::mem::take(&mut *self.calls.lock().unwrap())
+        }
+    }
+
+    impl state::MediaControlsSink for FakeMediaControls {
+        fn set_metadata(
+            &mut self,
+            metadata: wrenn_platform::Metadata,
+        ) -> Result<(), wrenn_platform::Error> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(MediaCall::Metadata(metadata));
+            Ok(())
+        }
+
+        fn set_playback(
+            &mut self,
+            playback: wrenn_platform::Playback,
+        ) -> Result<(), wrenn_platform::Error> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(MediaCall::Playback(playback));
+            Ok(())
+        }
+
+        fn set_volume(&mut self, volume: f64) -> Result<(), wrenn_platform::Error> {
+            self.calls.lock().unwrap().push(MediaCall::Volume(volume));
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn media_controls_sync_pushes_on_track_status_seek_volume_and_skips_position_ticks() {
+        use wrenn_core::CoverId;
+        use wrenn_platform::{Metadata as MediaMetadata, Playback as MediaPlayback};
+
+        let mut s = State::demo();
+        s.covers_dir = Some(PathBuf::from("/tmp/wrenn-covers"));
+        s.tracks[0].cover = Some(CoverId("abc123".to_owned()));
+
+        let fake = FakeMediaControls::default();
+        s.set_media_controls(Box::new(fake.clone()));
+        let init = fake.take();
+        assert_eq!(
+            init,
+            vec![
+                MediaCall::Metadata(MediaMetadata::default()),
+                MediaCall::Playback(MediaPlayback::Stopped),
+                MediaCall::Volume(0.75),
+            ]
+        );
+
+        // Starting track 0 pushes metadata (including cover thumbnail path) and Playing @ 0 ms.
+        let t0 = s.tracks[0].clone();
+        let t1 = s.tracks[1].clone();
+        s.replace_queue(vec![t0.id, t1.id], 0);
+        s.sync_media_controls();
+        assert_eq!(
+            fake.take(),
+            vec![
+                MediaCall::Metadata(MediaMetadata {
+                    title: Some(t0.title.clone()),
+                    artist: Some(t0.artist.clone()),
+                    album: Some(t0.album.clone()),
+                    cover_path: Some(PathBuf::from("/tmp/wrenn-covers/abc123.jpg")),
+                    duration_ms: Some(t0.duration_ms),
+                }),
+                MediaCall::Playback(MediaPlayback::Playing { position_ms: 0 }),
+            ]
+        );
+
+        // Ordinary Position ticks must NOT push redundant D-Bus updates.
+        let gen1 = s.playback_gen;
+        s.apply_player_event(PlayerEvent::Position {
+            generation: gen1,
+            position_ms: 12_000,
+        });
+        s.sync_media_controls();
+        s.apply_player_event(PlayerEvent::Position {
+            generation: gen1,
+            position_ms: 12_200,
+        });
+        s.sync_media_controls();
+        assert!(
+            fake.take().is_empty(),
+            "Position ticks must not push MPRIS updates"
+        );
+
+        // Pausing pushes Paused with the latest position anchor.
+        s.pause();
+        s.sync_media_controls();
+        assert_eq!(
+            fake.take(),
+            vec![MediaCall::Playback(MediaPlayback::Paused {
+                position_ms: 12_200
+            })]
+        );
+
+        // Resuming pushes Playing with the current position anchor.
+        s.play();
+        s.sync_media_controls();
+        assert_eq!(
+            fake.take(),
+            vec![MediaCall::Playback(MediaPlayback::Playing {
+                position_ms: 12_200
+            })]
+        );
+
+        // Explicit seek pushes the new position even though playback status stays Playing.
+        s.seek_ms(45_000);
+        s.sync_media_controls();
+        assert_eq!(
+            fake.take(),
+            vec![MediaCall::Playback(MediaPlayback::Playing {
+                position_ms: 45_000
+            })]
+        );
+
+        // Volume and mute changes push normalized volume (0.0 when muted).
+        s.toggle_mute();
+        s.sync_media_controls();
+        assert_eq!(fake.take(), vec![MediaCall::Volume(0.0)]);
+
+        s.set_volume(50);
+        s.sync_media_controls();
+        assert_eq!(fake.take(), vec![MediaCall::Volume(0.5)]);
+
+        // Stop pushes empty metadata and Stopped.
+        s.stop_playback();
+        s.sync_media_controls();
+        assert_eq!(
+            fake.take(),
+            vec![
+                MediaCall::Metadata(MediaMetadata::default()),
+                MediaCall::Playback(MediaPlayback::Stopped),
+            ]
+        );
+    }
+
+    #[test]
+    fn media_control_events_drive_playback_seek_volume_and_lifecycle() {
+        use wrenn_platform::ControlEvent;
+
+        let mut s = State::demo();
+        let fake_player = FakePlayer::default();
+        s.set_player(Box::new(fake_player.clone()));
+
+        let ids: Vec<TrackId> = s.tracks[0..2].iter().map(|t| t.id).collect();
+        s.replace_queue(ids.clone(), 0);
+        s.flush_player_commands();
+        fake_player.take_commands();
+
+        let mut tx = Tx::default();
+
+        // Pause / Play / Toggle
+        assert!(s.apply_media_control(ControlEvent::Pause, &mut tx));
+        assert!(!s.playing);
+        assert!(s.apply_media_control(ControlEvent::Play, &mut tx));
+        assert!(s.playing);
+        assert!(s.apply_media_control(ControlEvent::Toggle, &mut tx));
+        assert!(!s.playing);
+        assert!(s.apply_media_control(ControlEvent::Toggle, &mut tx));
+        assert!(s.playing);
+
+        // SetPosition & relative Seek
+        assert!(s.apply_media_control(ControlEvent::SetPosition(30_000), &mut tx));
+        assert_eq!(s.position_ms, 30_000);
+        assert!(s.apply_media_control(ControlEvent::Seek(10_000), &mut tx));
+        assert_eq!(s.position_ms, 40_000);
+        assert!(s.apply_media_control(ControlEvent::Seek(-15_000), &mut tx));
+        assert_eq!(s.position_ms, 25_000);
+
+        // Previous (> 3 s restarts current track to 0; <= 3 s steps back)
+        assert!(s.apply_media_control(ControlEvent::Previous, &mut tx));
+        assert_eq!(s.current_track, Some(ids[0]));
+        assert_eq!(s.position_ms, 0);
+
+        // Next advances to track 1
+        assert!(s.apply_media_control(ControlEvent::Next, &mut tx));
+        assert_eq!(s.current_track, Some(ids[1]));
+
+        // SetVolume updates State::volume and unmutes when > 0
+        s.toggle_mute();
+        assert!(s.muted);
+        assert!(s.apply_media_control(ControlEvent::SetVolume(0.42), &mut tx));
+        assert_eq!(s.volume, 42);
+        assert!(!s.muted);
+
+        // Stop clears active track and queues PlayerCommand::Stop
+        assert!(s.apply_media_control(ControlEvent::Stop, &mut tx));
+        assert_eq!(s.current_track, None);
+        assert!(!s.playing);
+        s.flush_player_commands();
+        assert!(fake_player.take_commands().contains(&PlayerCommand::Stop));
+
+        // Play after Stop resumes from the queue cleanly
+        assert!(s.apply_media_control(ControlEvent::Play, &mut tx));
+        assert_eq!(s.current_track, Some(ids[1]));
+        assert!(s.playing);
+
+        // Raise and Quit are accepted without panicking in headless Tx
+        assert!(!s.apply_media_control(ControlEvent::Raise, &mut tx));
+        assert!(!s.apply_media_control(ControlEvent::Quit, &mut tx));
+    }
+
+    #[test]
+    fn context_menu_add_to_playlist_appends_track_and_shows_toast() {
+        let mut s = State::demo();
+        setup_showcase_playback(&mut s);
+        let target_idx = s.visible_tracks[3];
+        let target_id = s.tracks[target_idx].id;
+        let target_key = s.track_keys[target_idx].clone();
+        let before_len = s.playlist_entries[&PlaylistId(1)].len();
+
+        let mut rt = headless_rt(s);
+        let (x, y) = rt.find(&target_key).expect("target row should be visible");
+        rt.secondary_down(x, y);
+        rt.secondary_up(x, y);
+        rt.frame(0.1);
+        assert!(rt.state.menu.is_some());
+
+        // Clicking "Add to playlist" opens its submenu immediately.
+        rt.click("ctx-add-playlist");
+        rt.frame(0.2);
+        assert!(
+            rt.state.menu_playlist_sub,
+            "Add to playlist submenu should open"
+        );
+
+        rt.click("ctx-add-pl-1");
+        rt.frame(0.3);
+
+        assert!(rt.state.menu.is_none());
+        assert!(!rt.state.menu_playlist_sub);
+        let entries = &rt.state.playlist_entries[&PlaylistId(1)];
+        assert_eq!(entries.len(), before_len + 1);
+        assert_eq!(entries.last().unwrap().track_id, Some(target_id));
+        assert_eq!(
+            rt.state.toast.as_ref().map(|t| t.message.as_str()),
+            Some("Added to Late Night Paper")
+        );
+    }
+
+    #[test]
+    fn playlist_inline_rename_and_delete_confirm_popover() {
+        let mut s = State::demo();
+        s.set_view(View::Playlists);
+        let mut rt = headless_rt(s);
+
+        // Start inline rename on playlist 1 ("Late Night Paper"), type new name, and press Enter.
+        rt.click("pl-rename-1");
+        rt.frame(0.05);
+        assert_eq!(rt.state.renaming_playlist, Some(PlaylistId(1)));
+
+        rt.state.rename_edit = TextEdit::new("Midnight Sketches");
+        rt.frame(0.1);
+        rt.click("playlist-rename-save");
+        rt.frame(0.15);
+
+        assert_eq!(rt.state.renaming_playlist, None);
+        assert_eq!(
+            rt.state.playlist(PlaylistId(1)).unwrap().name,
+            "Midnight Sketches"
+        );
+
+        // Delete playlist 2 via the confirmation popover.
+        let before_count = rt.state.playlists.len();
+        rt.click("pl-delete-2");
+        rt.frame(0.2);
+        assert_eq!(
+            rt.state.delete_confirm,
+            Some((PlaylistId(2), "pl-delete-2".to_owned()))
+        );
+        assert!(
+            rt.find("playlist-delete-confirm").is_some(),
+            "delete confirmation popover button should be mounted"
+        );
+
+        rt.click("playlist-delete-confirm");
+        rt.frame(0.25);
+
+        assert!(rt.state.delete_confirm.is_none());
+        assert_eq!(rt.state.playlists.len(), before_count - 1);
+        assert!(rt.state.playlist(PlaylistId(2)).is_none());
+    }
+
+    #[test]
+    fn save_queue_as_playlist_creates_playlist_from_queue() {
+        let mut s = State::demo();
+        let ids: Vec<TrackId> = s.tracks[0..4].iter().map(|t| t.id).collect();
+        s.replace_queue(ids.clone(), 0);
+        let before_playlists = s.playlists.len();
+
+        let mut rt = headless_rt(s);
+        rt.click("queue-save-playlist");
+        rt.frame(0.1);
+
+        assert_eq!(rt.state.playlists.len(), before_playlists + 1);
+        let saved = rt
+            .state
+            .playlists
+            .iter()
+            .find(|p| p.name == "Queue")
+            .expect("saved queue playlist should exist");
+        assert_eq!(saved.track_count, 4);
+        let saved_ids: Vec<Option<TrackId>> = rt.state.playlist_entries[&saved.id]
+            .iter()
+            .map(|e| e.track_id)
+            .collect();
+        assert_eq!(saved_ids, ids.into_iter().map(Some).collect::<Vec<_>>());
+        assert_eq!(
+            rt.state.toast.as_ref().map(|t| t.message.as_str()),
+            Some("Saved queue as Queue")
+        );
+    }
+
+    #[test]
+    fn playlist_detail_remove_entry_via_context_menu_and_reorder() {
+        let mut s = State::demo();
+        s.set_view(View::Playlist(PlaylistId(1)));
+        let initial_len = s.playlist_entries[&PlaylistId(1)].len();
+        let first_title = s.playlist_entries[&PlaylistId(1)][0].title.clone();
+        let second_title = s.playlist_entries[&PlaylistId(1)][1].title.clone();
+        let first_uid = s.playlist_entry_uids[&PlaylistId(1)][0].clone();
+
+        let mut rt = headless_rt(s);
+
+        // Move index 0 -> index 1 directly (SortableList on_move callback calls move_playlist_entry).
+        rt.state.move_playlist_entry(PlaylistId(1), 0, 1);
+        rt.frame(0.05);
+        rt.settle_all();
+        rt.frame(0.1);
+        assert_eq!(
+            rt.state.playlist_entries[&PlaylistId(1)][0].title,
+            second_title
+        );
+        assert_eq!(
+            rt.state.playlist_entries[&PlaylistId(1)][1].title,
+            first_title
+        );
+
+        // Right-click the moved item and choose "Remove from playlist".
+        let row_key = format!("playlist-entries-item-{first_uid}");
+        let (x, y) = rt
+            .find(&row_key)
+            .expect("sortable playlist entry row should be visible");
+        rt.secondary_down(x, y);
+        rt.secondary_up(x, y);
+        rt.frame(0.15);
+        assert!(rt.state.menu.is_some());
+        assert_eq!(rt.state.menu_playlist_entry, Some((PlaylistId(1), 1)));
+
+        rt.click("ctx-remove-from-playlist");
+        rt.frame(0.25);
+
+        assert!(rt.state.menu.is_none());
+        assert_eq!(
+            rt.state.playlist_entries[&PlaylistId(1)].len(),
+            initial_len - 1
+        );
+        assert!(
+            !rt.state.playlist_entries[&PlaylistId(1)]
+                .iter()
+                .any(|e| e.title == first_title)
+        );
+    }
+
+    #[test]
+    fn import_and_export_playlist_in_temp_data_dir_and_via_file_drop() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        let music_dir = tmp.path().join("music");
+        copy_dir_recursive(&fixtures_dir(), &music_dir);
+
+        let paths = DataPaths::from_data_dir(&data_dir);
+        let export_path = tmp.path().join("exports/road-trip.wrenn");
+        let drop_path = tmp.path().join("drops/portable.wrenn");
+
+        {
+            let mut lib = Library::open(&paths.db_path).unwrap();
+            lib.add_folder(&music_dir).unwrap();
+            scan(
+                std::slice::from_ref(&music_dir),
+                &mut lib,
+                &paths.covers_dir,
+                |_| {},
+            )
+            .unwrap();
+            let tracks = lib.all_tracks().unwrap();
+            let pl = lib.create_playlist("Road Trip").unwrap();
+            let entries: Vec<wrenn_core::NewPlaylistEntry> = tracks
+                .iter()
+                .take(2)
+                .map(wrenn_core::NewPlaylistEntry::from_track)
+                .collect();
+            lib.set_playlist_entries(pl.id, &entries).unwrap();
+
+            // Write a separate `.wrenn` file to test drag-and-drop import (1 matched + 1 missing).
+            let sunrise = tracks
+                .iter()
+                .find(|t| t.title == "Sunrise")
+                .expect("Sunrise fixture track");
+            fs::create_dir_all(drop_path.parent().unwrap()).unwrap();
+            let drop_json = format!(
+                r#"{{
+                    "format": "wrenn-playlist",
+                    "version": 1,
+                    "name": "Late night",
+                    "created": "2026-12-13T01:00:00Z",
+                    "updated": "2026-12-13T01:00:00Z",
+                    "tracks": [
+                        {{
+                            "path": "{}",
+                            "title": "Sunrise",
+                            "artist": "The Wrens",
+                            "album": "Morning Songs",
+                            "duration_ms": {}
+                        }},
+                        {{
+                            "path": "/missing/archive/ghost.flac",
+                            "title": "Ghost",
+                            "artist": "Nobody",
+                            "album": "Nowhere",
+                            "duration_ms": 180000
+                        }}
+                    ]
+                }}"#,
+                sunrise.path.display(),
+                sunrise.duration_ms
+            );
+            fs::write(&drop_path, drop_json).unwrap();
+        }
+
+        let state = State::for_backend(BackendConfig {
+            paths: paths.clone(),
+            audio: AudioBackendMode::Disabled,
+            media_controls: false,
+        });
+        let mut rt = headless_rt(state);
+        wait_until(&mut rt, Duration::from_secs(5), |s| {
+            !s.loading && s.scan_progress.is_none() && s.tracks.len() == 6 && s.playlists.len() == 1
+        });
+
+        rt.state.set_view(View::Playlists);
+        rt.frame(0.1);
+
+        // 1. Export playlist 1 via Export button -> save dialog -> background thread -> toast.
+        let pl_id = rt.state.playlists[0].id;
+        rt.click(&format!("pl-export-{}", pl_id.0));
+        rt.frame(0.15);
+
+        let (kind, opts) = rt
+            .file_dialog()
+            .expect("Export button should open Save dialog");
+        assert_eq!(kind, FileDialogKind::Save);
+        assert_eq!(opts.file_name.as_deref(), Some("Road Trip.wrenn"));
+        rt.resolve_file_dialog(Some(export_path.clone())).unwrap();
+        rt.frame(0.2);
+
+        wait_until(&mut rt, Duration::from_secs(5), |s| {
+            s.toast
+                .as_ref()
+                .is_some_and(|t| t.message.starts_with("Exported to "))
+        });
+        assert!(export_path.is_file(), "exported .wrenn file should exist");
+
+        // 2. Import the exported `.wrenn` file via the Import button -> open dialog -> background thread.
+        rt.state.toast = None;
+        rt.click("playlist-import-btn");
+        rt.frame(0.3);
+
+        let (kind, opts) = rt
+            .file_dialog()
+            .expect("Import button should open file dialog");
+        assert_eq!(kind, FileDialogKind::Open);
+        assert!(
+            opts.filters
+                .iter()
+                .any(|(_, exts)| exts.iter().any(|e| e == "wrenn")
+                    && exts.iter().any(|e| e == "m3u8"))
+        );
+        rt.resolve_file_dialog(Some(export_path)).unwrap();
+        rt.frame(0.35);
+
+        wait_until(&mut rt, Duration::from_secs(5), |s| {
+            s.playlists.len() == 2
+                && s.toast
+                    .as_ref()
+                    .is_some_and(|t| t.message == "Imported Road Trip: 2 songs")
+        });
+
+        // 3. Dropping a `.wrenn` file imports it instead of adding its parent folder.
+        let folders_before = rt.state.music_folders.clone();
+        rt.drop_files(vec![drop_path], None);
+        rt.frame(0.4);
+
+        wait_until(&mut rt, Duration::from_secs(5), |s| {
+            s.playlists.len() == 3
+                && s.toast
+                    .as_ref()
+                    .is_some_and(|t| t.message == "Imported Late night: 1 song, 1 missing")
+        });
+        assert_eq!(
+            rt.state.music_folders, folders_before,
+            "dropping a playlist file must not add its parent directory as a music folder"
+        );
+
+        let imported = rt
+            .state
+            .playlists
+            .iter()
+            .find(|p| p.name == "Late night")
+            .expect("dropped playlist should be imported");
+        let imported_entries = &rt.state.playlist_entries[&imported.id];
+        assert_eq!(imported_entries.len(), 2);
+        assert!(!imported_entries[0].is_missing());
+        assert!(imported_entries[1].is_missing());
+
+        // 4. Export as M3U8 via filter_index = Some(1) even when path ends with `.wrenn`.
+        rt.state.toast = None;
+        let m3u8_expected = tmp.path().join("exports/road-trip.m3u8");
+        rt.click(&format!("pl-export-{}", pl_id.0));
+        rt.frame(0.45);
+        rt.resolve_save_file_dialog(Some(SaveFileChoice {
+            path: tmp.path().join("exports/road-trip.wrenn"),
+            filter_index: Some(1),
+        }))
+        .unwrap();
+        rt.frame(0.5);
+        wait_until(&mut rt, Duration::from_secs(5), |s| {
+            s.toast
+                .as_ref()
+                .is_some_and(|t| t.message.contains("road-trip.m3u8"))
+        });
+        let m3u8_text = fs::read_to_string(&m3u8_expected).expect("exported .m3u8 file");
+        assert!(m3u8_text.starts_with("#EXTM3U"));
+
+        rt.state.flush_on_quit();
+    }
+
+    #[test]
+    fn context_menu_new_playlist_seeds_track_and_commits_on_enter() {
+        let mut s = State::demo();
+        setup_showcase_playback(&mut s);
+        let target_idx = s.visible_tracks[2];
+        let target_id = s.tracks[target_idx].id;
+        let target_key = s.track_keys[target_idx].clone();
+        let before_count = s.playlists.len();
+
+        let mut rt = headless_rt(s);
+        let (x, y) = rt.find(&target_key).expect("target row should be visible");
+        rt.secondary_down(x, y);
+        rt.secondary_up(x, y);
+        rt.frame(0.1);
+
+        rt.click("ctx-add-playlist");
+        rt.frame(0.2);
+        rt.click("ctx-add-pl-new");
+        rt.frame(0.3);
+
+        assert_eq!(rt.state.view, View::Playlists);
+        assert!(rt.state.creating_playlist);
+        assert_eq!(rt.state.new_playlist_seed_tracks, vec![target_id]);
+
+        for ch in "Morning Commute".chars() {
+            rt.key(key(Key::Text(ch.to_string())));
+        }
+        rt.frame(0.35);
+        rt.key(key(Key::Enter));
+        rt.frame(0.4);
+
+        assert!(!rt.state.creating_playlist);
+        assert_eq!(rt.state.playlists.len(), before_count + 1);
+        let created = rt
+            .state
+            .playlists
+            .iter()
+            .find(|p| p.name == "Morning Commute")
+            .expect("new playlist should be created");
+        assert_eq!(created.track_count, 1);
+        assert_eq!(
+            rt.state.playlist_entries[&created.id][0].track_id,
+            Some(target_id)
+        );
+        assert_eq!(
+            rt.state.toast.as_ref().map(|t| t.message.as_str()),
+            Some("Added to Morning Commute")
+        );
+    }
+
+    #[test]
+    fn missing_playlist_entry_is_skipped_by_playback_and_relinked_after_rescan() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        let music_dir = tmp.path().join("music");
+        let tagged_dir = music_dir.join("tagged");
+        fs::create_dir_all(&tagged_dir).unwrap();
+
+        // Start with only one audio file present; the second file will arrive before rescan.
+        let sunrise_src = fixtures_dir().join("tagged/01-sunrise.flac");
+        let cafe_src = fixtures_dir().join("tagged/02-cafe.mp3");
+        let sunrise_dst = tagged_dir.join("01-sunrise.flac");
+        let cafe_dst = tagged_dir.join("02-cafe.mp3");
+        fs::copy(&sunrise_src, &sunrise_dst).unwrap();
+
+        let paths = DataPaths::from_data_dir(&data_dir);
+        {
+            let mut lib = Library::open(&paths.db_path).unwrap();
+            lib.add_folder(&music_dir).unwrap();
+            scan(
+                std::slice::from_ref(&music_dir),
+                &mut lib,
+                &paths.covers_dir,
+                |_| {},
+            )
+            .unwrap();
+        }
+
+        let wrenn_path = tmp.path().join("relink-test.wrenn");
+        let wrenn_json = format!(
+            r#"{{
+                "format": "wrenn-playlist",
+                "version": 1,
+                "name": "Morning Mix",
+                "tracks": [
+                    {{
+                        "path": "{}",
+                        "title": "Sunrise",
+                        "artist": "The Wrens",
+                        "album": "Morning Songs",
+                        "duration_ms": 1000
+                    }},
+                    {{
+                        "path": "{}",
+                        "title": "Café",
+                        "artist": "The Wrens",
+                        "album": "Morning Songs",
+                        "duration_ms": 1000
+                    }}
+                ]
+            }}"#,
+            sunrise_dst.display(),
+            cafe_dst.display()
+        );
+        fs::write(&wrenn_path, wrenn_json).unwrap();
+
+        let state = State::for_backend(BackendConfig {
+            paths: paths.clone(),
+            audio: AudioBackendMode::Disabled,
+            media_controls: false,
+        });
+        let mut rt = headless_rt(state);
+        wait_until(&mut rt, Duration::from_secs(5), |s| {
+            !s.loading && s.scan_progress.is_none() && s.tracks.len() == 1
+        });
+
+        // Import the `.wrenn` file: 1 matched, 1 missing.
+        rt.drop_files(vec![wrenn_path], None);
+        rt.frame(0.1);
+        wait_until(&mut rt, Duration::from_secs(5), |s| {
+            s.playlists.len() == 1
+                && s.toast
+                    .as_ref()
+                    .is_some_and(|t| t.message == "Imported Morning Mix: 1 song, 1 missing")
+        });
+
+        let pl_id = rt.state.playlists[0].id;
+        assert_eq!(rt.state.playlist_entries[&pl_id].len(), 2);
+        assert!(!rt.state.playlist_entries[&pl_id][0].is_missing());
+        assert!(rt.state.playlist_entries[&pl_id][1].is_missing());
+
+        // Playing the playlist skips the missing entry.
+        rt.state.set_view(View::Playlists);
+        rt.frame(0.15);
+        rt.click(&format!("pl-play-{}", pl_id.0));
+        rt.frame(0.2);
+        assert_eq!(
+            rt.state.queue.len(),
+            1,
+            "missing entry should be skipped when playing a playlist"
+        );
+
+        // Add the missing file to the music folder and trigger a background rescan.
+        fs::copy(&cafe_src, &cafe_dst).unwrap();
+        rt.state.request_rescan();
+        rt.frame(0.25);
+
+        wait_until(&mut rt, Duration::from_secs(5), |s| {
+            s.tracks.len() == 2
+                && s.scan_progress.is_none()
+                && s.playlist_entries
+                    .get(&pl_id)
+                    .is_some_and(|entries| entries.len() == 2 && !entries[1].is_missing())
+        });
+
+        // After relinking, playing the playlist queues both tracks.
+        rt.click(&format!("pl-play-{}", pl_id.0));
+        rt.frame(0.3);
+        assert_eq!(rt.state.queue.len(), 2);
+
+        rt.state.flush_on_quit();
+    }
+
+    #[test]
+    fn play_after_ended_reloads_track_and_preloads_next() {
+        let mut s = State::demo();
+        let fake = FakePlayer::default();
+        s.set_player(Box::new(fake.clone()));
+
+        let t0 = s.tracks[0].clone();
+        let t1 = s.tracks[1].clone();
+        s.replace_queue(vec![t0.id], 0);
+        s.flush_player_commands();
+        let gen1 = s.playback_gen;
+        fake.take_commands();
+
+        // Natural EOF at end of Repeat::Off queue clears loaded_in_player.
+        assert!(s.apply_player_event(PlayerEvent::Ended { generation: gen1 }));
+        assert!(!s.playing);
+        assert!(!s.loaded_in_player);
+        assert_eq!(s.current_track, Some(t0.id));
+
+        // Appending a track while idle after Ended does not send a dropped SetNext yet.
+        s.add_to_queue(t1.id);
+        s.flush_player_commands();
+        assert!(fake.take_commands().is_empty());
+
+        // Pressing Play must issue a fresh Load + SetNext instead of a no-op Play.
+        s.play();
+        s.flush_player_commands();
+        assert!(s.playing);
+        assert!(s.loaded_in_player);
+        let gen2 = s.playback_gen;
+        assert!(gen2 > gen1);
+        assert_eq!(
+            fake.take_commands(),
+            vec![
+                PlayerCommand::Load {
+                    path: t0.path.clone(),
+                    start_paused: false,
+                    generation: gen2,
+                },
+                PlayerCommand::SetNext(Some(t1.path.clone())),
+            ]
+        );
+    }
+
+    #[test]
+    fn error_on_current_track_ignores_stale_track_advanced_and_stays_paused_on_restore() {
+        let mut s = State::demo();
+        let fake = FakePlayer::default();
+        s.set_player(Box::new(fake.clone()));
+
+        let t0 = s.tracks[0].clone();
+        let t1 = s.tracks[1].clone();
+        let t2 = s.tracks[2].clone();
+        s.replace_queue(vec![t0.id, t1.id, t2.id], 0);
+        s.flush_player_commands();
+        let gen1 = s.playback_gen;
+        fake.take_commands();
+
+        // Error on A advances once to B and bumps generation.
+        assert!(s.apply_player_event(PlayerEvent::Error {
+            generation: gen1,
+            path: t0.path.clone(),
+            next_track: false,
+            message: "corrupt".to_owned(),
+        }));
+        s.flush_player_commands();
+        let gen2 = s.playback_gen;
+        assert!(gen2 > gen1);
+        assert_eq!(s.current_track, Some(t1.id));
+        assert!(s.playing);
+        assert_eq!(
+            fake.take_commands(),
+            vec![
+                PlayerCommand::Load {
+                    path: t1.path.clone(),
+                    start_paused: false,
+                    generation: gen2,
+                },
+                PlayerCommand::SetNext(Some(t2.path.clone())),
+            ]
+        );
+
+        // Even if a stale TrackAdvanced(B, gen1) were queued, State must drop it instead of
+        // double-advancing to C.
+        assert!(!s.apply_player_event(PlayerEvent::TrackAdvanced {
+            generation: gen1,
+            path: t1.path.clone(),
+        }));
+        assert_eq!(s.current_track, Some(t1.id));
+        assert!(fake.take_commands().is_empty());
+
+        // Paused session restore: if the restored track fails, skipping to B must stay paused.
+        s.restore_playback(persistence::PersistedPlayback {
+            queue: vec![t0.id, t1.id],
+            current_index: Some(0),
+            position_ms: 15_000,
+            volume: 70,
+            muted: false,
+            shuffle: false,
+            repeat: Repeat::Off,
+        });
+        s.flush_player_commands();
+        let restore_gen = s.playback_gen;
+        assert!(!s.playing);
+        fake.take_commands();
+
+        assert!(s.apply_player_event(PlayerEvent::Error {
+            generation: restore_gen,
+            path: t0.path.clone(),
+            next_track: false,
+            message: "missing".to_owned(),
+        }));
+        s.flush_player_commands();
+        assert!(!s.playing, "error during paused restore must stay paused");
+        assert_eq!(s.current_track, Some(t1.id));
+        let next_gen = s.playback_gen;
+        assert_eq!(
+            fake.take_commands(),
+            vec![
+                PlayerCommand::Load {
+                    path: t1.path.clone(),
+                    start_paused: true,
+                    generation: next_gen,
+                },
+                PlayerCommand::SetNext(None),
+            ]
+        );
+    }
+
+    #[test]
+    fn error_on_preloaded_next_skips_once_and_wraps_two_track_repeat_all() {
+        let mut s = State::demo();
+        let fake = FakePlayer::default();
+        s.set_player(Box::new(fake.clone()));
+
+        let t0 = s.tracks[0].clone();
+        let t1 = s.tracks[1].clone();
+        let t2 = s.tracks[2].clone();
+
+        // 1. 2-track Repeat::All queue [A (good), B (corrupt)]: A finishes, preloaded B fails ->
+        //    must advance past B once and wrap back to A without retrying B or stopping.
+        s.queue.set_repeat(Repeat::All);
+        s.replace_queue(vec![t0.id, t1.id], 0);
+        s.flush_player_commands();
+        let gen1 = s.playback_gen;
+        fake.take_commands();
+
+        assert!(s.apply_player_event(PlayerEvent::Error {
+            generation: gen1,
+            path: t1.path.clone(),
+            next_track: true,
+            message: "corrupt".to_owned(),
+        }));
+        s.flush_player_commands();
+        assert!(s.playing, "2-track Repeat::All should wrap back to A");
+        assert_eq!(s.current_track, Some(t0.id));
+        assert_eq!(
+            s.toast.as_ref().map(|n| n.message.as_str()),
+            Some(format!("Couldn't play {}", t1.title).as_str())
+        );
+        let gen2 = s.playback_gen;
+        assert_eq!(
+            fake.take_commands(),
+            vec![
+                PlayerCommand::Load {
+                    path: t0.path.clone(),
+                    start_paused: false,
+                    generation: gen2,
+                },
+                PlayerCommand::SetNext(Some(t1.path.clone())),
+            ]
+        );
+
+        // 2. 3-track Repeat::Off queue [A, B (corrupt), C]: preloaded B fails -> skips straight to C.
+        s.queue.set_repeat(Repeat::Off);
+        s.replace_queue(vec![t0.id, t1.id, t2.id], 0);
+        s.flush_player_commands();
+        let gen3 = s.playback_gen;
+        fake.take_commands();
+
+        assert!(s.apply_player_event(PlayerEvent::Error {
+            generation: gen3,
+            path: t1.path.clone(),
+            next_track: true,
+            message: "corrupt".to_owned(),
+        }));
+        s.flush_player_commands();
+        assert_eq!(s.current_track, Some(t2.id));
+        assert!(s.playing);
+        let gen4 = s.playback_gen;
+        assert_eq!(
+            fake.take_commands(),
+            vec![
+                PlayerCommand::Load {
+                    path: t2.path.clone(),
+                    start_paused: false,
+                    generation: gen4,
+                },
+                PlayerCommand::SetNext(None),
+            ]
+        );
+
+        // 3. 2-track Repeat::Off queue [A, B (corrupt)]: preloaded B fails -> stops without retrying B.
+        s.replace_queue(vec![t0.id, t1.id], 0);
+        s.flush_player_commands();
+        let gen5 = s.playback_gen;
+        fake.take_commands();
+
+        assert!(s.apply_player_event(PlayerEvent::Error {
+            generation: gen5,
+            path: t1.path.clone(),
+            next_track: true,
+            message: "corrupt".to_owned(),
+        }));
+        s.flush_player_commands();
+        assert!(!s.playing);
+        assert!(!s.loaded_in_player);
+        assert_eq!(s.current_track, Some(t1.id));
+        assert_eq!(fake.take_commands(), vec![PlayerCommand::Stop]);
+    }
+
+    #[test]
+    fn stale_track_advanced_after_manual_skip_or_replace_queue_is_ignored() {
+        let mut s = State::demo();
+        let fake = FakePlayer::default();
+        s.set_player(Box::new(fake.clone()));
+
+        let t0 = s.tracks[0].clone();
+        let t1 = s.tracks[1].clone();
+        let t2 = s.tracks[2].clone();
+        let t3 = s.tracks[3].clone();
+
+        s.replace_queue(vec![t0.id, t1.id, t2.id], 0);
+        s.flush_player_commands();
+        let gen1 = s.playback_gen;
+        fake.take_commands();
+
+        // User manually skips to track 1 while a TrackAdvanced(t1, gen1) is still in flight.
+        s.next_track();
+        s.flush_player_commands();
+        assert_eq!(s.current_track, Some(t1.id));
+        fake.take_commands();
+
+        assert!(!s.apply_player_event(PlayerEvent::TrackAdvanced {
+            generation: gen1,
+            path: t1.path.clone(),
+        }));
+        assert!(!s.apply_player_event(PlayerEvent::Position {
+            generation: gen1,
+            position_ms: 99_000,
+        }));
+        assert!(!s.apply_player_event(PlayerEvent::Ended { generation: gen1 }));
+        assert_eq!(s.current_track, Some(t1.id));
+        assert_eq!(s.position_ms, 0);
+        assert!(s.playing);
+
+        // User replaces the queue while a TrackAdvanced from gen2 is in flight.
+        let gen2 = s.playback_gen;
+        s.replace_queue(vec![t3.id, t0.id], 0);
+        s.flush_player_commands();
+        fake.take_commands();
+
+        assert!(!s.apply_player_event(PlayerEvent::TrackAdvanced {
+            generation: gen2,
+            path: t2.path.clone(),
+        }));
+        assert_eq!(s.current_track, Some(t3.id));
+        assert!(fake.take_commands().is_empty());
+    }
+
+    #[test]
+    fn next_track_at_end_of_queue_stops_cleanly_and_play_restarts_from_zero() {
+        use wrenn_platform::Playback as MediaPlayback;
+
+        let mut s = State::demo();
+        let fake = FakePlayer::default();
+        let media = FakeMediaControls::default();
+        s.set_player(Box::new(fake.clone()));
+        s.set_media_controls(Box::new(media.clone()));
+
+        let t0 = s.tracks[0].clone();
+        s.replace_queue(vec![t0.id], 0);
+        s.flush_player_commands();
+        s.sync_media_controls();
+        let gen1 = s.playback_gen;
+        s.apply_player_event(PlayerEvent::Position {
+            generation: gen1,
+            position_ms: 42_000,
+        });
+        assert_eq!(s.position_ms, 42_000);
+        fake.take_commands();
+        media.take();
+
+        // Pressing Next at the end of a Repeat::Off queue stops cleanly and resets position to 0.
+        s.next_track();
+        s.flush_player_commands();
+        s.sync_media_controls();
+        assert!(!s.playing);
+        assert!(!s.loaded_in_player);
+        assert_eq!(s.position_ms, 0);
+        assert_eq!(fake.take_commands(), vec![PlayerCommand::Stop]);
+        assert!(
+            media
+                .take()
+                .contains(&MediaCall::Playback(MediaPlayback::Paused {
+                    position_ms: 0
+                })),
+            "MPRIS must receive position 0 after next_track stops at queue end"
+        );
+
+        // Pressing Play afterwards must reload from 0 rather than sending Play on a paused offset.
+        s.play();
+        s.flush_player_commands();
+        let gen2 = s.playback_gen;
+        assert!(s.playing);
+        assert!(s.loaded_in_player);
+        assert_eq!(
+            fake.take_commands(),
+            vec![
+                PlayerCommand::Load {
+                    path: t0.path.clone(),
+                    start_paused: false,
+                    generation: gen2,
+                },
+                PlayerCommand::SetNext(None),
+            ]
+        );
+    }
+
+    #[test]
+    fn seek_and_prev_with_nothing_loaded_are_noops() {
+        let mut s = State::demo();
+        assert_eq!(s.current_track, None);
+        assert!(s.pending.is_empty());
+
+        s.seek_ms(0);
+        s.seek_ms(12_000);
+        s.seek_frac(0.5);
+        s.seek_relative_ms(5_000);
+        s.prev_track();
+        s.next_track();
+
+        assert!(
+            s.pending.is_empty(),
+            "seek/prev/next with nothing loaded must not queue commands (which would spawn libmpv): {:?}",
+            s.pending
+        );
+        assert_eq!(s.position_ms, 0);
+    }
+
+    #[test]
+    fn shuffle_queue_shows_playback_order_and_drag_reorder_updates_next_track() {
+        let mut s = State::demo();
+        let fake = FakePlayer::default();
+        s.set_player(Box::new(fake.clone()));
+
+        let ids: Vec<TrackId> = s.tracks[0..6].iter().map(|t| t.id).collect();
+        s.replace_queue(ids.clone(), 0);
+        s.flush_player_commands();
+        fake.take_commands();
+
+        let ver_before = s.queue_version;
+        s.toggle_shuffle();
+        s.flush_player_commands();
+        assert!(s.queue.is_shuffled());
+        assert!(
+            s.queue_version > ver_before,
+            "toggling shuffle must bump queue_version so virtualized queue rows re-order"
+        );
+
+        let shuffled_order: Vec<TrackId> = s.queue.playback_iter().collect();
+        assert_eq!(shuffled_order[0], ids[0]);
+        assert_eq!(&shuffled_order[1..], s.queue.upcoming().as_slice());
+
+        // Expected SetNext after enabling shuffle is the shuffled second track.
+        let expected_first_next = s.track(shuffled_order[1]).unwrap().path.clone();
+        assert_eq!(
+            fake.take_commands(),
+            vec![PlayerCommand::SetNext(Some(expected_first_next))]
+        );
+
+        // Drag the last row in shuffled playback order (pos 5) right after current (pos 1).
+        let dragged_id = shuffled_order[5];
+        let dragged_path = s.track(dragged_id).unwrap().path.clone();
+        s.move_queue_item(5, 1);
+        s.flush_player_commands();
+        assert_eq!(s.queue.current(), Some(ids[0]));
+        assert_eq!(s.queue.peek_next(), Some(dragged_id));
+        assert_eq!(s.queue.upcoming()[0], dragged_id);
+        assert_eq!(
+            fake.take_commands(),
+            vec![PlayerCommand::SetNext(Some(dragged_path.clone()))]
+        );
+
+        // Verify clicking/jumping and removing in shuffled playback order act on playback rows,
+        // and that the UI renders consistent keys across Desktop, Narrow, and Small viewports.
+        let removed_id = s.queue.playback_iter().nth(2).unwrap();
+        s.remove_queue_index(2);
+        s.flush_player_commands();
+        assert!(
+            !s.queue.playback_iter().any(|id| id == removed_id),
+            "remove_queue_index(2) must remove playback-order row 2"
+        );
+        fake.take_commands();
+
+        let mut rt = headless_rt(s);
+        // Desktop queue row 1 key must match the dragged track's UID (at its logical item index).
+        let dragged_item_idx = rt.state.queue.order_index(1).unwrap();
+        let dragged_uid_key = format!("queue-item-q{}", rt.state.queue_uids[dragged_item_idx]);
+        assert!(
+            rt.find(&dragged_uid_key).is_some(),
+            "Desktop queue must render dragged track {dragged_uid_key} in playback order"
+        );
+
+        // Next track actually plays the dragged track.
+        rt.state.next_track();
+        rt.state.flush_player_commands();
+        assert_eq!(rt.state.current_track, Some(dragged_id));
+        let next_cmds = fake.take_commands();
+        assert!(next_cmds.iter().any(|cmd| matches!(
+            cmd,
+            PlayerCommand::Load { path, start_paused: false, .. } if *path == dragged_path
+        )));
+
+        // Narrow tucked, narrow expanded, and small viewports all render cleanly while shuffled.
+        rt.set_viewport((900.0, 600.0), 1.0);
+        rt.settle_all();
+        rt.frame(0.1);
+        rt.state.toggle_narrow_rail();
+        rt.settle_all();
+        rt.frame(0.35);
+        rt.set_viewport((420.0, 620.0), 1.0);
+        rt.settle_all();
+        rt.frame(0.45);
+    }
+
+    #[test]
+    fn quit_flushes_pending_commands_and_latest_playback_fifo_before_shutdown() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        let music_dir = tmp.path().join("music");
+        let export_path = tmp.path().join("exports/quit-export.wrenn");
+        copy_dir_recursive(&fixtures_dir().join("tagged"), &music_dir);
+
+        let paths = DataPaths::from_data_dir(&data_dir);
+        let pl_id = {
+            let mut lib = Library::open(&paths.db_path).unwrap();
+            lib.add_folder(&music_dir).unwrap();
+            scan(
+                std::slice::from_ref(&music_dir),
+                &mut lib,
+                &paths.covers_dir,
+                |_| {},
+            )
+            .unwrap();
+            let tracks = lib.all_tracks().unwrap();
+            let pl = lib.create_playlist("Before Quit").unwrap();
+            lib.set_playlist_entries(
+                pl.id,
+                &[wrenn_core::NewPlaylistEntry::from_track(&tracks[0])],
+            )
+            .unwrap();
+            pl.id
+        };
+
+        let mut rt = headless_rt(State::for_backend(BackendConfig {
+            paths: paths.clone(),
+            audio: AudioBackendMode::Disabled,
+            media_controls: false,
+        }));
+        wait_until(&mut rt, Duration::from_secs(5), |s| {
+            !s.loading && s.scan_progress.is_none() && s.tracks.len() == 2 && s.playlists.len() == 1
+        });
+
+        // Queue a stale older SavePlayback directly on the worker channel before the newer state.
+        let stale = persistence::PersistedPlayback {
+            queue: vec![rt.state.tracks[0].id],
+            current_index: Some(0),
+            position_ms: 1_000,
+            volume: 25,
+            muted: true,
+            shuffle: false,
+            repeat: Repeat::Off,
+        };
+        let _ = rt
+            .state
+            .backend
+            .as_ref()
+            .unwrap()
+            .lib_tx
+            .send(worker::LibraryCommand::SavePlayback(stale));
+
+        // Queue an optimistic rename, a playlist export, and update final playback state without
+        // pumping another poll frame before quit.
+        rt.state.renaming_playlist = Some(pl_id);
+        rt.state.rename_edit = TextEdit::new("Saved On Quit");
+        rt.state.commit_rename_playlist();
+        rt.state.export_playlist_to(pl_id, export_path.clone());
+        let first_id = rt.state.tracks[0].id;
+        rt.state.replace_queue(vec![first_id], 0);
+        rt.state.position_ms = 42_000;
+        rt.state.set_volume(88);
+
+        // `flush_on_quit` must send remaining intents + final SavePlayback + Shutdown FIFO and join
+        // `wrenn-library` before returning.
+        rt.state.flush_on_quit();
+
+        let lib = Library::open(&paths.db_path).unwrap();
+        let playlists = lib.playlists().unwrap();
+        assert_eq!(playlists.len(), 1);
+        assert_eq!(playlists[0].name, "Saved On Quit");
+        assert!(
+            export_path.is_file(),
+            "queued playlist export must finish before shutdown returns"
+        );
+        let exported_text = fs::read_to_string(&export_path).unwrap();
+        assert!(exported_text.contains("\"name\": \"Saved On Quit\""));
+
+        let saved = persistence::load_playback_state(&lib);
+        assert_eq!(saved.volume, 88);
+        assert_eq!(saved.position_ms, 42_000);
+        assert!(!saved.muted);
+    }
+
+    #[test]
+    fn scan_finished_does_not_revert_pending_optimistic_playlist_edit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        let music_dir = tmp.path().join("music");
+        copy_dir_recursive(&fixtures_dir().join("tagged"), &music_dir);
+
+        let paths = DataPaths::from_data_dir(&data_dir);
+        let pl_id = {
+            let mut lib = Library::open(&paths.db_path).unwrap();
+            lib.add_folder(&music_dir).unwrap();
+            scan(
+                std::slice::from_ref(&music_dir),
+                &mut lib,
+                &paths.covers_dir,
+                |_| {},
+            )
+            .unwrap();
+            lib.create_playlist("Original Name").unwrap().id
+        };
+
+        let mut rt = headless_rt(State::for_backend(BackendConfig {
+            paths: paths.clone(),
+            audio: AudioBackendMode::Disabled,
+            media_controls: false,
+        }));
+        wait_until(&mut rt, Duration::from_secs(5), |s| {
+            !s.loading && s.scan_progress.is_none() && s.tracks.len() == 2 && s.playlists.len() == 1
+        });
+
+        // Add a new audio file and queue a Rescan followed immediately by an optimistic rename so
+        // `ScanFinished` (built before the rename runs) arrives ahead of `PlaylistsUpdated`.
+        fs::copy(
+            fixtures_dir().join("folder-cover/01-rain.ogg"),
+            music_dir.join("01-rain.ogg"),
+        )
+        .unwrap();
+        rt.state.request_rescan();
+        rt.state.renaming_playlist = Some(pl_id);
+        rt.state.rename_edit = TextEdit::new("Renamed During Scan");
+        rt.state.commit_rename_playlist();
+
+        // Pump frame-by-frame until all 3 tracks are loaded; the playlist name must NEVER revert
+        // to "Original Name" on any intermediate frame!
+        let start = Instant::now();
+        let mut t = 0.05;
+        let mut saw_three_tracks = false;
+        while start.elapsed() < Duration::from_secs(5) {
+            rt.frame(t);
+            t += 0.05;
+            assert_eq!(
+                rt.state.playlist(pl_id).unwrap().name,
+                "Renamed During Scan",
+                "ScanFinished must not revert pending optimistic playlist edit"
+            );
+            if rt.state.tracks.len() == 3 && rt.state.scan_progress.is_none() {
+                saw_three_tracks = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(saw_three_tracks, "rescan should have indexed the 3rd track");
+
+        rt.state.flush_on_quit();
+        let lib = Library::open(&paths.db_path).unwrap();
+        assert_eq!(lib.playlists().unwrap()[0].name, "Renamed During Scan");
+    }
+
+    #[test]
+    fn launch_paths_play_audio_files_and_import_playlists() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        let music_dir = tmp.path().join("album");
+        copy_dir_recursive(&fixtures_dir().join("tagged"), &music_dir);
+        let sunrise_path = music_dir.join("01-sunrise.flac");
+        let cafe_path = music_dir.join("02-cafe.mp3");
+
+        let wrenn_path = tmp.path().join("launch-mix.wrenn");
+        let wrenn_json = format!(
+            r#"{{
+                "format": "wrenn-playlist",
+                "version": 1,
+                "name": "Launch Mix",
+                "tracks": [
+                    {{
+                        "path": "{}",
+                        "title": "Sunrise",
+                        "artist": "The Wrens",
+                        "album": "Morning Songs",
+                        "duration_ms": 300
+                    }}
+                ]
+            }}"#,
+            sunrise_path.display()
+        );
+        fs::write(&wrenn_path, wrenn_json).unwrap();
+
+        let paths = DataPaths::from_data_dir(&data_dir);
+        let fake = FakePlayer::default();
+        let mut state = State::for_backend(BackendConfig {
+            paths: paths.clone(),
+            audio: AudioBackendMode::Disabled,
+            media_controls: false,
+        })
+        .with_launch_paths(vec![cafe_path.clone(), sunrise_path.clone(), wrenn_path]);
+        state.set_player(Box::new(fake.clone()));
+
+        let mut rt = headless_rt(state);
+        // Opening audio files outside configured folders adds their parent folder, scans it,
+        // queues and plays them in argument order, and imports the `.wrenn` playlist too.
+        wait_until(&mut rt, Duration::from_secs(5), |s| {
+            !s.loading
+                && s.scan_progress.is_none()
+                && s.tracks.len() == 2
+                && s.playing
+                && s.playlists.len() == 1
+        });
+
+        let cur = rt
+            .state
+            .current_track
+            .and_then(|id| rt.state.track(id))
+            .unwrap();
+        assert_eq!(cur.path, cafe_path);
+        assert_eq!(rt.state.queue.len(), 2);
+        let second_id = rt.state.queue.items()[1];
+        assert_eq!(rt.state.track(second_id).unwrap().path, sunrise_path);
+        assert_eq!(rt.state.playlists[0].name, "Launch Mix");
+        let cmds = fake.take_commands();
+        assert!(cmds.iter().any(|cmd| matches!(
+            cmd,
+            PlayerCommand::Load { path, start_paused: false, .. } if *path == cafe_path
+        )));
+
+        rt.state.flush_on_quit();
+
+        // Second launch when files are already indexed plays immediately on LibraryLoaded without
+        // waiting for a rescan.
+        let fake2 = FakePlayer::default();
+        let mut state2 = State::for_backend(BackendConfig {
+            paths,
+            audio: AudioBackendMode::Disabled,
+            media_controls: false,
+        })
+        .with_launch_paths(vec![sunrise_path.clone()]);
+        state2.set_player(Box::new(fake2.clone()));
+
+        let mut rt2 = headless_rt(state2);
+        wait_until(&mut rt2, Duration::from_secs(5), |s| {
+            !s.loading && s.playing
+        });
+        let cur2 = rt2
+            .state
+            .current_track
+            .and_then(|id| rt2.state.track(id))
+            .unwrap();
+        assert_eq!(cur2.path, sunrise_path);
+        assert!(fake2.take_commands().iter().any(|cmd| matches!(
+            cmd,
+            PlayerCommand::Load { path, start_paused: false, .. } if *path == sunrise_path
+        )));
+
+        rt2.state.flush_on_quit();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn install_desktop_prefix_ignores_xdg_data_home() {
+        let tmp = tempfile::tempdir().unwrap();
+        let prefix = tmp.path().join("prefix");
+        let xdg_data = tmp.path().join("real-xdg-data");
+        fs::create_dir_all(&xdg_data).unwrap();
+        let dummy_bin = tmp.path().join("dummy-wrenn");
+        fs::write(&dummy_bin, "#!/bin/sh\nexit 0\n").unwrap();
+
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/install-desktop");
+
+        let install = std::process::Command::new(&script)
+            .args([
+                "--prefix",
+                prefix.to_str().unwrap(),
+                "--bin",
+                dummy_bin.to_str().unwrap(),
+            ])
+            .env("XDG_DATA_HOME", &xdg_data)
+            .output()
+            .unwrap();
+        assert!(
+            install.status.success(),
+            "install-desktop failed: {}",
+            String::from_utf8_lossy(&install.stderr)
+        );
+
+        assert!(prefix.join("bin/wrenn").is_file());
+        assert!(
+            prefix
+                .join("share/applications/dev.wrenn.Wrenn.desktop")
+                .is_file()
+        );
+        assert!(
+            prefix
+                .join("share/icons/hicolor/256x256/apps/dev.wrenn.Wrenn.png")
+                .is_file()
+        );
+        assert!(
+            fs::read_dir(&xdg_data).unwrap().next().is_none(),
+            "--prefix must never write into XDG_DATA_HOME"
+        );
+
+        // Place a sentinel file in XDG_DATA_HOME to verify --uninstall --prefix does not touch it.
+        let sentinel_dir = xdg_data.join("applications");
+        fs::create_dir_all(&sentinel_dir).unwrap();
+        let sentinel = sentinel_dir.join("dev.wrenn.Wrenn.desktop");
+        fs::write(&sentinel, "keep-me").unwrap();
+
+        let uninstall = std::process::Command::new(&script)
+            .args(["--uninstall", "--prefix", prefix.to_str().unwrap()])
+            .env("XDG_DATA_HOME", &xdg_data)
+            .output()
+            .unwrap();
+        assert!(
+            uninstall.status.success(),
+            "install-desktop --uninstall failed: {}",
+            String::from_utf8_lossy(&uninstall.stderr)
+        );
+
+        assert!(!prefix.join("bin/wrenn").exists());
+        assert!(
+            !prefix
+                .join("share/applications/dev.wrenn.Wrenn.desktop")
+                .exists()
+        );
+        assert!(
+            sentinel.is_file(),
+            "--uninstall --prefix must not delete files from XDG_DATA_HOME"
+        );
+    }
+
+    #[test]
+    fn playlist_detail_saturates_huge_durations_without_panicking() {
+        use std::collections::HashMap;
+        use wrenn_core::{Playlist, PlaylistEntry};
+
+        let pid = PlaylistId(1);
+        let playlists = vec![Playlist {
+            id: pid,
+            name: "Crafted Huge".to_owned(),
+            created_at: 0,
+            updated_at: 0,
+            track_count: 3,
+        }];
+        let mut entries = HashMap::new();
+        entries.insert(
+            pid,
+            (0..3)
+                .map(|pos| PlaylistEntry {
+                    position: pos,
+                    track_id: None,
+                    path: PathBuf::from(format!("/gone/{pos}.flac")),
+                    title: format!("Huge {pos}"),
+                    artist: "Artist".to_owned(),
+                    album: "Album".to_owned(),
+                    duration_ms: i64::MAX as u64,
+                })
+                .collect(),
+        );
+        let mut s = State::with_library(Vec::new(), Vec::new(), Vec::new(), playlists, entries);
+        s.set_view(View::Playlist(pid));
+        let mut rt = headless_rt(s);
+        rt.frame(0.05);
+        assert!(rt.find("playlist-header").is_some());
+    }
+
+    #[test]
+    fn empty_library_with_playlists_shows_normal_shell_and_playlists_tab() {
+        let mut s = State::empty();
+        scene_empty_with_playlists(&mut s);
+        let mut rt = headless_rt(s);
+
+        // Songs tab shows the inline empty prompt while the folder tabs (including Playlists)
+        // stay visible.
+        assert!(rt.find("tracks-empty-library").is_some());
+        assert!(rt.find("add-folder").is_some());
+        assert!(rt.find("tab-playlists").is_some());
+
+        // Clicking Playlists opens the Playlists tab showing the imported playlist.
+        rt.click("tab-playlists");
+        rt.frame(0.05);
+        assert_eq!(rt.state.view, View::Playlists);
+        assert!(rt.find("pl-open-1").is_some());
     }
 }

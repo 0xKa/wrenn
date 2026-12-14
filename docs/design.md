@@ -39,8 +39,11 @@ Every panel is a sheet of paper resting on a desk. At the default 1280×800 wind
 - **Desk:** the window background. It holds the wordmark and the search field, and nothing else.
 - **Library sheet:** the largest sheet, on the left. Folder-style tabs on its top edge switch
   between Songs, Artists, Albums and Playlists. The active tab is joined to the sheet.
-- **Now-playing sheet:** top right, with the big cover, title, artist, seek bar and controls. Its
-  top-right corner is folded.
+- **Now-playing sheet:** top right, with the big cover, title, artist · album, seek bar, transport
+  controls, and a compact volume bar (mute toggle, slider, and mono percentage) below a hairline
+  divider. Its top-right corner is folded. On desktop widths between 1080 and 1160 px, the right
+  column tightens from 336 px to 312 px and the cover scales to keep both controls and three queue
+  rows visible without clipping.
 - **Queue sheet:** under the now-playing sheet, showing what's up next. It is drawn as the top of a
   small stack of sheets.
 - **No bottom bar.** The player lives in the now-playing sheet.
@@ -56,27 +59,40 @@ Rules for the paper look:
 ### Narrow windows (680–1080 px, e.g. 900×600)
 
 The right-hand now-playing and queue sheets stay docked beside the library sheet with no overlay or
-scrim, toggling between two side-by-side states (automatically tucked below ~1080 px wide, and
-toggleable via a chevron on the sheet or a keyboard shortcut):
+scrim, toggling between two side-by-side states (automatically tucked below 1080 px wide, and
+toggleable via the chevron on the rail, clicking the peeking cover/queue, or `Ctrl+E` / `Cmd+E`,
+with a 200 ms ease-out width animation and sequential content fade):
 
-- **Tucked (88 px peeking sheets, default below ~1080 px):** the right sheets narrow to a pair of
+- **Tucked (88 px peeking sheets, default below 1080 px):** the right sheets narrow to a pair of
   peeking edges flush against the right side of the window (amber left edge on Now Playing, cover
   thumbnail, progress bar and timestamps, play/pause + prev/next; upcoming cover stack on Queue).
   The library sheet expands to show all 5 track-table columns (`#`, `Title`, `Artist`, `Album`,
   `Time`).
 - **Expanded (264 px tightened rail):** the right sheets widen into a compact two-sheet stack
-  (168 px cover, full title/artist/album, full seek bar and shuffle/repeat controls, 3-item Up Next
-  queue), while the library sheet narrows cleanly beside them and hides the `Album` column.
+  (up to 168 px cover, full title/artist/album, full seek bar and shuffle/repeat controls, 3-item
+  Up Next queue, omitting the volume row so all controls and queue rows fit at 600 px height),
+  while the library sheet narrows cleanly beside them and hides the `Album` column.
+- **Desk header:** stays full-width (`24 px` side margins, `48 px` tall) so the folders button and
+  search field stay stationary when toggling the rail and never collide with the wordmark at 680 px.
 
-### Small windows (< 680 px, down to ~380 px, e.g. 420×620)
+### Small windows (< 680 px, down to 380×560 min size, e.g. 420×620)
 
-Below ~680 px wide, the two sheets stack vertically with no overlays or scrims:
+Below 680 px wide, the two sheets stack vertically with no overlays or scrims (window `min_size` is
+`380×560`):
 
-- **Top sheet (Now playing):** folded top-right corner, compact horizontal header (`74 px` cover
-  beside title, artist and album), full seek bar, and all five transport controls underneath.
+- **Desk header:** tightens to `42 px` tall with `16 px` margins, a shrinkable search field, and a
+  compact scan counter (`1,234/5,000` with full tooltip) below 540 px so all controls fit at 380 px.
+- **Top sheet (Now playing):** folded top-right corner (`22 px`), compact horizontal header
+  (`74 px` cover beside title, clickable artist and album, full seek bar, and all five transport
+  controls underneath).
 - **Bottom sheet (Queue / Library):** folder tabs along its top edge switch between `Up next`
-  (queue), `Songs`, `Albums` and `Playlists`, using compact two-line rows (title + artist/album,
-  right-aligned mono duration).
+  (queue with count), `Songs`, `Albums` (2-column cover grid), and `Playlists`, using compact
+  two-line rows (`42 px` height: title + artist/album, right-aligned mono duration).
+- **Artists in small windows:** kept out of the 4-tab strip because adding a fifth folder tab would
+  overflow a 380 px window once queue counts reach four or five digits. Artists remain reachable by
+  clicking the artist name in the Now Playing sheet, via right-click → *Go to artist* (whose back
+  button opens the full Artists list), or through live desk search; resizing below 680 px while
+  already viewing `Artists` or an artist detail preserves that view in the bottom sheet.
 
 ## Color scheme: Graphite, Neutral and deep amber
 

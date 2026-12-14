@@ -1,0 +1,9 @@
+{
+  "events": [
+    { "t": 0.10, "type": "key", "name": "/" },
+    { "t": 0.20, "type": "type", "text": "harbor", "every": 0.02 },
+    { "t": 0.50, "type": "tap", "key": "t8" },
+    { "t": 0.65, "type": "key", "name": "Enter" },
+    { "t": 0.85, "type": "mark", "name": "playing-harbor-match" }
+  ]
+}

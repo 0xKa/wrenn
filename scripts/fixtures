@@ -1,0 +1,115 @@
+#!/usr/bin/env bash
+# Generates tiny synthetic audio test fixtures for wrenn-core and wrenn-audio using ffmpeg.
+# Usage: scripts/fixtures
+set -euo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+out="$root/crates/wrenn-core/tests/fixtures"
+audio_out="$root/crates/wrenn-audio/tests/fixtures"
+
+rm -rf "$out" "$audio_out"
+mkdir -p "$out/tagged" "$out/folder-cover" "$out/untagged" "$out/broken" "$audio_out"
+
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+
+# Generate a tiny 64x64 embedded cover PNG (red/amber tile) and a 320x200 folder cover JPEG
+# (wider than 256 px so thumbnail downscaling is exercised).
+ffmpeg -hide_banner -loglevel error -y \
+  -f lavfi -i "color=c=0xd97706:s=64x64:d=1" -frames:v 1 \
+  "$tmp/embedded.png"
+
+ffmpeg -hide_banner -loglevel error -y \
+  -f lavfi -i "testsrc=size=320x200:rate=1:duration=1" -frames:v 1 -q:v 8 \
+  "$out/folder-cover/cover.jpg"
+
+# 1. Tagged FLAC with embedded front cover PNG.
+ffmpeg -hide_banner -loglevel error -y \
+  -f lavfi -i "sine=frequency=440:sample_rate=16000:duration=0.3" \
+  -i "$tmp/embedded.png" \
+  -map 0:a -map 1:v \
+  -c:a flac -compression_level 8 \
+  -c:v copy -disposition:v:0 attached_pic \
+  -metadata:s:v title="Cover (front)" \
+  -metadata title="Sunrise" \
+  -metadata artist="The Wrens" \
+  -metadata album="Morning Songs" \
+  -metadata album_artist="The Wrens" \
+  -metadata track="1" \
+  -metadata disc="1" \
+  -metadata date="2023" \
+  -metadata genre="Indie" \
+  "$out/tagged/01-sunrise.flac"
+
+# 2. Tagged MP3 with diacritics and the exact same embedded PNG (exercises cover deduplication).
+ffmpeg -hide_banner -loglevel error -y \
+  -f lavfi -i "sine=frequency=523:sample_rate=22050:duration=0.3" \
+  -i "$tmp/embedded.png" \
+  -map 0:a -map 1:v \
+  -c:a libmp3lame -b:a 64k -id3v2_version 3 \
+  -c:v copy -disposition:v:0 attached_pic \
+  -metadata:s:v comment="Cover (front)" \
+  -metadata title="Café" \
+  -metadata artist="Björk & Friends" \
+  -metadata album="Morning Songs" \
+  -metadata album_artist="The Wrens" \
+  -metadata track="2" \
+  -metadata disc="1" \
+  -metadata date="2023" \
+  -metadata genre="Electronic" \
+  "$out/tagged/02-cafe.mp3"
+
+# 3. Tagged Ogg Vorbis (no embedded cover -> picks up folder-cover/cover.jpg; missing album_artist).
+ffmpeg -hide_banner -loglevel error -y \
+  -f lavfi -i "sine=frequency=330:sample_rate=22050:duration=0.3" \
+  -c:a libvorbis -q:a 1 \
+  -metadata title="Rain" \
+  -metadata artist="Cloudy" \
+  -metadata album="Grey Sky" \
+  -metadata track="1" \
+  -metadata date="2021" \
+  "$out/folder-cover/01-rain.ogg"
+
+# 4. Tagged Opus (same folder cover).
+ffmpeg -hide_banner -loglevel error -y \
+  -f lavfi -i "sine=frequency=392:sample_rate=48000:duration=0.3" \
+  -c:a libopus -b:a 32k \
+  -metadata title="Wind" \
+  -metadata artist="Cloudy" \
+  -metadata album="Grey Sky" \
+  -metadata track="2" \
+  -metadata date="2021" \
+  "$out/folder-cover/02-wind.opus"
+
+# 5. Untagged M4A (AAC) -> falls back to file stem, parent folder, "Unknown artist".
+ffmpeg -hide_banner -loglevel error -y \
+  -f lavfi -i "sine=frequency=261:sample_rate=22050:duration=0.3" \
+  -c:a aac -b:a 48k -map_metadata -1 -fflags +bitexact \
+  "$out/untagged/mystery-song.m4a"
+
+# 6. Untagged WAV (low sample rate mono PCM, ~4.8 KB).
+ffmpeg -hide_banner -loglevel error -y \
+  -f lavfi -i "sine=frequency=220:sample_rate=8000:duration=0.3" \
+  -ac 1 -c:a pcm_s16le -map_metadata -1 -fflags +bitexact \
+  "$out/untagged/plain-tone.wav"
+
+# 7. Corrupt file with an audio extension (deterministic non-audio bytes).
+printf 'NOT_A_VALID_MP3_FILE_HEADER_0123456789abcdefghijklmnopqrstuvwxyz' \
+  > "$out/broken/corrupt.mp3"
+for _ in 1 2 3; do
+  printf 'CORRUPT_AUDIO_PAYLOAD_DEADBEEF_CAFEBABE_9876543210' \
+    >> "$out/broken/corrupt.mp3"
+done
+
+# 8. 3-second mono Ogg Vorbis tone for wrenn-audio seek/pause/throttling tests (~10 KB).
+ffmpeg -hide_banner -loglevel error -y \
+  -f lavfi -i "sine=frequency=440:sample_rate=22050:duration=3.0" \
+  -ac 1 -c:a libvorbis -q:a 1 -map_metadata -1 -fflags +bitexact \
+  "$audio_out/tone-3s.ogg"
+
+echo "Generated fixtures under $out:"
+du -sh "$out"
+find "$out" -type f | sort | xargs ls -lh
+echo "Generated fixtures under $audio_out:"
+du -sh "$audio_out"
+find "$audio_out" -type f | sort | xargs ls -lh

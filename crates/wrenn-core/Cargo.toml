@@ -5,3 +5,16 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+blake3.workspace = true
+fastrand.workspace = true
+image.workspace = true
+lofty.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+unicode-normalization.workspace = true
+walkdir.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

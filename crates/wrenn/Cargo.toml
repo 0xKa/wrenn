@@ -9,8 +9,15 @@ hot = ["rune/hot"]
 tooling = ["rune/tooling"]
 
 [dependencies]
-rune = { git = "https://github.com/anomalyco/rune", rev = "384de28a6701426f6754905c8a870b880692b5ca" }
+rune = { git = "https://github.com/anomalyco/rune", rev = "384de28a6701426f6754905c8a870b880692b5ca", features = ["native-file-dialog"] }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "384de28a6701426f6754905c8a870b880692b5ca", default-features = false }
+wrenn-audio = { path = "../wrenn-audio" }
+wrenn-core = { path = "../wrenn-core" }
+wrenn-platform = { path = "../wrenn-platform" }
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [package.metadata.rune.dev]
-patch = ["src/view.rs", "src/ui/**/*.rs"]
+patch = ["src/ui/**/*.rs"]
 bin = "wrenn"

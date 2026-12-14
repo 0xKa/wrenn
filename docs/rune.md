@@ -64,6 +64,15 @@ entry in the same commit.
 
 ### rune-kit components
 
+- **`on_drop_files` on a child of `rune_kit::root` misses coordinate-less drops (`at = None`).**
+  When a file drop arrives with `at = None` (platforms that don't report drop coordinates, or
+  `Runtime::drop_files(paths, None)` in headless tests), Rune's `drop_hit_chain(None)` only visits
+  `app_root()`. Attach `.on_drop_files(...)` to the outer element returned by
+  `rune_kit::root(body, layer)` rather than the inner `body`. *Confirmed at `384de28`.*
+- **Native file/folder dialogs (`Tx::open_folder`, `Tx::open_file`, `Tx::save_file`) require the
+  `native-file-dialog` feature on `rune`.** It is not in Rune's default feature set; without it,
+  opening a dialog returns an error at runtime. Enable `features = ["native-file-dialog"]` in
+  `crates/wrenn/Cargo.toml`. *Confirmed at `384de28`.*
 - **Kit colors are hard to predict from code.** The kit maps Wrenn's theme onto its own `Palette`
   roles, and some roles land on the wrong token. The context menu painted with `layer_01`, which
   matched the page background, so the menu was invisible until it got `.surface_fill(..)`. The
@@ -79,14 +88,70 @@ entry in the same commit.
   overlapped the title. Wrap it in a shrinkable row with `.width(None)`. *Confirmed at `384de28`.*
 - **The kit `TextInput` clear button is always drawn**, even when the field is empty. Add it only
   when there is text. *Confirmed at `384de28`.*
+- **`SortableList::new(id)` prefixes virtual item keys as `{id}-item-{item_id}` and animates
+  reordered rows on a spring.** Headless scripts and `Runtime::find` queries must target
+  `{id}-item-{item_id}` (for example `queue-item-q2` or `playlist-entries-item-p1`). After
+  reordering items in a headless `Runtime` test, call `rt.settle_all()` and an extra `rt.frame(...)`
+  before calling `rt.find(...)` and sending pointer events, or the hit test may land on the row's
+  mid-animation position. *Confirmed at `384de28`.*
+- **`MenuItem::submenu` state must be cleared by item callbacks alongside closing the menu.**
+  `Menu::surface_fill` propagates to open submenus automatically, and `Menu::on_close` closes open
+  submenus on dismissal, but picking an item (`on_select` / `on_select_tx`) does not close the menu
+  or reset submenu flags—clear both in one helper (`State::close_menu`). *Confirmed at `384de28`.*
+- **`Kit::popover_escape` defaults to `false`.** `Popover` ignores `Escape` unless
+  `kit.popover_escape = true` is explicitly set when building the `Kit`. *Confirmed at `384de28`.*
+- **`rune_kit::Table` column header keys are `header/<col_id>`** (for example `header/album`), not
+  `<table-key>-col-<col_id>`. Use `rt.find("header/album")` in headless tests when checking column
+  visibility. *Confirmed at `384de28`.*
 
 ### Layout
+
+- **`El::center_y()` sets cross-axis alignment (`AlignItems::CENTER`) and there is no `center_x()`.**
+  On a `row()` it centers vertically; on a `col()` it centers children horizontally.
+  *Confirmed at `384de28`.*
+- **`text(...)` does not wrap by default and can overflow its container.** For multi-line hints or
+  empty-state messages inside bounded sheets, attach `.w_full().wrap()`. For single-line labels,
+  attach `.truncate().w_full()`. *Confirmed at `384de28`.*
 
 - **A `grow(1.0)` row seems to get a zero flex basis**, so it is the first thing to shrink. Give
   rows that must keep their content (such as a title) a non-zero `min_w`. *Confirmed at `384de28`.*
 - **Virtual-row keys replace the row element's own `.key()`.** The key function's return value is
   what scripts and `--tree` see. Keys must be unique: repeated keys (for example album titles) get
   a runtime warning and are renamed. Build keys from IDs, such as `a{id}`. *Confirmed at `384de28`.*
+- **Without `.virtual_rows_version(version)`, `El::virtual_rows`, `El::virtual_grid`, and
+  `SortableList::virtual_rows` call the key closure for every item on every commit.** On a
+  50k-track queue this turns every unrelated commit (scrolling, sorting, 5 Hz position ticks) into
+  50,000 key allocations and hashes. Always pair large virtualized lists with a monotonic version
+  counter bumped when the list's items or order change. `rune_kit::Table` does not forward
+  `virtual_rows_version` at this revision, so its key closure must return a zero-allocation
+  `Cow::Borrowed(&str)` slice. *Confirmed at `384de28`.*
+- **An inline `row()` child with negative horizontal margin (`mx`) is overdrawn by its following
+  sibling.** For slider knobs centered over a filled/unfilled track, render the track in one
+  pinned layer and the knob in a second layer on top rather than placing the knob inline between
+  the filled and remaining halves. *Confirmed at `384de28`.*
+- **`w_full()` combined with `mx(...)` overflows the parent by the margin.** Put horizontal
+  padding (`px(...)`) on the list container instead of horizontal margin on `w_full()` rows.
+  *Confirmed at `384de28`.*
+
+### Fonts and icons
+
+- **Variable fonts work natively via `AppSpec::fonts` and `AppSpec::families`.** Passing bundled
+  variable TTF bytes (`BricolageGrotesque[opsz,wdth,wght].ttf`, `SplineSansMono[wght].ttf`) with
+  `families: ("Bricolage Grotesque", "Spline Sans Mono")` renders distinct 400/500/600/700 weights
+  without needing static font instances. *Confirmed at `384de28`.*
+- **Multi-color `Icon::svg` literals containing `#hex` fills terminate `r#"..."#` at `"#`.** Use
+  `r##"..."##` raw string delimiters for SVG constants with `#` hex attributes. *Confirmed at
+  `384de28`.*
+
+### Images and memory
+
+- **`ImageCache::file(path, size, scale)` ignores `size` and `scale` for raster images (JPEG/PNG).**
+  Only `.svg`/`.svgz` use the size argument on `file()`; raster formats decode at full source
+  resolution and generate a full mip chain (+33% RAM) while retaining CPU pixels forever. For
+  thumbnails and album covers, use `ImageCache::file_scaled_with_limits` with the actual display
+  pixel size (`cx.env().scale`) and `ImageLimits::new().with_max_side(256).with_mips(false).with_gpu_only(true)`
+  so tiles decode to their exact displayed size and release CPU pixels after GPU upload.
+  *Confirmed at `384de28`.*
 
 ### Colors and theming
 
@@ -110,13 +175,72 @@ entry in the same commit.
 How Wrenn does common things in Rune, so new code copies existing code instead of inventing a new
 approach. Add a pattern when it first appears in the code.
 
-- **View and state:** the view is a plain function of `&State`. Handlers are closures that take
-  `&mut State`.
+- **View and state:** the view (`ui::view`) is a plain function of `&State`. Handlers are closures
+  that take `&mut State`.
+- **State and outbox (`crates/wrenn/src/state.rs`):** `State` holds `wrenn-core` domain types
+  (`Track`, `Album`, `Artist`, `Playlist`, `Queue`, `SearchIndex`), caches filtered/sorted row
+  index vectors (`recompute()` runs only when search, sort, view, or library data changes—never per
+  frame), and pushes playback commands (`PlayerCommand`) and host intents (`AppIntent`) into
+  outbox vectors for the audio/scanner integration layer to drain.
+- **Theme tokens and kit mapping (`crates/wrenn/src/theme.rs`):** `tokens(dark)` builds Graphite
+  (dark) and Neutral (light) tokens following `cx.system_dark()` with an optional
+  `State::dark_override` for scenes; `kit(dark)` maps those tokens onto `rune_kit::Kit`;
+  `paper_sheet` applies 3 px corners, layered drop shadows, and dark-mode top-edge highlights.
+- **Bundled fonts:** `BricolageGrotesque[opsz,wdth,wght].ttf` and `SplineSansMono[wght].ttf` live
+  in `assets/fonts/`, are embedded with `include_bytes!`, and are wired through `AppSpec::fonts`
+  and `AppSpec::families`.
+- **Icons (`crates/wrenn/src/icons.rs`):** sharp-origami `24×24` static `rune::Icon` constants
+  plus `Icon::svg` for the multi-color isometric paper wren mark.
+- **Covers (`crates/wrenn/src/ui/cover.rs`):** lazy decoding from `covers_dir/<hash>.jpg` via
+  `ImageCache::file_scaled_with_limits` (`max_side = 256`, `mips = false`, `gpu_only = true`,
+  scaled to `size * cx.env().scale`) with a 64-entry LRU cache trimmed in `App::on_rest` and
+  `App::on_memory_warning`, falling back to deterministic 135° `El::linear_gradient` placeholders
+  derived from `AlbumId`.
+- **Virtualized views:** `rune_kit::Table` for track lists, `El::virtual_rows` for Artists and
+  Playlists, `El::virtual_grid` for the Albums cover grid, and `rune_kit::SortableList` with
+  `virtual_rows` for both the reorderable Queue sheet and Playlist detail view (using
+  `SortableItem::on_double_press` for playback and `on_secondary_press` on the inner row for the
+  context menu).
+- **Context menu submenus & native file dialogs:** `MenuItem::submenu(entries, open)` +
+  `.on_submenu(...)` inside `rune_kit::context_menu` powers the "Add to playlist" submenu (which
+  flips cleanly to the left inside small windows). Playlist import uses `Tx::open_file` with
+  `FileDialogOptions::filter(...)`, and export uses `Tx::save_file_with_filter` (`SaveFileChoice`
+  with `filter_index`) so `.wrenn` and `.m3u8` format selection works across platforms and headless
+  tests.
 - **Scenes:** `SCENES` in `crates/wrenn/src/main.rs` is a `&[Scene]`, where
   `Scene = (&'static str, fn(&mut State))` is what `AppSpec::scenes` takes. The alias keeps clippy's
   `type_complexity` lint quiet.
-- **Timers:** periodic work goes through `AppSpec::poll` plus `tx.wake_after(..)`. Headless runs
-  use the virtual clock, so scripts stay deterministic.
+- **Headless tests:** tests build a `Runtime` via
+  `App::new(app_spec()).with_state(...).on_key_capture(on_key).headless_runtime(...)` so global
+  shortcuts, bundled fonts, and view logic match production.
+- **Background threads → UI (`AppSpec::setup` + `Waker` + `mpsc` + `AppSpec::poll`):**
+  `AppSpec::setup` receives Rune's `Waker` (`Arc<dyn Fn() + Send + Sync>`). Background threads
+  (`wrenn-library`, `wrenn-audio-init`, and `wrenn-mpv`'s `PlayerEvent` callback) send `BgEvent`
+  values over a `std::sync::mpsc::Sender` and invoke `waker()` to wake the event loop on demand.
+  `AppSpec::poll` drains `bg_rx` via `try_recv()`, applies updates to `State`, flushes
+  `PlayerCommand`s and `AppIntent`s (including `tx.open_folder(...)` and `tx.set_title(...)`), and
+  only calls `tx.wake_after(...)` for bounded one-shot deadlines (500 ms save debounce or active
+  toast auto-dismiss) so an idle or paused window never wakes up periodically. Because `Runtime`
+  runs the same `setup` and `poll` hooks, headless tests exercise the exact same pipeline.
+- **App identity, window icon, window raise/quit, & quit flush:** `main()` calls
+  `rune::set_app_id("dev.wrenn.Wrenn")` and `rune::set_app_icon(...)` (embedded 256 px PNG;
+  `xdg-toplevel-icon-v1` on Wayland, `_NET_WM_ICON` on X11, ignored in headless runs) before
+  `App::run()`, registers `App::on_quit` to synchronously persist playback state and cleanly shut
+  down background workers and MPRIS, and handles MPRIS `Raise`/`Quit` via `tx.focus_window(...)`
+  and `tx.quit()`. Note: Rune's global shortcut API (`rune::Shortcut`) does not include hardware
+  media keys (only focused windows receive `Key::Media(MediaKey::...)`), which is fine on Linux
+  because KDE Plasma routes global media keys through MPRIS. *Confirmed at `384de28`.*
+- **Responsive layouts (`crates/wrenn/src/ui/mod.rs`):** `LayoutMode::from_width(win_w)` derives
+  `Desktop` (≥ 1080 px), `Narrow` (680–1080 px), or `Small` (< 680 px) from `cx.window_size()` on
+  every frame without storing a layout mode (only the user's `narrow_rail_expanded` and
+  `small_show_queue` choices live in `State`). In `Narrow` mode, both `"library-col"` and
+  `"right-col"` keep stable keys and animate width via
+  `El::frame_motion(Curve::tween(0.20, Easing::EASE_OUT))` (plus `El::hold_landing_width()` on the
+  library sheet to avoid per-frame reflow), while tucked/expanded rail contents swap with a short
+  exit fade and `enter_delay(0.06)` to prevent overlapping controls mid-flight. Headless tests drive
+  breakpoint changes with `Runtime::set_viewport((w, h), 1.0)`.
+- **Timers:** one-shot deadlines (debounced persistence, toast expiry) go through `AppSpec::poll`
+  plus `tx.wake_after(..)`. Headless runs use the virtual clock, so scripts stay deterministic.
 
 ## Rune bugs
 

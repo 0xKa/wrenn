@@ -14,15 +14,21 @@ Debug builds always include Rune's headless flags. Release builds include them o
 | Task | Command |
 |---|---|
 | Render every scene to `tmp/snaps/` | `scripts/snaps` |
-| Render some scenes, at another size | `scripts/snaps library queue -- --size 900x600` |
+| Render some scenes, at another size | `scripts/snaps small small-songs -- --size 380x560` |
 | List the scenes | `target/debug/wrenn --list-scenes` |
-| Render one scene | `target/debug/wrenn --snap tmp/x.png --scene <name> --settle --scale 1` |
+| Render one scene at a specific size | `target/debug/wrenn --snap tmp/x.png --scene <name> --size 900x600 --settle --scale 1` |
+| Render one scene in light mode | `target/debug/wrenn --snap tmp/x.png --scene <name> --theme light --settle --scale 1` |
+| Run against an isolated temp data dir | `target/debug/wrenn --data-dir /tmp/wrenn-test --snap tmp/x.png --settle` |
 | Dump layout, styles and the accessibility tree | `target/debug/wrenn --tree tmp/tree.json --scene <name> --settle` |
 | Replay an interaction script | `target/debug/wrenn --scene <name> --script crates/wrenn/scripts/<file>.json --snap tmp/after.png` |
-| Film an animation | `... --script <file> --frames 16 --every 0.02 --strip tmp/strip.png` |
+| Film an animation | `... --size 900x600 --script <file> --frames 12 --every 0.025 --strip tmp/strip.png` |
 
-After rendering, **look at the PNG**. Check both themes and a narrow window (900×600) when the
-change affects layout.
+After rendering, **look at the PNG**. Check both themes and responsive widths (900×600 narrow,
+420×620 small, and 380×560 minimum) when a change affects layout.
+
+Rune scenes do not encode a window size themselves; `--size WxH` sets the headless viewport size.
+`scripts/snaps` automatically passes `--size 900x600` for `narrow` / `narrow-*` scenes and
+`--size 420x620` for `small` / `small-*` scenes unless an explicit `--size` is passed after `--`.
 
 ## Scenes
 
@@ -30,8 +36,45 @@ A scene is a named starting state, defined in `SCENES` in `crates/wrenn/src/main
 a function that sets up `State`: a view selected, the queue open, a menu showing, the light theme.
 
 - Add a scene for every new screen or state that matters, in the same change that adds the state.
-- Scene names are short and lowercase, such as `library`, `queue`, `menu`, `light`.
+- Scene names are short and lowercase, such as `library`, `light`, `menu`, `empty`.
 - Scenes are also the starting point for interaction scripts.
+
+Current scenes in `SCENES`:
+
+| Scene | State |
+|---|---|
+| `library` | Default Graphite dark theme, Songs tab, "Paper Boats" playing at 1:26 with Repeat All |
+| `light` | Neutral light theme, same playing state as `library` |
+| `search` | Songs tab filtered by `"harbor"` |
+| `artists` | Artists tab |
+| `artist` | Artist drill-down ("The Lanterns") |
+| `albums` | Albums virtualized cover grid |
+| `album` | Album drill-down ("Harbor") with header and tracks |
+| `playlists` | Playlists tab with New playlist, Import playlist, and per-row actions (follows `--theme`) |
+| `playlist` | Playlist drill-down ("Late Night Paper") showing header actions, reorderable entries, and dimmed missing entries (follows `--theme`) |
+| `playlist-menu` | Songs tab with track context menu and "Add to playlist" submenu open (follows `--theme`) |
+| `playlist-rename` | Playlists tab with inline rename `TextInput` open on "Late Night Paper" (follows `--theme`) |
+| `playlist-delete-confirm` | Playlists tab with the delete confirmation popover open on "Late Night Paper" (follows `--theme`) |
+| `menu` | Songs tab with track right-click context menu open |
+| `empty` | Empty library state with paper wren and "Add music folder" button (follows `--theme`) |
+| `empty-with-playlists` | Empty library with an imported playlist: normal paper-sheets shell, inline empty prompt inside Songs tab, and visible Playlists tab (follows `--theme`) |
+| `empty-queue` | Library loaded with nothing playing and empty queue (verifies wrapped hint text) |
+| `paused` | Same as `library`, paused (Play icon shown) |
+| `folders` | Songs tab with the desk Music folders popover open (follows `--theme`) |
+| `scanning` | Songs tab with desk scanning progress (`Scanning 1,234 / 5,000`, follows `--theme`) |
+| `narrow` | Graphite dark narrow window (`900×600`), tucked 88 px right rail, 5-column table |
+| `narrow-expanded` | Graphite dark narrow window (`900×600`), expanded 264 px right rail, Album column hidden |
+| `narrow-light` | Neutral light narrow window (`900×600`), tucked right rail |
+| `narrow-expanded-light` | Neutral light narrow window (`900×600`), expanded right rail |
+| `small` | Graphite dark small window (`420×620`), stacked sheets on the `Up next` tab |
+| `small-songs` | Graphite dark small window (`420×620`), stacked sheets on the `Songs` tab |
+| `small-light` | Neutral light small window (`420×620`), stacked sheets on the `Up next` tab |
+| `small-songs-light` | Neutral light small window (`420×620`), stacked sheets on the `Songs` tab |
+
+Named scenes always reset `State` to isolated demo/empty data and never touch the real XDG data
+directory or start real audio. Headless runs without `--data-dir` likewise stay on demo data; pass
+`--data-dir <dir>` to test real SQLite library loading and scanning in an isolated temp directory
+(headless runs with `--data-dir` use `MpvConfig { audio_output: Some("null") }`).
 
 ## Interaction scripts
 
@@ -39,6 +82,14 @@ Scripts in `crates/wrenn/scripts/*.json` replay clicks, drags, keys and typing a
 keys, on the virtual clock, so they don't break when the layout moves and they give the same
 result on every run. Rune's script format is documented in its `crates/rune/README.md` under
 "Headless input scripts" (find it with `scripts/rune-src`). The pitfalls are in `docs/rune.md`.
+
+Current scripts:
+
+- `crates/wrenn/scripts/search-and-play.json`: focuses search with `/`, types `"harbor"`, selects a
+  matching track, and presses `Enter` to play it.
+- `crates/wrenn/scripts/queue-reorder.json`: drags a queue row in the Queue sheet to reorder it.
+- `crates/wrenn/scripts/narrow-rail-toggle.json`: triggers `Ctrl+E` (`cmd: true, name: "e"`) in the
+  `narrow` scene to verify the rail width animation with `--frames 12 --every 0.025 --strip`.
 
 Give every element that a script, a test or a `--tree` query needs a stable `.key()`.
 
