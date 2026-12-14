@@ -72,7 +72,13 @@ Never move or delete a tag after it is pushed. Fix forward with the next patch v
 5. `gh release create` titled `Wrenn <version>`, marked pre-release for every `0.x` version. It
    then downloads the uploaded tarball and checks its SHA-256.
 
-Pull requests that touch the release tooling run the same workflow without publishing, using the
+Pushes to `main` run the same workflow without publishing. Their only job is to keep a warm build
+cache on `main`: GitHub lets a tag run restore caches saved on its own ref or on `main`, never on a
+pull request branch. Without it, every release compiles all dependencies from scratch twice, which
+took 31 minutes for 0.1.0 against about 6 with a warm cache. Tag runs don't save a cache, because no
+later run could restore it.
+
+Pull requests that touch the release tooling also run the workflow without publishing, using the
 `## Unreleased` section, and upload the tarball as a workflow artifact.
 
 The binary is built on GitHub's `ubuntu-latest` runner, the same as CI, and links the system's

@@ -1,10 +1,12 @@
 name: Release
 
 # Pushing a v<version> tag (see docs/releasing.md) checks, builds, packages and publishes a GitHub
-# release. Pull requests that touch the release tooling run everything except publishing, and
-# upload the tarball as a workflow artifact.
+# release. Pushes to main run everything except publishing, to keep a warm build cache on main: a
+# tag run can only restore caches saved on its own ref or on main. Pull requests that touch the
+# release tooling also run everything except publishing, and upload the tarball as an artifact.
 on:
   push:
+    branches: [main]
     tags: ["v[0-9]*"]
   pull_request:
     paths:
@@ -17,7 +19,8 @@ on:
 
 concurrency:
   group: release-${{ github.ref }}
-  cancel-in-progress: false
+  # Never cancel a tag run. A newer push to main or a PR replaces the older run.
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -44,6 +47,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: release
+          # A cache saved on a tag can't be restored by any later run, so only save it elsewhere.
+          save-if: ${{ github.ref_type != 'tag' }}
 
       - name: Read the Rune pin
         id: pin
