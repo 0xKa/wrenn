@@ -110,6 +110,7 @@ mod unix_server {
         }
 
         /// Returns the bound socket path.
+        #[cfg(test)]
         #[allow(dead_code)]
         pub fn path(&self) -> &std::path::Path {
             &self.path
@@ -650,7 +651,7 @@ fn validate_track_ids(state: &State, raw_ids: &[i64]) -> Result<Vec<TrackId>, St
 }
 
 /// Converts a slice of `PathBuf`s into UTF-8 lossy strings for `ControlCommand::Open`.
-#[allow(dead_code)]
+#[cfg(unix)]
 pub fn paths_to_strings(paths: &[PathBuf]) -> Vec<String> {
     paths
         .iter()

@@ -111,9 +111,14 @@ We also checked Rune at pinned revision `ebcbdc9`:
     and starts playback as soon as indexing finishes.
   - `.wrenn`, `.m3u`, and `.m3u8` files are imported as playlists.
   - Directory arguments are added as music folders and scanned.
-  - **Future work:** single-instance forwarding (sending files from a second launch to an
-    already-running Wrenn window over D-Bus/IPC) is not implemented yet; launching Wrenn with files
-    currently opens a new window.
+  - **Single-instance forwarding:** on Unix, Wrenn is single-instance per data directory via its
+    control socket (`<data-dir>/control.sock`, `$XDG_RUNTIME_DIR/wrenn/control.sock`, or
+    `/tmp/wrenn-<uid>/control.sock`). Launching a second non-headless GUI instance for the same
+    data directory forwards any launch paths/URLs as an `open` request followed by `show` and exits
+    `0` without opening a second window. Focusing an existing window on Wayland is best effort, as
+    the compositor may refuse focus changes without an activation token. Headless and Rune tooling
+    runs (`--snap`, `--scene`, `--tree`, `--script`, `--list-scenes`) never listen on or forward to
+    the control socket.
 - **`scripts/install-desktop`:** builds a release binary (`nice -n 19 cargo build --release -p
   wrenn -j 4`) and installs:
   - `~/.local/bin/wrenn`

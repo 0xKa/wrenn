@@ -84,6 +84,97 @@ fn collect_lossy_args(args: impl IntoIterator<Item = std::ffi::OsString>) -> Vec
         .collect()
 }
 
+/// Returns `true` when `args` contain Rune headless/scene/tooling flags (before `--`).
+/// Such runs never listen on or forward to the control socket.
+fn has_tooling_flags(args: &[String]) -> bool {
+    const FLAGS: &[&str] = &[
+        "--snap",
+        "--scene",
+        "--tree",
+        "--script",
+        "--strip",
+        "--out",
+        "--list-scenes",
+        "--trace",
+        "--frames",
+        "--every",
+        "--settle",
+    ];
+    for arg in args {
+        if arg == "--" {
+            break;
+        }
+        if FLAGS
+            .iter()
+            .any(|f| arg == f || arg.strip_prefix(f).is_some_and(|r| r.starts_with('=')))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(unix)]
+enum SingleInstanceOutcome {
+    Primary(Option<control::BoundControlSocket>),
+    Forwarded,
+}
+
+#[cfg(unix)]
+fn acquire_or_forward_single_instance(
+    explicit_data_dir: Option<&std::path::Path>,
+    launch_paths: &[PathBuf],
+) -> SingleInstanceOutcome {
+    use wrenn_cli::control::{ClientError, ControlCommand, send_command_to_path};
+    use wrenn_core::ControlSocketPath;
+
+    let location = match ControlSocketPath::resolve(explicit_data_dir) {
+        Ok(loc) => loc,
+        Err(err) => {
+            eprintln!("wrenn: control socket disabled: {err}");
+            return SingleInstanceOutcome::Primary(None);
+        }
+    };
+
+    match control::BoundControlSocket::bind(&location) {
+        Ok(bound) => SingleInstanceOutcome::Primary(Some(bound)),
+        Err(control::BindError::AlreadyRunning) => {
+            if !launch_paths.is_empty() {
+                let open_cmd = ControlCommand::Open {
+                    paths: control::paths_to_strings(launch_paths),
+                };
+                match send_command_to_path(&location.path, &open_cmd) {
+                    Ok(_) => {}
+                    Err(ClientError::NotRunning) => {
+                        return SingleInstanceOutcome::Primary(
+                            control::BoundControlSocket::bind(&location).ok(),
+                        );
+                    }
+                    Err(err) => {
+                        eprintln!("wrenn: failed to forward launch paths to running window: {err}");
+                    }
+                }
+            }
+            match send_command_to_path(&location.path, &ControlCommand::Show) {
+                Ok(_) => SingleInstanceOutcome::Forwarded,
+                Err(ClientError::NotRunning) if launch_paths.is_empty() => {
+                    SingleInstanceOutcome::Primary(
+                        control::BoundControlSocket::bind(&location).ok(),
+                    )
+                }
+                Err(err) => {
+                    eprintln!("wrenn: failed to raise running window: {err}");
+                    SingleInstanceOutcome::Forwarded
+                }
+            }
+        }
+        Err(control::BindError::Io(err)) => {
+            eprintln!("wrenn: control socket disabled: {err}");
+            SingleInstanceOutcome::Primary(None)
+        }
+    }
+}
+
 fn main() {
     let raw_args = collect_lossy_args(std::env::args_os().skip(1));
     if wrenn_cli::should_dispatch_cli(&raw_args) {
@@ -100,6 +191,19 @@ fn main() {
     let explicit_data_dir = parse_data_dir_arg(extra);
     let launch_paths = parse_launch_paths(extra);
     let headless = rune::is_headless();
+    let is_tooling = headless || has_tooling_flags(&raw_args);
+
+    #[cfg(unix)]
+    let bound_control = if is_tooling {
+        None
+    } else {
+        match acquire_or_forward_single_instance(explicit_data_dir.as_deref(), &launch_paths) {
+            SingleInstanceOutcome::Primary(bound) => bound,
+            SingleInstanceOutcome::Forwarded => return,
+        }
+    };
+    #[cfg(not(unix))]
+    let bound_control: Option<control::BoundControlSocket> = None;
 
     if !headless && let Err(err) = rune::set_app_icon(APP_ICON_PNG) {
         eprintln!("wrenn: failed to set app icon: {err}");
@@ -119,9 +223,10 @@ fn main() {
             State::for_backend(BackendConfig {
                 paths: DataPaths::from_data_dir(dir),
                 audio,
-                media_controls: !headless,
+                media_controls: !is_tooling,
             })
             .with_launch_paths(launch_paths.clone())
+            .with_optional_control_socket(bound_control)
         } else if headless {
             // Headless runs without `--data-dir` stay on deterministic demo data and never touch
             // the user's real data directory, audio device, or session bus.
@@ -130,9 +235,10 @@ fn main() {
             State::for_backend(BackendConfig {
                 paths: DataPaths::xdg_default(),
                 audio: AudioBackendMode::System,
-                media_controls: true,
+                media_controls: !is_tooling,
             })
             .with_launch_paths(launch_paths.clone())
+            .with_optional_control_socket(bound_control)
         }
     })
     .on_key_capture(on_key)
@@ -3298,6 +3404,59 @@ mod tests {
         wait_until(&mut rt, &|s| {
             s.music_folders.is_empty() && s.tracks.is_empty()
         });
+
+        rt.state.flush_on_quit();
+        assert!(!sock_path.exists());
+    }
+
+    #[test]
+    fn has_tooling_flags_detects_scene_and_headless_flags() {
+        let s = |xs: &[&str]| xs.iter().map(|v| (*v).to_owned()).collect::<Vec<_>>();
+        assert!(has_tooling_flags(&s(&["--scene", "library"])));
+        assert!(has_tooling_flags(&s(&["--scene=library"])));
+        assert!(has_tooling_flags(&s(&["--snap", "tmp/x.png"])));
+        assert!(has_tooling_flags(&s(&["--tree", "tmp/tree.json"])));
+        assert!(has_tooling_flags(&s(&["--script", "x.json"])));
+        assert!(has_tooling_flags(&s(&["--list-scenes"])));
+        assert!(!has_tooling_flags(&s(&[])));
+        assert!(!has_tooling_flags(&s(&[
+            "--data-dir",
+            "/tmp/d",
+            "song.flac"
+        ])));
+        assert!(!has_tooling_flags(&s(&["--", "--scene", "library"])));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn single_instance_forwards_launch_paths_and_show_to_running_instance() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sock_path = tmp.path().join("control.sock");
+        let bound = control::BoundControlSocket::bind_path(&sock_path).unwrap();
+
+        let state = State::demo().with_control_socket(bound);
+        let target_track = state.tracks[2].clone();
+        let mut rt = headless_rt(state);
+
+        let data_dir = tmp.path().to_path_buf();
+        let launch_path = target_track.path.clone();
+        let handle = std::thread::spawn(move || {
+            acquire_or_forward_single_instance(Some(&data_dir), &[launch_path])
+        });
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut t = 0.05;
+        while !handle.is_finished() && Instant::now() < deadline {
+            rt.frame(t);
+            t += 0.01;
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        rt.frame(t);
+
+        let outcome = handle.join().unwrap();
+        assert!(matches!(outcome, SingleInstanceOutcome::Forwarded));
+        assert_eq!(rt.state.current_track, Some(target_track.id));
+        assert!(rt.state.playing);
 
         rt.state.flush_on_quit();
         assert!(!sock_path.exists());

@@ -1,9 +1,10 @@
 # Command-line interface (`wrenn-cli`)
 
 `crates/wrenn-cli` provides Wrenn's terminal interface for querying and managing the SQLite library
-and playlists with predictable human-readable and `--json` output. It depends only on `wrenn-core`
-(no Rune, audio, or platform dependencies), so CLI commands start immediately without initializing
-a window, audio backend, or D-Bus connection.
+and playlists, and for controlling playback, the play queue, and window actions of a running Wrenn
+instance over a Unix domain control socket, with predictable human-readable and `--json` output. It
+depends only on `wrenn-core` (no Rune, audio, or platform dependencies), so CLI commands start
+immediately without initializing a window, audio backend, or D-Bus connection.
 
 ## Dispatch rule and GUI compatibility
 
@@ -35,7 +36,7 @@ Global options are accepted before or after the command (anywhere before `--`):
 | Option | Effect |
 |---|---|
 | `--json` | Emit one JSON document on stdout, and format errors on stderr as `{"error": "..."}`. |
-| `--data-dir <dir>` / `--data-dir=<dir>` | Store `library.db` and `covers/` directly under `<dir>` (same as the desktop app). Otherwise uses `$XDG_DATA_HOME/wrenn/library.db` and `$XDG_CACHE_HOME/wrenn/covers/`. |
+| `--data-dir <dir>` / `--data-dir=<dir>` | Store `library.db`, `covers/`, and `control.sock` directly under `<dir>` (same as the desktop app). Otherwise uses `$XDG_DATA_HOME/wrenn/library.db`, `$XDG_CACHE_HOME/wrenn/covers/`, and `$XDG_RUNTIME_DIR/wrenn/control.sock`. |
 | `-h`, `--help` | Print help for the CLI or the specified command/subcommand and exit `0`. |
 | `--` | Stop option parsing; remaining arguments are treated as positional values (useful for names or queries beginning with `-`). |
 
@@ -46,21 +47,88 @@ Global options are accepted before or after the command (anywhere before `--`):
 | `0` | Success |
 | `1` | Runtime error (not found, ambiguous playlist name, I/O error, database error, invalid playlist file, cancelled scan) |
 | `2` | Usage error (unknown command/option, missing or unexpected argument, invalid integer, 0 or negative 1-based position) |
-| `3` | Reserved for future playback/control commands when Wrenn is not running |
+| `3` | Wrenn isn't running (control commands when no instance listens on the socket) |
 
-## Open-window behavior (Part 1 limitation)
+## Control socket and open-window behavior
 
-SQLite uses WAL mode and a 5-second `busy_timeout`, so CLI read commands (`search`, `tracks`,
-`albums`, `artists`, `playlists`, `playlist show`, `folders`) work safely while the desktop window
-is open.
+Each non-headless Wrenn desktop window listens on a Unix domain control socket (Unix only; on other
+platforms control commands report unsupported):
 
-In Part 1, write commands (`playlist create|rename|delete|add|remove|move|import`, `folder add|remove`,
-`scan`) write directly to SQLite. An already-open Wrenn desktop window will not reflect CLI
-playlist or library edits until it restarts (or rescans for folder changes). A follow-up Part 2
-control socket will add live playback/queue commands and route CLI writes through the running app
-when open.
+- With `--data-dir <dir>`: `<dir>/control.sock` (socket mode `0600`).
+- Without `--data-dir`: `$XDG_RUNTIME_DIR/wrenn/control.sock` (creating `$XDG_RUNTIME_DIR/wrenn`
+  with mode `0700`), or `/tmp/wrenn-<uid>/control.sock` (mode `0700` dir, refused if it exists as a
+  symlink or is owned by another user) when `XDG_RUNTIME_DIR` is unset.
+
+The protocol is one newline-terminated JSON request per connection (max 64 KiB, 5 s client
+timeout), followed by one newline-terminated JSON reply:
+
+- Request: `{"v":1,"cmd":"<name>", ...args}`
+- Reply: `{"ok":true,"result":...}` or `{"ok":false,"error":"..."}`
+
+How CLI commands interact with an already-open Wrenn window:
+
+- **Control commands** (`status`, `play`, `pause`, `toggle`, `stop`, `next`, `prev`, `seek`,
+  `volume`, `shuffle`, `repeat`, `queue ...`, `open`, `show`, `quit`) talk to the running window
+  over the control socket. If no instance is listening for the selected data directory, they print
+  `Wrenn isn't running` (or `{"error":"Wrenn isn't running"}` with `--json`) on stderr and exit `3`.
+- **Library reads** (`search`, `tracks`, `albums`, `artists`, `playlists`, `playlist show`,
+  `folders`) read directly from SQLite (WAL mode with a 5-second `busy_timeout`), so they work fast
+  whether or not the window is open.
+- **Playlist writes** (`playlist create|rename|delete|add|remove|move|import`) write directly to
+  SQLite and then send `{"v":1,"cmd":"library-changed"}` over the control socket (ignoring "not
+  running"). When open, Wrenn reloads playlists from SQLite through `wrenn-library` (respecting
+  `playlist_seq` so in-flight UI edits aren't reverted). If you have an uncommitted inline rename or
+  edit open for the same playlist in the window, restart Wrenn before editing the same playlist in
+  the window.
+- **Folder and scan writes** (`scan`, `folder add`, `folder remove`) forward to the running Wrenn
+  window when one is listening (using `LibraryCommand::{Rescan, AddFolders, RemoveFolder}`), reply
+  immediately once accepted (`status` reports live `scanning` progress), and fall back to running
+  directly against SQLite when Wrenn is not running.
+- **Single instance:** launching the GUI (`wrenn [FILES|DIRS|URLS...]`) while another instance
+  already owns the socket for that data directory forwards any paths/URLs as an `open` request,
+  sends `show`, and exits `0` without opening a second window. On Wayland, raising/focusing an
+  existing window via `wrenn show` or single-instance forwarding is best effort because the
+  compositor may refuse focus changes without an activation token.
 
 ## Commands
+
+### Playback, queue, and window control
+
+All of these commands talk to the running Wrenn window (selecting the instance via `--data-dir`, or
+the default runtime socket) and exit `3` if Wrenn isn't running:
+
+```sh
+wrenn status
+wrenn play [<track-id>...]
+wrenn play --album <album-id> | --playlist <playlist>
+wrenn pause | toggle | stop | next | prev
+wrenn seek <pos>
+wrenn volume [<n>|+n|-n]
+wrenn shuffle [on|off|toggle]
+wrenn repeat [off|all|one]
+wrenn queue
+wrenn queue add <track-id>...
+wrenn queue next <track-id>...
+wrenn queue remove <position>
+wrenn queue clear
+wrenn open <path-or-file-url>...
+wrenn show
+wrenn quit
+```
+
+- `play` with no arguments resumes playback (or starts the queue / first library track). With track
+  IDs, `--album <album-id>`, or `--playlist <playlist>`, it validates against the app's loaded
+  library, replaces the queue, and starts playing from the first track.
+- `seek <pos>` accepts absolute seconds (`90`), `m:ss` (`1:30`), `h:mm:ss`, or relative offsets
+  (`+10`, `-10`, `-1:30`), clamped to the current track's duration.
+- `volume` prints the current volume when given no argument, sets an absolute value (`0`–`100`), or
+  adjusts relatively (`+10` / `-10`, clamped to `0`–`100`).
+- `queue` lists the play queue in active playback order with 1-based positions, marking the current
+  track (`>`). `queue remove <position>` removes the 1-based position.
+- `open` resolves local paths and `file://` URLs and applies the same opening behavior as launching
+  Wrenn with those arguments (queue/play audio files, import playlists, add folders).
+- `show` raises and focuses the existing window (best effort on Wayland).
+- `quit` exits the running app cleanly through the same quit path as MPRIS `Quit`.
 
 ### Help
 
@@ -125,13 +193,15 @@ wrenn scan
 ```
 
 - `folder add <dir>` resolves `<dir>` to an absolute path, verifies it is an existing directory,
-  adds it to `music_folders`, and runs an incremental scan.
+  adds it to `music_folders`, and runs an incremental scan. When a Wrenn window is running, it
+  forwards the request to Wrenn's library worker; when offline, pressing `Ctrl+C` cancels the scan
+  and rolls back a newly added folder before exiting `1`.
 - `folder remove <dir>` removes a configured folder and deletes tracks stored only under it
-  (playlist entries remain readable as missing, matching the desktop app).
-- `scan` and `folder add` run `wrenn_core::scan_cancellable` with the same cover thumbnail cache
-  (`covers/`). Progress lines (`Scanning N/M...`) are written to **stderr** while the summary (or
-  JSON document) is written to **stdout**. Pressing `Ctrl+C` sets the scanner's cancel flag and
-  exits `1` without committing partial writes to SQLite.
+  (playlist entries remain readable as missing, matching the desktop app). Forwards to the open
+  window when running.
+- `scan` runs an incremental scan of all configured folders (forwarded to the open window when
+  running; offline runs `wrenn_core::scan_cancellable` with progress lines on **stderr**, summary
+  or JSON on **stdout**, and clean `Ctrl+C` cancellation).
 
 ## Examples
 
@@ -323,6 +393,8 @@ Array of absolute directory path strings:
 
 ### `folder add` and `folder remove`
 
+Offline:
+
 ```json
 {
   "path": "/home/user/Music",
@@ -345,4 +417,87 @@ Array of absolute directory path strings:
   "path": "/home/user/Music",
   "removed_tracks": 6
 }
+```
+
+Forwarded to a running Wrenn window (`scan`, `folder add`, `folder remove`):
+
+```json
+{"forwarded": true, "started": true, "already_scanning": false}
+{"path": "/home/user/Music", "already_configured": false, "forwarded": true}
+{"path": "/home/user/Music", "forwarded": true}
+```
+
+### `status`, `play`, `pause`, `toggle`, `stop`, `next`, `prev`, `seek`
+
+```json
+{
+  "state": "playing",
+  "track": {
+    "id": 1,
+    "title": "Paper Boats",
+    "artist": "The Lanterns",
+    "album": "Harbor",
+    "album_artist": "The Lanterns",
+    "album_id": 1,
+    "track_no": 1,
+    "disc_no": 1,
+    "year": 2024,
+    "genre": "Indie",
+    "duration_ms": 227000,
+    "path": "/music/Harbor/01-paper-boats.flac"
+  },
+  "position_ms": 86000,
+  "duration_ms": 227000,
+  "volume": 75,
+  "muted": false,
+  "shuffle": false,
+  "repeat": "all",
+  "queue_index": 0,
+  "queue_length": 5,
+  "scanning": null
+}
+```
+
+When stopped, `state` is `"stopped"`, `track` is `null`, and `queue_index` is `null`. While a
+background scan is running, `scanning` is `{"scanned": 120, "total": 500}`. `queue_index` is
+0-based in active playback order.
+
+### `volume`, `shuffle`, `repeat`
+
+```json
+{"volume": 40, "muted": false}
+{"shuffle": true}
+{"repeat": "all"}
+```
+
+### `queue`
+
+```json
+{
+  "current_index": 0,
+  "length": 2,
+  "entries": [
+    {
+      "position": 1,
+      "current": true,
+      "track": { "...TrackJson..." }
+    }
+  ]
+}
+```
+
+### `queue add`, `queue next`, `queue remove`, `queue clear`
+
+```json
+{"added": 2, "queue_length": 5}
+{"removed_position": 2, "queue_length": 4}
+{"cleared": true, "queue_length": 0}
+```
+
+### `open`, `show`, `quit`
+
+```json
+{"opened": 2, "audio": 1, "playlists": 1, "folders": 0}
+{"shown": true}
+{"quitting": true}
 ```

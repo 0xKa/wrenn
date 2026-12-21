@@ -478,9 +478,15 @@ impl State {
 
     /// Attaches a pre-bound control socket to be served by `wrenn-control` once `AppSpec::setup`
     /// runs.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn with_control_socket(mut self, bound: BoundControlSocket) -> Self {
         self.pending_control_socket = Some(bound);
+        self
+    }
+
+    /// Attaches an optional pre-bound control socket to be served by `wrenn-control`.
+    pub fn with_optional_control_socket(mut self, bound: Option<BoundControlSocket>) -> Self {
+        self.pending_control_socket = bound;
         self
     }
 

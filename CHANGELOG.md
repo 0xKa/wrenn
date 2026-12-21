@@ -9,6 +9,12 @@ and Removed. See docs/releasing.md.
 - Query and manage your music library, folders, and playlists from the terminal with commands like
   `wrenn search`, `wrenn tracks`, `wrenn albums`, `wrenn artists`, `wrenn playlists`,
   `wrenn playlist ...`, `wrenn folder ...`, and `wrenn scan`.
+- Control playback, volume, shuffle, repeat, the play queue, and the window of a running Wrenn
+  instance from the terminal (`wrenn status`, `play`, `pause`, `toggle`, `stop`, `next`, `prev`,
+  `seek`, `volume`, `shuffle`, `repeat`, `queue ...`, `open`, `show`, `quit`); library and playlist
+  CLI changes stay in sync with the open window.
+- Opening Wrenn or passing audio files, folders, or playlists while Wrenn is already running reuses
+  the existing window instead of opening a second one.
 - Pass `--json` to any CLI command for machine-readable JSON output in scripts and tools.
 
 ## 0.1.0 - 2026-12-14
