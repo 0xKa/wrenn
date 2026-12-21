@@ -63,7 +63,7 @@ jobs:
 
       - name: Install rune-cli
         if: steps.rune-cli.outputs.cache-hit != 'true'
-        run: cargo install --locked --git https://github.com/anomalyco/rune --rev "${{ steps.pin.outputs.rev }}" rune-cli
+        run: cargo install --locked --force --git https://github.com/anomalyco/rune --rev "${{ steps.pin.outputs.rev }}" rune-cli
 
       - name: Version
         id: version
