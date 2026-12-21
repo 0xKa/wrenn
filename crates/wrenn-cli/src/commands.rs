@@ -17,9 +17,9 @@ use wrenn_core::{
 
 use crate::args::{Command, GlobalOptions, ParsedCli, SeekSpec, VolumeSpec};
 use crate::control::{
-    self, ClientError, ControlCommand, OpenJson, QueueClearJson, QueueJson, QueueMutateJson,
-    QueueRemoveJson, QuitJson, RepeatJson, RepeatMode, ShowJson, ShuffleJson, ShuffleMode,
-    StatusJson, VolumeJson,
+    self, ClientError, ControlCommand, ForwardedFolderAddJson, ForwardedFolderRemoveJson,
+    ForwardedScanJson, OpenJson, QueueClearJson, QueueJson, QueueMutateJson, QueueRemoveJson,
+    QuitJson, RepeatJson, RepeatMode, ShowJson, ShuffleJson, ShuffleMode, StatusJson, VolumeJson,
 };
 use crate::output::{
     AlbumJson, ArtistJson, FolderAddJson, FolderRemoveJson, PlaylistAddJson, PlaylistDeletedJson,
@@ -119,34 +119,48 @@ pub fn execute(
         }
         Command::PlaylistCreate { name } => {
             let mut lib = Library::open(&paths.db_path)?;
-            cmd_playlist_create(&mut lib, name, json, stdout)
+            cmd_playlist_create(&mut lib, name, json, stdout)?;
+            notify_library_changed(parsed.global.data_dir.as_deref());
+            Ok(())
         }
         Command::PlaylistRename { playlist, new_name } => {
             let mut lib = Library::open(&paths.db_path)?;
-            cmd_playlist_rename(&mut lib, playlist, new_name, json, stdout)
+            cmd_playlist_rename(&mut lib, playlist, new_name, json, stdout)?;
+            notify_library_changed(parsed.global.data_dir.as_deref());
+            Ok(())
         }
         Command::PlaylistDelete { playlist } => {
             let mut lib = Library::open(&paths.db_path)?;
-            cmd_playlist_delete(&mut lib, playlist, json, stdout)
+            cmd_playlist_delete(&mut lib, playlist, json, stdout)?;
+            notify_library_changed(parsed.global.data_dir.as_deref());
+            Ok(())
         }
         Command::PlaylistAdd {
             playlist,
             track_ids,
         } => {
             let mut lib = Library::open(&paths.db_path)?;
-            cmd_playlist_add(&mut lib, playlist, track_ids, json, stdout)
+            cmd_playlist_add(&mut lib, playlist, track_ids, json, stdout)?;
+            notify_library_changed(parsed.global.data_dir.as_deref());
+            Ok(())
         }
         Command::PlaylistRemove { playlist, position } => {
             let mut lib = Library::open(&paths.db_path)?;
-            cmd_playlist_remove(&mut lib, playlist, *position, json, stdout)
+            cmd_playlist_remove(&mut lib, playlist, *position, json, stdout)?;
+            notify_library_changed(parsed.global.data_dir.as_deref());
+            Ok(())
         }
         Command::PlaylistMove { playlist, from, to } => {
             let mut lib = Library::open(&paths.db_path)?;
-            cmd_playlist_move(&mut lib, playlist, *from, *to, json, stdout)
+            cmd_playlist_move(&mut lib, playlist, *from, *to, json, stdout)?;
+            notify_library_changed(parsed.global.data_dir.as_deref());
+            Ok(())
         }
         Command::PlaylistImport { file } => {
             let mut lib = Library::open(&paths.db_path)?;
-            cmd_playlist_import(&mut lib, file, json, stdout)
+            cmd_playlist_import(&mut lib, file, json, stdout)?;
+            notify_library_changed(parsed.global.data_dir.as_deref());
+            Ok(())
         }
         Command::PlaylistExport {
             playlist,
@@ -160,18 +174,30 @@ pub fn execute(
             let lib = Library::open(&paths.db_path)?;
             cmd_folders(&lib, json, stdout)
         }
-        Command::FolderAdd { dir } => {
-            let mut lib = Library::open(&paths.db_path)?;
-            cmd_folder_add(&mut lib, &paths, dir, json, stdout, stderr, cancel)
-        }
-        Command::FolderRemove { dir } => {
-            let mut lib = Library::open(&paths.db_path)?;
-            cmd_folder_remove(&mut lib, dir, json, stdout)
-        }
-        Command::Scan => {
-            let mut lib = Library::open(&paths.db_path)?;
-            cmd_scan(&mut lib, &paths, json, stdout, stderr, cancel)
-        }
+        Command::FolderAdd { dir } => cmd_folder_add_or_forward(
+            parsed.global.data_dir.as_deref(),
+            &paths,
+            dir,
+            json,
+            stdout,
+            stderr,
+            cancel,
+        ),
+        Command::FolderRemove { dir } => cmd_folder_remove_or_forward(
+            parsed.global.data_dir.as_deref(),
+            &paths,
+            dir,
+            json,
+            stdout,
+        ),
+        Command::Scan => cmd_scan_or_forward(
+            parsed.global.data_dir.as_deref(),
+            &paths,
+            json,
+            stdout,
+            stderr,
+            cancel,
+        ),
         Command::Status => cmd_status(parsed.global.data_dir.as_deref(), json, stdout),
         Command::Play {
             track_ids,
@@ -795,6 +821,117 @@ fn cmd_folders(lib: &Library, json: bool, stdout: &mut dyn Write) -> Result<(), 
         }
     }
     Ok(())
+}
+
+fn notify_library_changed(data_dir: Option<&Path>) {
+    // Ignore when Wrenn is not running (or unsupported) so direct playlist writes work offline.
+    let _ = control::send_command(data_dir, &ControlCommand::LibraryChanged);
+}
+
+fn cmd_folder_add_or_forward(
+    data_dir: Option<&Path>,
+    paths: &DataPaths,
+    dir: &Path,
+    json: bool,
+    stdout: &mut dyn Write,
+    stderr: &mut dyn Write,
+    cancel: &AtomicBool,
+) -> Result<(), CliError> {
+    let abs = abs_path(dir);
+    let meta = fs::metadata(&abs)
+        .map_err(|_| CliError::runtime(format!("directory not found: {}", abs.display())))?;
+    if !meta.is_dir() {
+        return Err(CliError::runtime(format!(
+            "not a directory: {}",
+            abs.display()
+        )));
+    }
+
+    match control::send_typed::<ForwardedFolderAddJson>(
+        data_dir,
+        &ControlCommand::FolderAdd {
+            path: path_string(&abs),
+        },
+    ) {
+        Ok(res) => {
+            if json {
+                write_json(stdout, &res)?;
+            } else if res.already_configured {
+                writeln!(
+                    stdout,
+                    "Folder already configured: {}; scanning in Wrenn.",
+                    res.path
+                )?;
+            } else {
+                writeln!(stdout, "Added folder {}; scanning in Wrenn.", res.path)?;
+            }
+            Ok(())
+        }
+        Err(ClientError::NotRunning | ClientError::Unsupported) => {
+            let mut lib = Library::open(&paths.db_path)?;
+            cmd_folder_add(&mut lib, paths, &abs, json, stdout, stderr, cancel)
+        }
+        Err(err) => Err(err.into()),
+    }
+}
+
+fn cmd_folder_remove_or_forward(
+    data_dir: Option<&Path>,
+    paths: &DataPaths,
+    dir: &Path,
+    json: bool,
+    stdout: &mut dyn Write,
+) -> Result<(), CliError> {
+    let abs = abs_path(dir);
+    match control::send_typed::<ForwardedFolderRemoveJson>(
+        data_dir,
+        &ControlCommand::FolderRemove {
+            path: path_string(&abs),
+        },
+    ) {
+        Ok(res) => {
+            if json {
+                write_json(stdout, &res)?;
+            } else {
+                writeln!(stdout, "Removing folder {} in Wrenn.", res.path)?;
+            }
+            Ok(())
+        }
+        Err(ClientError::NotRunning | ClientError::Unsupported) => {
+            let mut lib = Library::open(&paths.db_path)?;
+            cmd_folder_remove(&mut lib, dir, json, stdout)
+        }
+        Err(err) => Err(err.into()),
+    }
+}
+
+fn cmd_scan_or_forward(
+    data_dir: Option<&Path>,
+    paths: &DataPaths,
+    json: bool,
+    stdout: &mut dyn Write,
+    stderr: &mut dyn Write,
+    cancel: &AtomicBool,
+) -> Result<(), CliError> {
+    match control::send_typed::<ForwardedScanJson>(data_dir, &ControlCommand::Scan) {
+        Ok(res) => {
+            if json {
+                write_json(stdout, &res)?;
+            } else if res.started {
+                writeln!(stdout, "Scan started in Wrenn.")?;
+            } else if res.already_scanning {
+                writeln!(stdout, "Scan already in progress in Wrenn.")?;
+            } else {
+                writeln!(stdout, "No music folders configured.")?;
+            }
+            Ok(())
+        }
+        Err(ClientError::NotRunning | ClientError::Unsupported) => {
+            let mut lib = Library::open(&paths.db_path)?;
+            cmd_scan(&mut lib, paths, json, stdout, stderr, cancel)
+        }
+        Err(err) => Err(err.into()),
+    }
 }
 
 fn cmd_folder_add(

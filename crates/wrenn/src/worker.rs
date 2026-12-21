@@ -246,6 +246,7 @@ pub enum LibraryCommand {
         id: PlaylistId,
         path: PathBuf,
     },
+    ReloadPlaylists,
     Shutdown,
 }
 
@@ -929,6 +930,9 @@ fn run_library_worker(
                         );
                     }
                 }
+            }
+            LibraryCommand::ReloadPlaylists => {
+                emit_playlists_updated(&lib, &bg_tx, &waker, None, None, applied_playlist_seq);
             }
             LibraryCommand::Shutdown => break,
         }

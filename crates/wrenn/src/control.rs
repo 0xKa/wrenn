@@ -9,8 +9,9 @@ use std::sync::mpsc::Sender;
 
 use rune::Tx;
 use wrenn_cli::control::{
-    ControlCommand, ControlReply, QueueClearJson, QueueMutateJson, QueueRemoveJson, QuitJson,
-    RepeatJson, ShowJson, ShuffleJson, ShuffleMode, VolumeJson,
+    ControlCommand, ControlReply, ForwardedFolderAddJson, ForwardedFolderRemoveJson,
+    ForwardedScanJson, QueueClearJson, QueueMutateJson, QueueRemoveJson, QuitJson, RepeatJson,
+    ShowJson, ShuffleJson, ShuffleMode, VolumeJson,
 };
 use wrenn_cli::resolve_playlist_in;
 use wrenn_core::{AlbumId, TrackId, decode_cli_path_arg};
@@ -548,16 +549,92 @@ pub fn apply_control_command(
             tx.quit();
             false
         }
-        ControlCommand::LibraryChanged
-        | ControlCommand::Scan
-        | ControlCommand::FolderAdd { .. }
-        | ControlCommand::FolderRemove { .. } => {
-            let _ = reply.send(ControlReply::err(
-                "library write forwarding is not enabled in this build",
-            ));
+        ControlCommand::LibraryChanged => {
+            state.request_reload_playlists(reply);
             false
         }
+        ControlCommand::Scan => {
+            if state.music_folders.is_empty() {
+                let _ = reply.send(ControlReply::ok(&ForwardedScanJson {
+                    forwarded: true,
+                    started: false,
+                    already_scanning: false,
+                }));
+                false
+            } else if state.scan_progress.is_some() {
+                let _ = reply.send(ControlReply::ok(&ForwardedScanJson {
+                    forwarded: true,
+                    started: false,
+                    already_scanning: true,
+                }));
+                false
+            } else {
+                state.request_rescan();
+                let _ = reply.send(ControlReply::ok(&ForwardedScanJson {
+                    forwarded: true,
+                    started: true,
+                    already_scanning: false,
+                }));
+                true
+            }
+        }
+        ControlCommand::FolderAdd { path } => {
+            let dir = PathBuf::from(&path);
+            let meta = match std::fs::metadata(&dir) {
+                Ok(m) => m,
+                Err(_) => {
+                    let _ = reply.send(ControlReply::err(format!(
+                        "directory not found: {}",
+                        dir.display()
+                    )));
+                    return false;
+                }
+            };
+            if !meta.is_dir() {
+                let _ = reply.send(ControlReply::err(format!(
+                    "not a directory: {}",
+                    dir.display()
+                )));
+                return false;
+            }
+            let already_configured = match_configured_folder(&state.music_folders, &dir).is_some();
+            state.add_music_folders(vec![dir]);
+            let _ = reply.send(ControlReply::ok(&ForwardedFolderAddJson {
+                path,
+                already_configured,
+                forwarded: true,
+            }));
+            true
+        }
+        ControlCommand::FolderRemove { path } => {
+            let dir = PathBuf::from(&path);
+            let Some(matched) = match_configured_folder(&state.music_folders, &dir) else {
+                let _ = reply.send(ControlReply::err(format!(
+                    "folder not found: {}",
+                    dir.display()
+                )));
+                return false;
+            };
+            let matched_str = matched.to_string_lossy().into_owned();
+            state.request_remove_folder(matched);
+            let _ = reply.send(ControlReply::ok(&ForwardedFolderRemoveJson {
+                path: matched_str,
+                forwarded: true,
+            }));
+            true
+        }
     }
+}
+
+fn match_configured_folder(folders: &[PathBuf], target: &std::path::Path) -> Option<PathBuf> {
+    if let Some(exact) = folders.iter().find(|f| f.as_path() == target) {
+        return Some(exact.clone());
+    }
+    let canon = std::fs::canonicalize(target).ok()?;
+    folders
+        .iter()
+        .find(|f| std::fs::canonicalize(f).ok().as_ref() == Some(&canon))
+        .cloned()
 }
 
 fn validate_track_ids(state: &State, raw_ids: &[i64]) -> Result<Vec<TrackId>, String> {

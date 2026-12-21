@@ -4,7 +4,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Duration;
 
 use rune::{FileDialogOptions, Image, ImageCache, ImageLimits, PointerPress, TextEdit, Tx, Waker};
@@ -12,7 +12,8 @@ use rune_kit::{SortDir, SortableState, TableState};
 use wrenn_audio::{Player, PlayerEvent};
 use wrenn_cli::TrackJson;
 use wrenn_cli::control::{
-    OpenJson, PlaybackStateJson, QueueEntryJson, QueueJson, ScanProgressJson, StatusJson,
+    ControlReply, LibraryChangedJson, OpenJson, PlaybackStateJson, QueueEntryJson, QueueJson,
+    ScanProgressJson, StatusJson,
 };
 use wrenn_core::{
     Album, AlbumId, Artist, CoverId, ImportReport, NewPlaylistEntry, Playlist, PlaylistEntry,
@@ -153,6 +154,7 @@ pub enum AppIntent {
         from: usize,
         to: usize,
     },
+    ReloadPlaylists,
 }
 
 /// Background scan progress displayed on the desk while indexing music folders.
@@ -277,6 +279,7 @@ pub struct State {
     pending_control_socket: Option<BoundControlSocket>,
     control_server: Option<ControlServer>,
     control_bg_rx: Option<Receiver<BgEvent>>,
+    pending_reload_replies: Vec<(u64, Sender<ControlReply>)>,
     pub player: Option<Box<dyn Player>>,
     pub player_failed: bool,
     pub media_controls: Option<Box<dyn MediaControlsSink>>,
@@ -413,6 +416,7 @@ impl State {
             pending_control_socket: None,
             control_server: None,
             control_bg_rx: None,
+            pending_reload_replies: Vec::new(),
             player: None,
             player_failed: false,
             media_controls: None,
@@ -2166,6 +2170,18 @@ impl State {
         }
     }
 
+    /// Requests `wrenn-library` to reload playlists from SQLite (triggered by CLI
+    /// `library-changed` notifications) and replies once the reloaded snapshot is applied.
+    pub fn request_reload_playlists(&mut self, reply: Sender<ControlReply>) {
+        if self.backend.is_some() {
+            let seq = self.playlist_seq;
+            self.pending_reload_replies.push((seq, reply));
+            self.intents.push(AppIntent::ReloadPlaylists);
+        } else {
+            let _ = reply.send(ControlReply::ok(&LibraryChangedJson { reloaded: true }));
+        }
+    }
+
     /// Drains all queued player commands.
     pub fn drain_player_commands(&mut self) -> Vec<PlayerCommand> {
         std::mem::take(&mut self.pending)
@@ -2583,6 +2599,9 @@ impl State {
                 BgEvent::LibraryError(msg) => {
                     self.loading = false;
                     self.scan_progress = None;
+                    for (_, reply) in self.pending_reload_replies.drain(..) {
+                        let _ = reply.send(ControlReply::err(msg.clone()));
+                    }
                     self.show_toast(msg, true);
                     changed = true;
                 }
@@ -2643,6 +2662,16 @@ impl State {
                     if playlist_seq >= self.playlist_seq {
                         self.refresh_playlists(playlists);
                     }
+                    let mut remaining = Vec::new();
+                    for (waiter_seq, reply) in self.pending_reload_replies.drain(..) {
+                        if playlist_seq >= waiter_seq {
+                            let _ = reply
+                                .send(ControlReply::ok(&LibraryChangedJson { reloaded: true }));
+                        } else {
+                            remaining.push((waiter_seq, reply));
+                        }
+                    }
+                    self.pending_reload_replies = remaining;
                     if let Some(pid) = open_playlist {
                         self.set_view(View::Playlist(pid));
                     }
@@ -2874,6 +2903,11 @@ impl State {
                         });
                     }
                 }
+                AppIntent::ReloadPlaylists => {
+                    if let Some(backend) = &self.backend {
+                        let _ = backend.lib_tx.send(LibraryCommand::ReloadPlaylists);
+                    }
+                }
             }
         }
 
@@ -3020,8 +3054,12 @@ impl State {
                     AppIntent::AddFolderRequested
                     | AppIntent::RescanRequested
                     | AppIntent::ImportPlaylistRequested
-                    | AppIntent::ExportPlaylistRequested(_) => {}
+                    | AppIntent::ExportPlaylistRequested(_)
+                    | AppIntent::ReloadPlaylists => {}
                 }
+            }
+            for (_, reply) in self.pending_reload_replies.drain(..) {
+                let _ = reply.send(ControlReply::err("Wrenn is shutting down"));
             }
             if !self.loading {
                 let snapshot = self.persisted_playback();

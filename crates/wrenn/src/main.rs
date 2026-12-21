@@ -3169,4 +3169,137 @@ mod tests {
         drop(bound);
         let _ = fs::remove_file(&sock_path);
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn forwarded_folder_scan_and_library_changed_sync_live_backend_state() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        fs::create_dir_all(&data_dir).unwrap();
+        let music_dir = tmp.path().join("music");
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../wrenn-core/tests/fixtures");
+        fn copy_dir(src: &Path, dst: &Path) {
+            fs::create_dir_all(dst).unwrap();
+            for entry in fs::read_dir(src).unwrap() {
+                let entry = entry.unwrap();
+                let s = entry.path();
+                let d = dst.join(entry.file_name());
+                if s.is_dir() {
+                    copy_dir(&s, &d);
+                } else {
+                    fs::copy(&s, &d).unwrap();
+                }
+            }
+        }
+        copy_dir(&fixtures, &music_dir);
+
+        let sock_path = data_dir.join("control.sock");
+        let bound = control::BoundControlSocket::bind_path(&sock_path).unwrap();
+        let state = State::for_backend(BackendConfig {
+            paths: DataPaths::from_data_dir(&data_dir),
+            audio: AudioBackendMode::Disabled,
+            media_controls: false,
+        })
+        .with_control_socket(bound);
+
+        let mut rt = headless_rt(state);
+        let wait_until = |rt: &mut Runtime<State>, pred: &dyn Fn(&State) -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let mut t = 0.05;
+            while !pred(&rt.state) && Instant::now() < deadline {
+                rt.frame(t);
+                t += 0.01;
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(pred(&rt.state), "timed out waiting for backend state");
+        };
+
+        wait_until(&mut rt, &|s| !s.loading);
+
+        // `folder add` forwards to the running app's library worker.
+        let (code, out, err) = drive_cli(
+            &mut rt,
+            &data_dir,
+            &["folder", "add", music_dir.to_str().unwrap(), "--json"],
+        );
+        assert_eq!(code, wrenn_cli::EXIT_OK, "err={err}");
+        let add_res: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(add_res["forwarded"], true);
+        assert_eq!(add_res["already_configured"], false);
+
+        wait_until(&mut rt, &|s| {
+            s.tracks.len() == 6 && s.scan_progress.is_none()
+        });
+
+        // `scan` forwards to the running app.
+        let (code, out, err) = drive_cli(&mut rt, &data_dir, &["scan", "--json"]);
+        assert_eq!(code, wrenn_cli::EXIT_OK, "err={err}");
+        let scan_res: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(scan_res["forwarded"], true);
+        assert_eq!(scan_res["started"], true);
+        wait_until(&mut rt, &|s| s.scan_progress.is_none());
+
+        // Direct SQLite playlist writes notify the running app via `library-changed`, so the
+        // app immediately sees the new playlist and its tracks.
+        let track_id = rt.state.tracks[0].id.0;
+        let (code, _, err) = drive_cli(
+            &mut rt,
+            &data_dir,
+            &["playlist", "create", "CLI Mix", "--json"],
+        );
+        assert_eq!(code, wrenn_cli::EXIT_OK, "err={err}");
+        assert!(rt.state.playlists.iter().any(|p| p.name == "CLI Mix"));
+
+        let (code, _, err) = drive_cli(
+            &mut rt,
+            &data_dir,
+            &[
+                "playlist",
+                "add",
+                "CLI Mix",
+                &track_id.to_string(),
+                "--json",
+            ],
+        );
+        assert_eq!(code, wrenn_cli::EXIT_OK, "err={err}");
+
+        // Playing that newly created playlist through the control socket proves State reloaded it.
+        let (code, out, err) = drive_cli(
+            &mut rt,
+            &data_dir,
+            &["play", "--playlist", "CLI Mix", "--json"],
+        );
+        assert_eq!(code, wrenn_cli::EXIT_OK, "err={err}");
+        let st: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(st["state"], "playing");
+        assert_eq!(st["track"]["id"], track_id);
+
+        // `open` with a path to an indexed track queues and plays it.
+        let second_track = rt.state.tracks[1].clone();
+        let (code, out, err) = drive_cli(
+            &mut rt,
+            &data_dir,
+            &["open", second_track.path.to_str().unwrap(), "--json"],
+        );
+        assert_eq!(code, wrenn_cli::EXIT_OK, "err={err}");
+        let open_res: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(open_res["audio"], 1);
+        assert_eq!(rt.state.current_track, Some(second_track.id));
+
+        // `folder remove` forwards to the running app and removes the folder's tracks.
+        let (code, out, err) = drive_cli(
+            &mut rt,
+            &data_dir,
+            &["folder", "remove", music_dir.to_str().unwrap(), "--json"],
+        );
+        assert_eq!(code, wrenn_cli::EXIT_OK, "err={err}");
+        let rm_res: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(rm_res["forwarded"], true);
+        wait_until(&mut rt, &|s| {
+            s.music_folders.is_empty() && s.tracks.is_empty()
+        });
+
+        rt.state.flush_on_quit();
+        assert!(!sock_path.exists());
+    }
 }
