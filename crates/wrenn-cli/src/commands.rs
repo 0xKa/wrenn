@@ -730,8 +730,16 @@ fn cmd_playlist_export(
         ("wrenn", serialize_wrenn(&doc)?)
     };
 
-    write_file_atomic(&abs, content.as_bytes())
-        .map_err(|err| CliError::runtime(format!("couldn't write {}: {err}", abs.display())))?;
+    write_file_atomic(&abs, content.as_bytes(), force).map_err(|err| {
+        if err.kind() == std::io::ErrorKind::AlreadyExists {
+            CliError::runtime(format!(
+                "file already exists: {} (pass --force to overwrite)",
+                abs.display()
+            ))
+        } else {
+            CliError::runtime(format!("couldn't write {}: {err}", abs.display()))
+        }
+    })?;
 
     if json {
         write_json(
@@ -757,7 +765,7 @@ fn cmd_playlist_export(
 
 static ATOMIC_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-fn write_file_atomic(dest: &Path, bytes: &[u8]) -> std::io::Result<()> {
+fn write_file_atomic(dest: &Path, bytes: &[u8], force: bool) -> std::io::Result<()> {
     let parent = dest
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -800,7 +808,27 @@ fn write_file_atomic(dest: &Path, bytes: &[u8]) -> std::io::Result<()> {
         file.write_all(bytes)?;
         file.sync_all()?;
         drop(file);
-        fs::rename(&tmp_path, dest)?;
+        if force {
+            fs::rename(&tmp_path, dest)?;
+        } else {
+            // Link the temp file into place atomically without clobbering an existing file,
+            // closing the check-then-rename race.
+            match fs::hard_link(&tmp_path, dest) {
+                Ok(()) => {
+                    let _ = fs::remove_file(&tmp_path);
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::Unsupported => {
+                    if dest.exists() {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::AlreadyExists,
+                            "destination already exists",
+                        ));
+                    }
+                    fs::rename(&tmp_path, dest)?;
+                }
+                Err(err) => return Err(err),
+            }
+        }
         Ok(())
     })();
 

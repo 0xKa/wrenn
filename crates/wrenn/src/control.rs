@@ -420,7 +420,7 @@ pub fn apply_control_command(
                 state.set_volume(v);
                 true
             } else if let Some(d) = delta {
-                let next = (i16::from(state.volume) + d).clamp(0, 100) as u8;
+                let next = i16::from(state.volume).saturating_add(d).clamp(0, 100) as u8;
                 state.set_volume(next);
                 true
             } else {

@@ -2059,7 +2059,9 @@ impl State {
             let tr = self.track(id)?;
             Some(TrackJson::from_track(tr, self.album_for_track(id)))
         });
-        let queue_index = self.current_track.and_then(|_| self.queue.order_pos());
+        let queue_position = self
+            .current_track
+            .and_then(|_| self.queue.order_pos().map(|i| i + 1));
         let scanning = self.scan_progress.map(|s| ScanProgressJson {
             scanned: s.scanned,
             total: s.total,
@@ -2073,7 +2075,7 @@ impl State {
             muted: self.muted,
             shuffle: self.queue.is_shuffled(),
             repeat: self.queue.repeat().into(),
-            queue_index,
+            queue_position,
             queue_length: self.queue.len(),
             scanning,
         }
@@ -2081,22 +2083,25 @@ impl State {
 
     /// Builds a JSON snapshot of the active play queue in playback order for `wrenn queue`.
     pub fn queue_json(&self) -> QueueJson {
-        let current_index = self.current_track.and_then(|_| self.queue.order_pos());
+        let current_position = self
+            .current_track
+            .and_then(|_| self.queue.order_pos().map(|i| i + 1));
         let entries: Vec<QueueEntryJson> = self
             .queue
             .playback_iter()
             .enumerate()
             .filter_map(|(i, tid)| {
                 let tr = self.track(tid)?;
+                let pos = i + 1;
                 Some(QueueEntryJson {
-                    position: i + 1,
-                    current: current_index == Some(i),
+                    position: pos,
+                    current: current_position == Some(pos),
                     track: TrackJson::from_track(tr, self.album_for_track(tid)),
                 })
             })
             .collect();
         QueueJson {
-            current_index,
+            current_position,
             length: self.queue.len(),
             entries,
         }

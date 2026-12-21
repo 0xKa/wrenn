@@ -516,8 +516,8 @@ pub fn write_status_human(out: &mut dyn Write, status: &StatusJson) -> std::io::
             format_duration(status.duration_ms)
         )?;
     }
-    if let Some(idx) = status.queue_index {
-        writeln!(out, "Queue:    {}/{}", idx + 1, status.queue_length)?;
+    if let Some(pos) = status.queue_position {
+        writeln!(out, "Queue:    {pos}/{}", status.queue_length)?;
     } else {
         writeln!(out, "Queue:    {}", status.queue_length)?;
     }

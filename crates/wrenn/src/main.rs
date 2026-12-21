@@ -3063,6 +3063,7 @@ mod tests {
         let st: serde_json::Value = serde_json::from_str(&out).unwrap();
         assert_eq!(st["state"], "stopped");
         assert!(st["track"].is_null());
+        assert!(st["queue_position"].is_null());
         assert_eq!(st["volume"], 75);
         assert_eq!(st["queue_length"], 0);
         assert!(st["scanning"].is_null());
@@ -3076,7 +3077,7 @@ mod tests {
         let st: serde_json::Value = serde_json::from_str(&out).unwrap();
         assert_eq!(st["state"], "playing");
         assert_eq!(st["track"]["id"], t1);
-        assert_eq!(st["queue_index"], 0);
+        assert_eq!(st["queue_position"], 1);
         assert_eq!(st["queue_length"], 2);
 
         // Unknown track ID fails with exit 1 without clobbering the queue
@@ -3104,7 +3105,7 @@ mod tests {
         assert_eq!(code, wrenn_cli::EXIT_OK);
         let st: serde_json::Value = serde_json::from_str(&out).unwrap();
         assert_eq!(st["track"]["id"], t2);
-        assert_eq!(st["queue_index"], 1);
+        assert_eq!(st["queue_position"], 2);
 
         let (code, out, _) = drive_cli(&mut rt, tmp.path(), &["seek", "1:30", "--json"]);
         assert_eq!(code, wrenn_cli::EXIT_OK);
@@ -3174,6 +3175,7 @@ mod tests {
         let (code, out, _) = drive_cli(&mut rt, tmp.path(), &["queue", "--json"]);
         assert_eq!(code, wrenn_cli::EXIT_OK);
         let q: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(q["current_position"], 2);
         assert_eq!(q["length"], 4);
         assert_eq!(q["entries"][1]["current"], true);
         assert_eq!(q["entries"][1]["position"], 2);
@@ -3215,11 +3217,16 @@ mod tests {
         );
         assert!(rt.state.current_track.is_none());
 
-        // Malformed / wrong-version / oversized raw requests never crash the server
+        // Malformed / wrong-version / out-of-range numeric / oversized raw requests never crash
         for bad in [
             "not json\n".to_owned(),
             "{\"v\":99,\"cmd\":\"status\"}\n".to_owned(),
             "{\"v\":1,\"cmd\":\"bogus\"}\n".to_owned(),
+            "{\"v\":1,\"cmd\":\"volume\",\"delta\":32767}\n".to_owned(),
+            "{\"v\":1,\"cmd\":\"volume\",\"delta\":-32768}\n".to_owned(),
+            "{\"v\":1,\"cmd\":\"seek\",\"delta_ms\":-9223372036854775808}\n".to_owned(),
+            "{\"v\":1,\"cmd\":\"seek\",\"position_ms\":18446744073709551615}\n".to_owned(),
+            "{\"v\":1,\"cmd\":\"play\",\"track_ids\":[0]}\n".to_owned(),
             format!(
                 "{{\"v\":1,\"cmd\":\"open\",\"paths\":[\"{}\"]}}\n",
                 "x".repeat(wrenn_cli::control::MAX_REQUEST_BYTES + 32)

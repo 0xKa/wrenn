@@ -27,6 +27,10 @@ pub const MAX_REPLY_BYTES: usize = 64 * 1024 * 1024;
 /// Read/write timeout applied to client connections.
 pub const CLIENT_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// Maximum accepted seek position or relative delta in milliseconds (1 year, matching
+/// `wrenn_core::MAX_IMPORT_DURATION_MS`).
+pub const MAX_SEEK_MS: u64 = wrenn_core::MAX_IMPORT_DURATION_MS;
+
 /// User-facing error message when no Wrenn instance is listening on the control socket.
 pub const NOT_RUNNING_MESSAGE: &str = "Wrenn isn't running";
 
@@ -229,7 +233,8 @@ pub struct StatusJson {
     pub muted: bool,
     pub shuffle: bool,
     pub repeat: RepeatMode,
-    pub queue_index: Option<usize>,
+    /// 1-based position of the current track in active playback order (`None` when stopped).
+    pub queue_position: Option<usize>,
     pub queue_length: usize,
     pub scanning: Option<ScanProgressJson>,
 }
@@ -260,7 +265,8 @@ pub struct QueueEntryJson {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QueueJson {
-    pub current_index: Option<usize>,
+    /// 1-based position of the current track in active playback order (`None` when stopped).
+    pub current_position: Option<usize>,
     pub length: usize,
     pub entries: Vec<QueueEntryJson>,
 }
@@ -418,6 +424,7 @@ pub fn parse_request_line(raw: &[u8]) -> Result<ControlCommand, String> {
 }
 
 fn validate_command(cmd: &ControlCommand) -> Result<(), String> {
+    let max_seek_delta = i64::try_from(MAX_SEEK_MS).unwrap_or(i64::MAX);
     match cmd {
         ControlCommand::Play {
             track_ids,
@@ -432,8 +439,16 @@ fn validate_command(cmd: &ControlCommand) -> Result<(), String> {
                     "play accepts at most one of track_ids, album_id, or playlist".to_owned(),
                 );
             }
-            if track_ids.as_ref().is_some_and(Vec::is_empty) {
-                return Err("play track_ids cannot be empty".to_owned());
+            if let Some(ids) = track_ids {
+                if ids.is_empty() {
+                    return Err("play track_ids cannot be empty".to_owned());
+                }
+                if ids.iter().any(|&id| id <= 0) {
+                    return Err("track IDs must be positive integers".to_owned());
+                }
+            }
+            if album_id.is_some_and(|id| id <= 0) {
+                return Err("album_id must be a positive integer".to_owned());
             }
             if playlist.as_deref().is_some_and(|s| s.trim().is_empty()) {
                 return Err("play playlist cannot be empty".to_owned());
@@ -446,6 +461,14 @@ fn validate_command(cmd: &ControlCommand) -> Result<(), String> {
             if position_ms.is_some() == delta_ms.is_some() {
                 return Err("seek requires exactly one of position_ms or delta_ms".to_owned());
             }
+            if position_ms.is_some_and(|ms| ms > MAX_SEEK_MS) {
+                return Err(format!("seek position_ms exceeds maximum ({MAX_SEEK_MS})"));
+            }
+            if delta_ms.is_some_and(|d| !(-max_seek_delta..=max_seek_delta).contains(&d)) {
+                return Err(format!(
+                    "seek delta_ms must be between -{max_seek_delta} and {max_seek_delta}"
+                ));
+            }
         }
         ControlCommand::Volume { value, delta } => {
             if value.is_some() && delta.is_some() {
@@ -454,10 +477,16 @@ fn validate_command(cmd: &ControlCommand) -> Result<(), String> {
             if value.is_some_and(|v| v > 100) {
                 return Err("volume must be between 0 and 100".to_owned());
             }
+            if delta.is_some_and(|d| !(-100..=100).contains(&d)) {
+                return Err("volume delta must be between -100 and 100".to_owned());
+            }
         }
         ControlCommand::QueueAdd { track_ids } | ControlCommand::QueueNext { track_ids } => {
             if track_ids.is_empty() {
                 return Err("track_ids cannot be empty".to_owned());
+            }
+            if track_ids.iter().any(|&id| id <= 0) {
+                return Err("track IDs must be positive integers".to_owned());
             }
         }
         ControlCommand::QueueRemove { position } => {
@@ -584,6 +613,9 @@ pub fn send_command_to_path(
 ) -> Result<Value, ClientError> {
     use std::io::{self, BufRead, BufReader, Read, Write};
     use std::os::unix::net::UnixStream;
+
+    wrenn_core::validate_unix_socket_path_len(socket_path)
+        .map_err(|err| ClientError::Protocol(err.to_string()))?;
 
     let mut stream = match UnixStream::connect(socket_path) {
         Ok(s) => s,
@@ -798,6 +830,24 @@ mod tests {
                 .is_err()
         );
         assert!(parse_request_line(br#"{"v":1,"cmd":"volume","value":101}"#).is_err());
+        assert!(parse_request_line(br#"{"v":1,"cmd":"volume","delta":32767}"#).is_err());
+        assert!(parse_request_line(br#"{"v":1,"cmd":"volume","delta":-101}"#).is_err());
+        assert!(parse_request_line(br#"{"v":1,"cmd":"volume","delta":101}"#).is_err());
+        assert!(
+            parse_request_line(br#"{"v":1,"cmd":"seek","position_ms":18446744073709551615}"#)
+                .is_err()
+        );
+        assert!(
+            parse_request_line(br#"{"v":1,"cmd":"seek","delta_ms":-9223372036854775808}"#).is_err()
+        );
+        assert!(
+            parse_request_line(br#"{"v":1,"cmd":"seek","delta_ms":9223372036854775807}"#).is_err()
+        );
+        assert!(parse_request_line(br#"{"v":1,"cmd":"play","track_ids":[0]}"#).is_err());
+        assert!(parse_request_line(br#"{"v":1,"cmd":"play","track_ids":[-5]}"#).is_err());
+        assert!(parse_request_line(br#"{"v":1,"cmd":"play","album_id":0}"#).is_err());
+        assert!(parse_request_line(br#"{"v":1,"cmd":"queue-add","track_ids":[0]}"#).is_err());
+        assert!(parse_request_line(br#"{"v":1,"cmd":"queue-next","track_ids":[-1]}"#).is_err());
         assert!(parse_request_line(br#"{"v":1,"cmd":"queue-remove","position":0}"#).is_err());
         assert!(parse_request_line(br#"{"v":1,"cmd":"queue-add","track_ids":[]}"#).is_err());
         assert!(
@@ -836,5 +886,14 @@ mod tests {
         let sock = tmp.path().join("control.sock");
         let err = send_command_to_path(&sock, &ControlCommand::Status).unwrap_err();
         assert_eq!(err, ClientError::NotRunning);
+
+        let long_sock = Path::new("/tmp").join("a".repeat(120)).join("control.sock");
+        let long_err = send_command_to_path(&long_sock, &ControlCommand::Status).unwrap_err();
+        match long_err {
+            ClientError::Protocol(msg) => {
+                assert!(msg.contains("byte limit"), "msg={msg}");
+            }
+            other => panic!("expected Protocol error for oversized socket path, got {other:?}"),
+        }
     }
 }

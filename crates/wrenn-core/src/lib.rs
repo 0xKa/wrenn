@@ -23,7 +23,9 @@ pub use model::{
     PlaylistEntry, PlaylistId, Track, TrackId, UNKNOWN_ALBUM, UNKNOWN_ARTIST, UNKNOWN_TITLE,
 };
 #[cfg(unix)]
-pub use paths::{ControlSocketPath, current_uid};
+pub use paths::{
+    ControlSocketPath, MAX_UNIX_SOCKET_PATH_BYTES, current_uid, validate_unix_socket_path_len,
+};
 pub use paths::{
     DataPaths, clean_lexical_path, decode_cli_path_arg, parse_data_dir_arg, resolve_absolute_path,
 };

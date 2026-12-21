@@ -170,6 +170,29 @@ fn hex_val(b: u8) -> Option<u8> {
     }
 }
 
+/// Maximum Unix domain socket path length in bytes (`sun_path` minus the NUL terminator:
+/// 107 bytes on Linux, 103 bytes on BSD/macOS).
+#[cfg(unix)]
+pub const MAX_UNIX_SOCKET_PATH_BYTES: usize = if cfg!(target_os = "linux") { 107 } else { 103 };
+
+/// Validates that `path` fits within the OS Unix domain socket `sun_path` byte limit.
+#[cfg(unix)]
+pub fn validate_unix_socket_path_len(path: &Path) -> io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+
+    let len = path.as_os_str().as_bytes().len();
+    if len > MAX_UNIX_SOCKET_PATH_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "control socket path exceeds Unix {MAX_UNIX_SOCKET_PATH_BYTES}-byte limit ({len} bytes): {}",
+                path.display()
+            ),
+        ));
+    }
+    Ok(())
+}
+
 /// Resolved Unix domain control socket path and ownership policy.
 #[cfg(unix)]
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -216,6 +239,16 @@ impl ControlSocketPath {
             path: PathBuf::from(format!("/tmp/wrenn-{uid}")).join("control.sock"),
             private_dir: true,
         }
+    }
+
+    /// Returns the lock file path (`control.lock`) in the same directory as the socket.
+    pub fn lock_path(&self) -> PathBuf {
+        self.path.with_extension("lock")
+    }
+
+    /// Validates that the socket path fits within the Unix `sun_path` byte limit.
+    pub fn validate_path_len(&self) -> io::Result<()> {
+        validate_unix_socket_path_len(&self.path)
     }
 
     /// Creates/verifies the socket's parent directory before binding on the server.
@@ -461,5 +494,17 @@ mod tests {
                 .kind(),
             io::ErrorKind::PermissionDenied
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_unix_socket_paths_over_sun_path_limit() {
+        let short = PathBuf::from("/tmp/wrenn-test/control.sock");
+        assert!(validate_unix_socket_path_len(&short).is_ok());
+
+        let long = PathBuf::from(format!("/tmp/{}/control.sock", "a".repeat(120)));
+        let err = validate_unix_socket_path_len(&long).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        assert!(err.to_string().contains("byte limit"), "err={err}");
     }
 }
