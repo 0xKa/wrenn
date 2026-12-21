@@ -6,16 +6,24 @@ and Removed. See docs/releasing.md.
 
 ## Unreleased
 
-- Query and manage your music library, folders, and playlists from the terminal with commands like
-  `wrenn search`, `wrenn tracks`, `wrenn albums`, `wrenn artists`, `wrenn playlists`,
-  `wrenn playlist ...`, `wrenn folder ...`, and `wrenn scan`.
-- Control playback, volume, shuffle, repeat, the play queue, and the window of a running Wrenn
-  instance from the terminal (`wrenn status`, `play`, `pause`, `toggle`, `stop`, `next`, `prev`,
-  `seek`, `volume`, `shuffle`, `repeat`, `queue ...`, `open`, `show`, `quit`); library and playlist
-  CLI changes stay in sync with the open window.
-- Opening Wrenn or passing audio files, folders, or playlists while Wrenn is already running reuses
-  the existing window instead of opening a second one.
-- Pass `--json` to any CLI command for machine-readable JSON output in scripts and tools.
+### Added
+
+- Use Wrenn from the terminal. `wrenn search`, `wrenn albums`, `wrenn artists`, `wrenn tracks` and
+  `wrenn playlists` show your library, the `wrenn playlist` commands create, edit, import and
+  export playlists, and `wrenn folder add` and `wrenn scan` manage your music folders. `wrenn help`
+  lists every command.
+- Control the open Wrenn window from the terminal: `wrenn status`, `play`, `pause`, `next`, `prev`,
+  `seek`, `volume`, `shuffle` and `repeat`, and `wrenn queue` to see and change the play queue.
+  Playlists you change in the terminal show up in the open window right away.
+- Add `--json` to any terminal command to get output that scripts and other programs can read.
+
+### Changed
+
+- Opening songs, folders or playlists while Wrenn is already running now hands them to the open
+  window instead of starting a second copy of Wrenn.
+- Wrenn runs on a new version of Rune, the toolkit that draws its window. On Linux, Rune now
+  handles the window, keyboard, mouse and graphics with its own code instead of borrowed libraries.
+  Everything should look and work as before; please report anything that doesn't.
 
 ## 0.1.0 - 2026-12-14
 
