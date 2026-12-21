@@ -1,6 +1,7 @@
 //! Data and cache path resolution (`--data-dir` and XDG defaults) and lexical path helpers.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
+use std::io;
 use std::path::{Component, Path, PathBuf};
 
 /// Resolved on-disk paths for Wrenn's SQLite database and cover thumbnail cache.
@@ -105,6 +106,221 @@ pub fn clean_lexical_path(path: &Path) -> PathBuf {
     out
 }
 
+/// Converts a single CLI positional argument (local filesystem path or `file://` URL) into an
+/// absolute, lexically cleaned [`PathBuf`]. Non-file URI schemes (such as `https://`) return
+/// `None`.
+pub fn decode_cli_path_arg(raw: &str, cwd: Option<&Path>) -> Option<PathBuf> {
+    if raw.is_empty() {
+        return None;
+    }
+    if let Some(rest) = strip_ascii_prefix_ignore_case(raw, "file://") {
+        let path_part =
+            if let Some(after_localhost) = strip_ascii_prefix_ignore_case(rest, "localhost/") {
+                format!("/{after_localhost}")
+            } else {
+                rest.to_owned()
+            };
+        let decoded = percent_decode(&path_part);
+        if decoded.is_empty() {
+            return None;
+        }
+        return Some(clean_lexical_path(Path::new(&decoded)));
+    }
+    // Reject non-file URI schemes (e.g. `http://`, `smb://`).
+    if raw.contains("://") {
+        return None;
+    }
+    Some(resolve_absolute_path(Path::new(raw), cwd))
+}
+
+fn strip_ascii_prefix_ignore_case<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
+    let head = s.get(..prefix.len())?;
+    if head.eq_ignore_ascii_case(prefix) {
+        s.get(prefix.len()..)
+    } else {
+        None
+    }
+}
+
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2]))
+        {
+            out.push((hi << 4) | lo);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// Resolved Unix domain control socket path and ownership policy.
+#[cfg(unix)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ControlSocketPath {
+    /// Full path to `control.sock`.
+    pub path: PathBuf,
+    /// `true` when using the runtime directory (`$XDG_RUNTIME_DIR/wrenn` or `/tmp/wrenn-<uid>`),
+    /// which must be a mode-0700 directory owned by the current user.
+    pub private_dir: bool,
+}
+
+#[cfg(unix)]
+impl ControlSocketPath {
+    /// Resolves the control socket location:
+    /// - `<data-dir>/control.sock` when `--data-dir` is set,
+    /// - `$XDG_RUNTIME_DIR/wrenn/control.sock` otherwise, or
+    /// - `/tmp/wrenn-<uid>/control.sock` if `XDG_RUNTIME_DIR` is unset or empty.
+    pub fn resolve(data_dir: Option<&Path>) -> io::Result<Self> {
+        let runtime_dir = non_empty_env("XDG_RUNTIME_DIR");
+        let uid = if data_dir.is_none() && runtime_dir.is_none() {
+            current_uid()?
+        } else {
+            0
+        };
+        Ok(Self::resolve_with(data_dir, runtime_dir.as_deref(), uid))
+    }
+
+    fn resolve_with(data_dir: Option<&Path>, xdg_runtime_dir: Option<&OsStr>, uid: u32) -> Self {
+        if let Some(dir) = data_dir {
+            return Self {
+                path: dir.join("control.sock"),
+                private_dir: false,
+            };
+        }
+        if let Some(runtime_dir) = xdg_runtime_dir.filter(|v| !v.is_empty()) {
+            return Self {
+                path: PathBuf::from(runtime_dir)
+                    .join("wrenn")
+                    .join("control.sock"),
+                private_dir: true,
+            };
+        }
+        Self {
+            path: PathBuf::from(format!("/tmp/wrenn-{uid}")).join("control.sock"),
+            private_dir: true,
+        }
+    }
+
+    /// Creates/verifies the socket's parent directory before binding on the server.
+    ///
+    /// For runtime directories (`$XDG_RUNTIME_DIR/wrenn` and `/tmp/wrenn-<uid>`), creates the
+    /// directory with mode `0o700` and refuses to use it if it already exists as a symlink or is
+    /// owned by another user.
+    pub fn prepare_dir_for_server(&self) -> io::Result<()> {
+        let Some(parent) = self.path.parent().filter(|p| !p.as_os_str().is_empty()) else {
+            return Ok(());
+        };
+        if self.private_dir {
+            let uid = current_uid()?;
+            ensure_private_socket_dir(parent, uid, true)
+        } else {
+            std::fs::create_dir_all(parent)
+        }
+    }
+
+    /// Validates the socket's parent directory before connecting from a client.
+    ///
+    /// Returns `io::ErrorKind::NotFound` if the private directory does not exist yet (which the
+    /// client treats as "not running"), and `io::ErrorKind::PermissionDenied` if it exists as a
+    /// symlink or is owned by another user.
+    pub fn validate_dir_for_client(&self) -> io::Result<()> {
+        if !self.private_dir {
+            return Ok(());
+        }
+        let Some(parent) = self.path.parent().filter(|p| !p.as_os_str().is_empty()) else {
+            return Ok(());
+        };
+        let uid = current_uid()?;
+        ensure_private_socket_dir(parent, uid, false)
+    }
+}
+
+/// Returns the current process's effective Unix user ID without using `unsafe`.
+#[cfg(unix)]
+pub fn current_uid() -> io::Result<u32> {
+    use std::os::unix::fs::MetadataExt;
+
+    if let Ok(meta) = std::fs::metadata("/proc/self") {
+        return Ok(meta.uid());
+    }
+    let output = std::process::Command::new("id").arg("-u").output()?;
+    if !output.status.success() {
+        return Err(io::Error::other("failed to determine current user id"));
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    text.trim()
+        .parse::<u32>()
+        .map_err(|_| io::Error::other("invalid user id returned by `id -u`"))
+}
+
+#[cfg(unix)]
+fn ensure_private_socket_dir(dir: &Path, expected_uid: u32, create: bool) -> io::Result<()> {
+    use std::fs::{self, DirBuilder, Permissions};
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+
+    match fs::symlink_metadata(dir) {
+        Ok(meta) => {
+            if !meta.file_type().is_dir() {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    format!("refusing to use {}: not a directory", dir.display()),
+                ));
+            }
+            if meta.uid() != expected_uid {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    format!(
+                        "refusing to use {}: not owned by current user",
+                        dir.display()
+                    ),
+                ));
+            }
+            if create && (meta.mode() & 0o777) != 0o700 {
+                fs::set_permissions(dir, Permissions::from_mode(0o700))?;
+            }
+            Ok(())
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            if !create {
+                return Err(err);
+            }
+            DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+            let meta = fs::symlink_metadata(dir)?;
+            if !meta.file_type().is_dir() || meta.uid() != expected_uid {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    format!(
+                        "refusing to use {}: unexpected ownership or type",
+                        dir.display()
+                    ),
+                ));
+            }
+            if (meta.mode() & 0o777) != 0o700 {
+                fs::set_permissions(dir, Permissions::from_mode(0o700))?;
+            }
+            Ok(())
+        }
+        Err(err) => Err(err),
+    }
+}
+
 /// Returns the user's home directory from `$HOME`, if set and non-empty.
 pub fn home_dir() -> Option<PathBuf> {
     non_empty_env("HOME").map(PathBuf::from)
@@ -155,6 +371,95 @@ mod tests {
         assert_eq!(
             resolve_absolute_path(Path::new("/abs/x/../y/"), Some(Path::new("/work/dir"))),
             PathBuf::from("/abs/y")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolves_control_socket_for_data_dir_xdg_and_tmp_fallback() {
+        let with_dir = ControlSocketPath::resolve_with(
+            Some(Path::new("/tmp/my-data")),
+            Some(OsStr::new("/run/user/1000")),
+            1000,
+        );
+        assert_eq!(with_dir.path, PathBuf::from("/tmp/my-data/control.sock"));
+        assert!(!with_dir.private_dir);
+
+        let with_xdg =
+            ControlSocketPath::resolve_with(None, Some(OsStr::new("/run/user/1000")), 1000);
+        assert_eq!(
+            with_xdg.path,
+            PathBuf::from("/run/user/1000/wrenn/control.sock")
+        );
+        assert!(with_xdg.private_dir);
+
+        let fallback = ControlSocketPath::resolve_with(None, None, 1000);
+        assert_eq!(fallback.path, PathBuf::from("/tmp/wrenn-1000/control.sock"));
+        assert!(fallback.private_dir);
+
+        let empty_xdg = ControlSocketPath::resolve_with(None, Some(OsStr::new("")), 4242);
+        assert_eq!(
+            empty_xdg.path,
+            PathBuf::from("/tmp/wrenn-4242/control.sock")
+        );
+        assert!(empty_xdg.private_dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn private_socket_dir_enforces_0700_ownership_and_rejects_symlinks() {
+        use std::os::unix::fs::{MetadataExt, symlink};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let uid = current_uid().unwrap();
+
+        let dir = tmp.path().join("wrenn-runtime");
+        // Client sees NotFound before creation.
+        assert_eq!(
+            ensure_private_socket_dir(&dir, uid, false)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::NotFound
+        );
+
+        // Server creates it with mode 0700.
+        ensure_private_socket_dir(&dir, uid, true).unwrap();
+        let meta = std::fs::symlink_metadata(&dir).unwrap();
+        assert_eq!(meta.mode() & 0o777, 0o700);
+        assert_eq!(meta.uid(), uid);
+
+        // Client validates existing owned dir.
+        ensure_private_socket_dir(&dir, uid, false).unwrap();
+
+        // Refuses when owned by another UID.
+        let wrong_uid = uid.wrapping_add(1);
+        assert_eq!(
+            ensure_private_socket_dir(&dir, wrong_uid, true)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        assert_eq!(
+            ensure_private_socket_dir(&dir, wrong_uid, false)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::PermissionDenied
+        );
+
+        // Refuses symlinks even when owned by the current user.
+        let link = tmp.path().join("wrenn-link");
+        symlink(&dir, &link).unwrap();
+        assert_eq!(
+            ensure_private_socket_dir(&link, uid, true)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        assert_eq!(
+            ensure_private_socket_dir(&link, uid, false)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::PermissionDenied
         );
     }
 }

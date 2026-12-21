@@ -3,7 +3,7 @@
 use std::io::Write;
 use std::path::Path;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use wrenn_core::{
     Album, AlbumId, Artist, ImportReport, Playlist, PlaylistEntry, ScanReport, Track,
     format_duration,
@@ -106,7 +106,7 @@ pub fn plural<'a>(count: usize, singular: &'a str, plural: &'a str) -> &'a str {
 
 // ---- JSON payload types (stable snake_case schema) -----------------------------------------
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TrackJson {
     pub id: i64,
     pub title: String,

@@ -8,6 +8,7 @@
 
 mod args;
 mod commands;
+pub mod control;
 mod help;
 mod output;
 
@@ -17,6 +18,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 pub use args::{CLI_COMMANDS, Command, GlobalOptions, HelpTopic, ParsedCli, should_dispatch_cli};
 pub use commands::resolve_playlist_in;
+pub use output::TrackJson;
 
 /// Process exited normally.
 pub const EXIT_OK: i32 = 0;

@@ -5,8 +5,8 @@
 
 use std::path::{Component, Path, PathBuf};
 
-pub use wrenn_core::paths::{DataPaths, parse_data_dir_arg};
-use wrenn_core::paths::{clean_lexical_path, home_dir, resolve_absolute_path};
+use wrenn_core::paths::home_dir;
+pub use wrenn_core::paths::{DataPaths, decode_cli_path_arg, parse_data_dir_arg};
 
 /// Formats a folder path compactly for toasts, keeping up to the last two path components
 /// (for example `/home/user/Music/Jazz` -> `Music/Jazz`).
@@ -106,70 +106,6 @@ fn parse_launch_paths_with_cwd(args: &[String], cwd: Option<&Path>) -> Vec<PathB
         }
     }
     out
-}
-
-/// Converts a single CLI positional argument (local filesystem path or `file://` URL) into an
-/// absolute, lexically cleaned [`PathBuf`]. Non-file URI schemes (such as `https://`) return
-/// `None`.
-pub fn decode_cli_path_arg(raw: &str, cwd: Option<&Path>) -> Option<PathBuf> {
-    if raw.is_empty() {
-        return None;
-    }
-    if let Some(rest) = strip_ascii_prefix_ignore_case(raw, "file://") {
-        let path_part =
-            if let Some(after_localhost) = strip_ascii_prefix_ignore_case(rest, "localhost/") {
-                format!("/{after_localhost}")
-            } else {
-                rest.to_owned()
-            };
-        let decoded = percent_decode(&path_part);
-        if decoded.is_empty() {
-            return None;
-        }
-        return Some(clean_lexical_path(Path::new(&decoded)));
-    }
-    // Reject non-file URI schemes (e.g. `http://`, `smb://`).
-    if raw.contains("://") {
-        return None;
-    }
-    Some(resolve_absolute_path(Path::new(raw), cwd))
-}
-
-fn strip_ascii_prefix_ignore_case<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
-    let head = s.get(..prefix.len())?;
-    if head.eq_ignore_ascii_case(prefix) {
-        s.get(prefix.len()..)
-    } else {
-        None
-    }
-}
-
-fn percent_decode(input: &str) -> String {
-    let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%'
-            && i + 2 < bytes.len()
-            && let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2]))
-        {
-            out.push((hi << 4) | lo);
-            i += 3;
-            continue;
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-fn hex_val(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
-        _ => None,
-    }
 }
 
 #[cfg(test)]
