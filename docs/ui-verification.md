@@ -10,8 +10,9 @@ real desktop.
 
 Debug builds always include Rune's headless flags. Release builds include them only with the
 `tooling` feature (`cargo build --release -p wrenn --features tooling`). Note that `--help`/`-h`
-print Wrenn's terminal CLI help (see `docs/cli.md`); Rune's headless tooling flags are documented
-below.
+print Wrenn's terminal CLI help (see `docs/cli.md`), and passing `--json` before `--` (such as
+`wrenn --list-scenes --json`) dispatches to the CLI and exits `2`—use `--list-scenes` without
+`--json`. Rune's headless tooling flags are documented below.
 
 | Task | Command |
 |---|---|

@@ -54,13 +54,15 @@ Global options are accepted before or after the command (anywhere before `--`):
 Each non-headless Wrenn desktop window listens on a Unix domain control socket (Unix only; on other
 platforms control commands report unsupported):
 
-- With `--data-dir <dir>`: `<dir>/control.sock` (socket mode `0600`).
+- With `--data-dir <dir>`: `<dir>/control.sock` (socket mode `0600`, coordinated by `<dir>/control.lock`).
 - Without `--data-dir`: `$XDG_RUNTIME_DIR/wrenn/control.sock` (creating `$XDG_RUNTIME_DIR/wrenn`
   with mode `0700`), or `/tmp/wrenn-<uid>/control.sock` (mode `0700` dir, refused if it exists as a
   symlink or is owned by another user) when `XDG_RUNTIME_DIR` is unset.
+- Paths exceeding the OS Unix socket `sun_path` limit (107 bytes on Linux) are rejected with a clear
+  error.
 
-The protocol is one newline-terminated JSON request per connection (max 64 KiB, 5 s client
-timeout), followed by one newline-terminated JSON reply:
+The protocol is one newline-terminated JSON request per connection (max 64 KiB, 2 s server read
+deadline, 5 s client timeout), followed by one newline-terminated JSON reply:
 
 - Request: `{"v":1,"cmd":"<name>", ...args}`
 - Reply: `{"ok":true,"result":...}` or `{"ok":false,"error":"..."}`
@@ -76,19 +78,26 @@ How CLI commands interact with an already-open Wrenn window:
   whether or not the window is open.
 - **Playlist writes** (`playlist create|rename|delete|add|remove|move|import`) write directly to
   SQLite and then send `{"v":1,"cmd":"library-changed"}` over the control socket (ignoring "not
-  running"). When open, Wrenn reloads playlists from SQLite through `wrenn-library` (respecting
-  `playlist_seq` so in-flight UI edits aren't reverted). If you have an uncommitted inline rename or
-  edit open for the same playlist in the window, restart Wrenn before editing the same playlist in
-  the window.
+  running"). When open and idle, Wrenn reloads playlists from SQLite through `wrenn-library`
+  (respecting `playlist_seq` so in-flight UI edits aren't reverted) and replies `{"reloaded": true}`.
+  If a background scan or initial library load is in progress, Wrenn replies immediately with
+  `{"reloaded": false}` so the CLI does not stall, and still reloads playlists as soon as the scan
+  or load completes. If you have an uncommitted inline rename or edit open for the same playlist in
+  the window, restart Wrenn before editing the same playlist in the window.
 - **Folder and scan writes** (`scan`, `folder add`, `folder remove`) forward to the running Wrenn
   window when one is listening (using `LibraryCommand::{Rescan, AddFolders, RemoveFolder}`), reply
   immediately once accepted (`status` reports live `scanning` progress), and fall back to running
   directly against SQLite when Wrenn is not running.
-- **Single instance:** launching the GUI (`wrenn [FILES|DIRS|URLS...]`) while another instance
-  already owns the socket for that data directory forwards any paths/URLs as an `open` request,
-  sends `show`, and exits `0` without opening a second window. On Wayland, raising/focusing an
-  existing window via `wrenn show` or single-instance forwarding is best effort because the
-  compositor may refuse focus changes without an activation token.
+- **Single instance:** each non-headless desktop instance holds an exclusive lock on `control.lock`
+  for its lifetime (so only the lock holder unlinks a stale `control.sock` after a crash or
+  `SIGTERM`). Launching a second GUI instance for the same data directory forwards any paths/URLs as
+  an `open` request, sends `show`, and exits `0` on success without opening a second window (or
+  exits `1` if the running instance fails to respond). On Wayland, raising/focusing an existing
+  window via `wrenn show` or single-instance forwarding is best effort because the compositor may
+  refuse focus changes without an activation token. Headless/tooling runs (including
+  `--window-script`, `--playground`, `--plan`, `--hot-control`) and live-reload dev runs
+  (`rune dev -p wrenn`, `hot` feature, or `RUNE_HOT=1`) neither listen on nor forward to the control
+  socket.
 
 ## Commands
 
@@ -180,8 +189,9 @@ wrenn playlist export <playlist> <file> [--force]
   the playlist.
 - `playlist import` supports `.wrenn`, `.m3u`, and `.m3u8` via `wrenn_core::import_playlist_file`.
 - `playlist export` accepts `.wrenn`, `.m3u`, or `.m3u8` (exiting `2` for other extensions),
-  refuses to overwrite an existing file unless `--force` is passed, and writes atomically via a
-  temporary file in the target directory followed by rename.
+  refuses to overwrite an existing file unless `--force` is passed (atomically linking a temporary
+  file into place with `hard_link` when `--force` is omitted, or renaming over the destination with
+  `--force`).
 
 ### Music folders and scanning
 
@@ -452,15 +462,15 @@ Forwarded to a running Wrenn window (`scan`, `folder add`, `folder remove`):
   "muted": false,
   "shuffle": false,
   "repeat": "all",
-  "queue_index": 0,
+  "queue_position": 1,
   "queue_length": 5,
   "scanning": null
 }
 ```
 
-When stopped, `state` is `"stopped"`, `track` is `null`, and `queue_index` is `null`. While a
-background scan is running, `scanning` is `{"scanned": 120, "total": 500}`. `queue_index` is
-0-based in active playback order.
+When stopped, `state` is `"stopped"`, `track` is `null`, and `queue_position` is `null`. While a
+background scan is running, `scanning` is `{"scanned": 120, "total": 500}`. `queue_position` is
+1-based in active playback order (matching `wrenn queue` and `wrenn queue remove`).
 
 ### `volume`, `shuffle`, `repeat`
 
@@ -474,7 +484,7 @@ background scan is running, `scanning` is `{"scanned": 120, "total": 500}`. `que
 
 ```json
 {
-  "current_index": 0,
+  "current_position": 1,
   "length": 2,
   "entries": [
     {

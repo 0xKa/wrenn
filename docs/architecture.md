@@ -28,11 +28,13 @@ Five long-lived threads (plus short-lived `wrenn-audio-init` and `wrenn-media-in
 threads) communicate over `std::sync::mpsc` channels and Rune's `Waker`:
 
 - **The UI thread** runs Rune (`dev.wrenn.Wrenn`, with the embedded 256 px PNG window icon set via
-  `rune::set_app_icon`). Before creating a window (in non-headless, non-tooling runs on Unix),
-  `main()` binds the per-data-dir control socket (`<data-dir>/control.sock`,
-  `$XDG_RUNTIME_DIR/wrenn/control.sock`, or `/tmp/wrenn-<uid>/control.sock`): if a live instance is
-  already listening, it forwards any launch paths/URLs via `open` followed by `show` and exits `0`
-  without opening a second window; unreachable stale sockets are removed and rebound. The first
+  `rune::set_app_icon`). Before creating a window (in non-headless, non-tooling, non-hot-reload
+  runs on Unix), `main()` acquires an exclusive non-blocking lock on `control.lock` and binds the
+  per-data-dir control socket (`<data-dir>/control.sock`, `$XDG_RUNTIME_DIR/wrenn/control.sock`, or
+  `/tmp/wrenn-<uid>/control.sock`): if another instance holds the lock or owns the socket, it
+  retries briefly during startup, forwards any launch paths/URLs via `open` followed by `show`, and
+  exits `0` on success (or `1` if the running instance fails to respond) without opening a second
+  window; unreachable stale sockets are unlinked and rebound only while holding `control.lock`. The first
   frame renders immediately with zero disk, SQLite, libmpv, or D-Bus I/O. UI handlers mutate
   `State` and push `PlayerCommand` / `AppIntent` entries; `AppSpec::poll` drains `BgEvent`s from
   the background threads (including `BgEvent::Control`), forwards playback commands to `Player`,
@@ -59,12 +61,16 @@ threads) communicate over `std::sync::mpsc` channels and Rune's `Waker`:
   `PlaylistExported`, `LibraryError`) invokes Rune's `Waker` so the UI wakes on demand.
 - **The control socket thread (`wrenn-control` in `crates/wrenn/src/control.rs`)** owns the bound
   `UnixListener` (mode `0600`, inside a mode `0700` user-owned directory when using the runtime
-  path) and blocks in `accept()` with zero idle CPU and no polling timers. For each connection it
-  reads one newline-terminated JSON request (capped at 64 KiB, validating protocol version `v = 1`
-  and arguments without panicking), forwards it to the UI thread as `BgEvent::Control { request,
-  reply }` with a one-shot reply channel, invokes `waker()`, writes the newline-terminated JSON
-  reply, and closes the connection. On quit, `ControlServer::shutdown_and_join` sets its atomic
-  shutdown flag, connects once to unblock `accept()`, joins the thread, and unlinks the socket.
+  path) and its `control.lock` handle, and blocks in `accept()` with zero idle CPU and no polling
+  timers. Each accepted connection is handled on a bounded short-lived `wrenn-ctrl-req` thread with
+  a 2 s absolute request read deadline so slow or idle clients never block other commands or stall
+  quit. It reads one newline-terminated JSON request (capped at 64 KiB, validating protocol version
+  `v = 1` and numeric bounds without panicking), forwards it to the UI thread as
+  `BgEvent::Control { request, reply }` with a one-shot reply channel, invokes `waker()`, writes
+  the newline-terminated JSON reply, and closes the connection. On quit,
+  `ControlServer::shutdown_and_join` sets its atomic shutdown flag, connects once to unblock
+  `accept()`, joins only the accept thread (never waiting on slow in-flight handlers), unlinks
+  `control.sock` while still holding `control.lock`, and then releases the lock.
 - **The player thread (`wrenn-mpv` in `crates/wrenn-audio`)** is initialized lazily off the UI
   thread on first playback demand (`wrenn-audio-init` starts only when a track is loaded, restored,
   or played, sending `BgEvent::PlayerReady` or `BgEvent::PlayerInitFailed`), owns the
@@ -81,7 +87,9 @@ threads) communicate over `std::sync::mpsc` channels and Rune's `Waker`:
   plus `waker()` to the UI (`Raise` focuses the window, `Quit` quits cleanly). Dropping
   `MediaControls` detaches and releases the bus name.
 
-Named `--scene` runs and headless/tooling runs (`rune::is_headless()`, `--snap`, `--scene`,
-`--tree`, `--script`, `--list-scenes`) never register on the user's session bus and never listen on
-or forward to the control socket, and headless runs without `--data-dir` stay on isolated
-demo/empty state without opening the user's real data directory or audio device.
+Named `--scene` runs, headless/tooling runs (`rune::is_headless()`, `--snap`, `--scene`, `--tree`,
+`--script`, `--window-script`, `--playground`, `--plan`, `--hot-control`, `--list-scenes`, etc.),
+and live-reload dev runs (`rune dev -p wrenn` / `hot` feature / `RUNE_HOT=1`) never listen on or
+forward to the control socket. Headless and named-scene runs also never register on the user's
+session bus, and headless runs without `--data-dir` stay on isolated demo/empty state without
+opening the user's real data directory or audio device.
