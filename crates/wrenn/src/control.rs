@@ -20,30 +20,38 @@ use crate::state::State;
 
 #[cfg(unix)]
 mod unix_server {
-    use std::fs::{self, Permissions};
-    use std::io::{self, BufRead, BufReader, Read, Write};
-    use std::os::unix::fs::PermissionsExt;
+    use std::fs::{self, File, OpenOptions, Permissions, TryLockError};
+    use std::io::{self, Read, Write};
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::path::PathBuf;
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::mpsc::{self, RecvTimeoutError, Sender};
     use std::thread::{self, JoinHandle};
+    use std::time::{Duration, Instant};
 
     use rune::Waker;
     use wrenn_cli::control::{
         CLIENT_TIMEOUT, ControlReply, MAX_REQUEST_BYTES, encode_reply, parse_request_line,
     };
-    use wrenn_core::ControlSocketPath;
+    use wrenn_core::{ControlSocketPath, validate_unix_socket_path_len};
 
     use crate::worker::BgEvent;
+
+    /// Total deadline for reading a single request line from a client (prevents trickling or idle
+    /// clients from tying up a handler thread).
+    const REQUEST_READ_DEADLINE: Duration = Duration::from_secs(2);
+
+    /// Maximum number of concurrent in-flight connection handler threads.
+    const MAX_CONCURRENT_HANDLERS: usize = 32;
 
     /// Error returned when binding the control socket.
     #[derive(Debug)]
     pub enum BindError {
-        /// Another Wrenn instance is actively listening on this socket.
+        /// Another Wrenn instance holds the lock or is actively listening on this socket.
         AlreadyRunning,
-        /// Filesystem, permission, or socket bind error.
+        /// Filesystem, permission, path-length, or socket bind error.
         Io(io::Error),
     }
 
@@ -56,46 +64,76 @@ mod unix_server {
         }
     }
 
-    /// A bound Unix domain listener waiting to be handed to [`ControlServer::start`] in
-    /// `AppSpec::setup`.
+    /// A bound Unix domain listener and its exclusive `control.lock` file, waiting to be handed
+    /// to [`ControlServer::start`] in `AppSpec::setup`.
     pub struct BoundControlSocket {
         listener: UnixListener,
         path: PathBuf,
+        lock_file: File,
     }
 
     impl BoundControlSocket {
-        /// Prepares the socket directory, removes a stale socket if unreachable, binds a new
-        /// `UnixListener`, and sets socket permissions to `0o600`.
+        /// Validates the socket path length, prepares the socket directory, acquires an exclusive
+        /// non-blocking lock on `control.lock`, removes any stale socket under that lock, binds a
+        /// new `UnixListener`, and sets socket permissions to `0o600`.
         pub fn bind(location: &ControlSocketPath) -> Result<Self, BindError> {
+            location.validate_path_len().map_err(BindError::Io)?;
             location.prepare_dir_for_server().map_err(BindError::Io)?;
-            Self::bind_prepared(location.path.clone())
+            Self::bind_prepared(location.path.clone(), location.lock_path())
         }
 
         /// Binds directly to an explicit socket path (primarily for tests).
         #[cfg(test)]
         pub fn bind_path(path: impl Into<PathBuf>) -> Result<Self, BindError> {
             let path = path.into();
+            validate_unix_socket_path_len(&path).map_err(BindError::Io)?;
             if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
                 fs::create_dir_all(parent).map_err(BindError::Io)?;
             }
-            Self::bind_prepared(path)
+            let lock_path = path.with_extension("lock");
+            Self::bind_prepared(path, lock_path)
         }
 
-        fn bind_prepared(path: PathBuf) -> Result<Self, BindError> {
+        fn bind_prepared(path: PathBuf, lock_path: PathBuf) -> Result<Self, BindError> {
+            validate_unix_socket_path_len(&path).map_err(BindError::Io)?;
+
+            // Acquire an exclusive lock before touching `control.sock` so two concurrent launches
+            // after a stale socket never race to unlink each other's fresh socket.
+            let lock_file = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .mode(0o600)
+                .open(&lock_path)
+                .map_err(BindError::Io)?;
+
+            match lock_file.try_lock() {
+                Ok(()) => {}
+                Err(TryLockError::WouldBlock) => return Err(BindError::AlreadyRunning),
+                Err(TryLockError::Error(err)) => return Err(BindError::Io(err)),
+            }
+
             let listener = match UnixListener::bind(&path) {
                 Ok(listener) => listener,
                 Err(err) if err.kind() == io::ErrorKind::AddrInUse => {
-                    // Probe whether another live instance owns this socket.
+                    // Even with the lock held, probe first in case an unlocked process owns it.
                     if UnixStream::connect(&path).is_ok() {
                         return Err(BindError::AlreadyRunning);
                     }
-                    // Stale socket left by a crashed process: remove and rebind.
+                    // Stale socket left by a crashed/SIGTERM'd process: safe to unlink under lock.
                     match fs::remove_file(&path) {
                         Ok(()) => {}
                         Err(rm_err) if rm_err.kind() == io::ErrorKind::NotFound => {}
                         Err(rm_err) => return Err(BindError::Io(rm_err)),
                     }
-                    UnixListener::bind(&path).map_err(BindError::Io)?
+                    match UnixListener::bind(&path) {
+                        Ok(listener) => listener,
+                        Err(rebind_err) if rebind_err.kind() == io::ErrorKind::AddrInUse => {
+                            return Err(BindError::AlreadyRunning);
+                        }
+                        Err(rebind_err) => return Err(BindError::Io(rebind_err)),
+                    }
                 }
                 Err(err) => return Err(BindError::Io(err)),
             };
@@ -106,7 +144,11 @@ mod unix_server {
                 return Err(BindError::Io(err));
             }
 
-            Ok(Self { listener, path })
+            Ok(Self {
+                listener,
+                path,
+                lock_file,
+            })
         }
 
         /// Returns the bound socket path.
@@ -117,11 +159,13 @@ mod unix_server {
         }
     }
 
-    /// Running `wrenn-control` listener thread handle.
+    /// Running `wrenn-control` listener thread handle. Holds `control.lock` open until after
+    /// `control.sock` is removed on shutdown.
     pub struct ControlServer {
         path: PathBuf,
         shutdown: Arc<AtomicBool>,
         thread: Option<JoinHandle<()>>,
+        lock_file: Option<File>,
     }
 
     impl ControlServer {
@@ -133,8 +177,10 @@ mod unix_server {
         ) -> io::Result<Self> {
             let path = bound.path;
             let listener = bound.listener;
+            let lock_file = bound.lock_file;
             let shutdown = Arc::new(AtomicBool::new(false));
             let thread_shutdown = Arc::clone(&shutdown);
+            let active_handlers = Arc::new(AtomicUsize::new(0));
 
             let handle = thread::Builder::new()
                 .name("wrenn-control".to_owned())
@@ -144,7 +190,29 @@ mod unix_server {
                             break;
                         }
                         match stream {
-                            Ok(stream) => handle_connection(stream, &bg_tx, &waker),
+                            Ok(mut stream) => {
+                                if !try_acquire_handler_slot(&active_handlers) {
+                                    let _ = stream.set_write_timeout(Some(REQUEST_READ_DEADLINE));
+                                    write_reply(
+                                        &mut stream,
+                                        &ControlReply::err("too many concurrent control requests"),
+                                    );
+                                    continue;
+                                }
+                                let tx = bg_tx.clone();
+                                let wk = waker.clone();
+                                let sd = Arc::clone(&thread_shutdown);
+                                let slots = Arc::clone(&active_handlers);
+                                let spawned = thread::Builder::new()
+                                    .name("wrenn-ctrl-req".to_owned())
+                                    .spawn(move || {
+                                        let _slot = HandlerSlotGuard(slots);
+                                        handle_connection(stream, &tx, &wk, &sd);
+                                    });
+                                if spawned.is_err() {
+                                    active_handlers.fetch_sub(1, Ordering::AcqRel);
+                                }
+                            }
                             Err(err) => {
                                 if thread_shutdown.load(Ordering::Acquire) {
                                     break;
@@ -159,19 +227,23 @@ mod unix_server {
                 path,
                 shutdown,
                 thread: Some(handle),
+                lock_file: Some(lock_file),
             })
         }
 
-        /// Stops the listener thread cleanly without polling and removes the socket file.
+        /// Stops the accept thread cleanly without waiting on slow in-flight handlers, removes the
+        /// socket file under the lock, and then releases `control.lock`.
         pub fn shutdown_and_join(&mut self) {
-            let Some(handle) = self.thread.take() else {
-                return;
-            };
-            self.shutdown.store(true, Ordering::Release);
-            // Connect once to unblock `listener.incoming()` immediately.
-            let _ = UnixStream::connect(&self.path);
-            let _ = handle.join();
-            let _ = fs::remove_file(&self.path);
+            if let Some(handle) = self.thread.take() {
+                self.shutdown.store(true, Ordering::Release);
+                // Connect once to unblock `listener.incoming()` immediately.
+                let _ = UnixStream::connect(&self.path);
+                let _ = handle.join();
+                let _ = fs::remove_file(&self.path);
+            }
+            // Drop `lock_file` after removing `control.sock` (leaving `control.lock` in place so
+            // concurrent lockers always coordinate on the same inode).
+            self.lock_file = None;
         }
     }
 
@@ -181,13 +253,45 @@ mod unix_server {
         }
     }
 
-    fn handle_connection(mut stream: UnixStream, bg_tx: &Sender<BgEvent>, waker: &Waker) {
-        let _ = stream.set_read_timeout(Some(CLIENT_TIMEOUT));
-        let _ = stream.set_write_timeout(Some(CLIENT_TIMEOUT));
+    fn try_acquire_handler_slot(active: &AtomicUsize) -> bool {
+        let mut cur = active.load(Ordering::Acquire);
+        loop {
+            if cur >= MAX_CONCURRENT_HANDLERS {
+                return false;
+            }
+            match active.compare_exchange_weak(cur, cur + 1, Ordering::AcqRel, Ordering::Acquire) {
+                Ok(_) => return true,
+                Err(next) => cur = next,
+            }
+        }
+    }
 
-        let buf = match read_request_line(&stream) {
+    struct HandlerSlotGuard(Arc<AtomicUsize>);
+
+    impl Drop for HandlerSlotGuard {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+
+    fn handle_connection(
+        mut stream: UnixStream,
+        bg_tx: &Sender<BgEvent>,
+        waker: &Waker,
+        shutdown: &AtomicBool,
+    ) {
+        let _ = stream.set_write_timeout(Some(REQUEST_READ_DEADLINE));
+
+        let buf = match read_request_line(&mut stream) {
             Ok(buf) => buf,
             Err(ReadError::Empty) => return,
+            Err(ReadError::Timeout) => {
+                write_reply(
+                    &mut stream,
+                    &ControlReply::err("timed out waiting for request"),
+                );
+                return;
+            }
             Err(ReadError::TooLarge) => {
                 write_reply(
                     &mut stream,
@@ -210,6 +314,11 @@ mod unix_server {
                 return;
             }
         };
+
+        if shutdown.load(Ordering::Acquire) {
+            write_reply(&mut stream, &ControlReply::err("Wrenn is shutting down"));
+            return;
+        }
 
         let request = match parse_request_line(&buf) {
             Ok(req) => req,
@@ -244,21 +353,64 @@ mod unix_server {
 
     enum ReadError {
         Empty,
+        Timeout,
         TooLarge,
         Io(io::Error),
     }
 
-    fn read_request_line(stream: &UnixStream) -> Result<Vec<u8>, ReadError> {
-        let mut reader = BufReader::new(stream.take((MAX_REQUEST_BYTES + 1) as u64));
+    /// Reads one newline-terminated request line within an absolute [`REQUEST_READ_DEADLINE`],
+    /// recomputing the remaining timeout before each `read` so trickling clients cannot reset the
+    /// timer.
+    fn read_request_line(stream: &mut UnixStream) -> Result<Vec<u8>, ReadError> {
+        let deadline = Instant::now() + REQUEST_READ_DEADLINE;
         let mut buf = Vec::new();
-        let n = reader.read_until(b'\n', &mut buf).map_err(ReadError::Io)?;
-        if n == 0 {
-            return Err(ReadError::Empty);
+        let mut chunk = [0u8; 4096];
+
+        loop {
+            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                return Err(ReadError::Timeout);
+            };
+            if remaining.is_zero() {
+                return Err(ReadError::Timeout);
+            }
+            stream
+                .set_read_timeout(Some(remaining))
+                .map_err(ReadError::Io)?;
+
+            match stream.read(&mut chunk) {
+                Ok(0) => {
+                    if buf.is_empty() {
+                        return Err(ReadError::Empty);
+                    }
+                    return Ok(buf);
+                }
+                Ok(n) => {
+                    let slice = &chunk[..n];
+                    if let Some(nl_pos) = slice.iter().position(|&b| b == b'\n') {
+                        let needed = buf.len() + nl_pos + 1;
+                        if needed > MAX_REQUEST_BYTES {
+                            return Err(ReadError::TooLarge);
+                        }
+                        buf.extend_from_slice(&slice[..=nl_pos]);
+                        return Ok(buf);
+                    }
+                    if buf.len() + n > MAX_REQUEST_BYTES {
+                        return Err(ReadError::TooLarge);
+                    }
+                    buf.extend_from_slice(slice);
+                }
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                Err(err)
+                    if matches!(
+                        err.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    return Err(ReadError::Timeout);
+                }
+                Err(err) => return Err(ReadError::Io(err)),
+            }
         }
-        if buf.len() > MAX_REQUEST_BYTES {
-            return Err(ReadError::TooLarge);
-        }
-        Ok(buf)
     }
 
     fn write_reply(stream: &mut UnixStream, reply: &ControlReply) {

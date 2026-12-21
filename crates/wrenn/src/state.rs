@@ -2182,12 +2182,20 @@ impl State {
     }
 
     /// Requests `wrenn-library` to reload playlists from SQLite (triggered by CLI
-    /// `library-changed` notifications) and replies once the reloaded snapshot is applied.
+    /// `library-changed` notifications).
+    ///
+    /// When the library is still loading or a scan is already running, replies immediately with
+    /// `{"reloaded": false}` so the CLI does not stall behind a multi-second scan while still
+    /// queuing `ReloadPlaylists` to apply once the scan completes.
     pub fn request_reload_playlists(&mut self, reply: Sender<ControlReply>) {
         if self.backend.is_some() {
-            let seq = self.playlist_seq;
-            self.pending_reload_replies.push((seq, reply));
             self.intents.push(AppIntent::ReloadPlaylists);
+            if self.loading || self.scan_progress.is_some() {
+                let _ = reply.send(ControlReply::ok(&LibraryChangedJson { reloaded: false }));
+            } else {
+                let seq = self.playlist_seq;
+                self.pending_reload_replies.push((seq, reply));
+            }
         } else {
             let _ = reply.send(ControlReply::ok(&LibraryChangedJson { reloaded: true }));
         }
@@ -2621,6 +2629,10 @@ impl State {
                         scanned: 0,
                         total: 0,
                     });
+                    for (_, reply) in self.pending_reload_replies.drain(..) {
+                        let _ =
+                            reply.send(ControlReply::ok(&LibraryChangedJson { reloaded: false }));
+                    }
                     changed = true;
                 }
                 BgEvent::ScanProgress { scanned, total } => {

@@ -84,40 +84,153 @@ fn collect_lossy_args(args: impl IntoIterator<Item = std::ffi::OsString>) -> Vec
         .collect()
 }
 
-/// Returns `true` when `args` contain Rune headless/scene/tooling flags (before `--`).
+/// Returns `true` when `args` contain any Rune tooling flag (before `--`), including windowed
+/// tooling flags such as `--window-script`, `--playground`, `--plan`, and `--hot-control`.
 /// Such runs never listen on or forward to the control socket.
 fn has_tooling_flags(args: &[String]) -> bool {
-    const FLAGS: &[&str] = &[
+    // Full static set matching Rune's `flags.rs` at the pinned revision (including feature-gated
+    // `hot` flags so detection does not depend on build features), combined with
+    // `rune::tooling::flags()` at runtime.
+    const STATIC_FLAGS: &[&str] = &[
+        "--hot",
+        "--snap-on-patch",
+        "--hot-control",
         "--snap",
+        "--plan",
         "--scene",
-        "--tree",
-        "--script",
-        "--strip",
-        "--out",
+        "--stage-only",
+        "--seekable",
+        "--video-fps",
+        "--until-idle",
+        "--max-duration",
+        "--clip-out",
+        "--list-stories",
+        "--inspect-socket",
+        "--inspect-background",
         "--list-scenes",
-        "--trace",
-        "--frames",
-        "--every",
+        "--playground",
+        "--variant",
+        "--whole-window",
         "--settle",
+        "--at",
+        "--size",
+        "--stage",
+        "--scale",
+        "--theme",
+        "--prefer",
+        "--text-scale",
+        "--scroll-bars",
+        "--font-smoothing",
+        "--script",
+        "--frames",
+        "--start",
+        "--fps",
+        "--shutter",
+        "--out",
+        "--video",
+        "--codec",
+        "--prores",
+        "--crf",
+        "--bitrate",
+        "--duration",
+        "--keys",
+        "--keys-theme",
+        "--pointer",
+        "--desktop",
+        "--strip",
+        "--crop",
+        "--every",
+        "--cols",
+        "--tree",
+        "--tree-at",
+        "--html",
+        "--html-widths",
+        "--html-template",
+        "--trace",
+        "--trace-all",
+        "--native",
+        "--realtime",
+        "--window-script",
+        "--first-pixels",
+        "--window",
+        "--list-windows",
+        "--chrome",
+        "--cpu-boot",
+        "--cpu-boot-threads",
     ];
+    let matches_flag = |arg: &str, flag: &str| {
+        arg == flag || arg.strip_prefix(flag).is_some_and(|r| r.starts_with('='))
+    };
+
     for arg in args {
         if arg == "--" {
             break;
         }
-        if FLAGS
-            .iter()
-            .any(|f| arg == f || arg.strip_prefix(f).is_some_and(|r| r.starts_with('=')))
-        {
+        if STATIC_FLAGS.iter().any(|f| matches_flag(arg, f)) {
+            return true;
+        }
+        if rune::tooling::flags().iter().any(|spec| {
+            !matches!(spec.name, "--help" | "--json")
+                && (matches_flag(arg, spec.name)
+                    || spec
+                        .short
+                        .is_some_and(|s| s != "-h" && matches_flag(arg, s)))
+        }) {
             return true;
         }
     }
     false
 }
 
+/// Returns `true` for Rune live-reload dev runs (`rune dev -p wrenn`), which compile with the
+/// `hot` feature and/or set `RUNE_HOT=1`. Live-reload runs skip single-instance forwarding so
+/// they open their own dev window instead of forwarding to an installed Wrenn instance.
+fn is_hot_reload_run() -> bool {
+    is_hot_reload_with(
+        cfg!(feature = "hot"),
+        std::env::var_os("RUNE_HOT").as_deref(),
+    )
+}
+
+fn is_hot_reload_with(hot_feature: bool, rune_hot_env: Option<&std::ffi::OsStr>) -> bool {
+    hot_feature || rune_hot_env.is_some_and(|v| v == "1")
+}
+
 #[cfg(unix)]
 enum SingleInstanceOutcome {
     Primary(Option<control::BoundControlSocket>),
     Forwarded,
+    ForwardFailed,
+}
+
+/// Maximum time a second instance retries connecting while the lock holder finishes binding its
+/// control socket.
+#[cfg(unix)]
+const SINGLE_INSTANCE_RETRY_WINDOW: std::time::Duration = std::time::Duration::from_millis(1200);
+
+#[cfg(unix)]
+const SINGLE_INSTANCE_RETRY_STEP: std::time::Duration = std::time::Duration::from_millis(25);
+
+#[cfg(unix)]
+fn send_with_startup_retry(
+    socket_path: &std::path::Path,
+    cmd: &wrenn_cli::control::ControlCommand,
+    deadline: std::time::Instant,
+) -> Result<(), wrenn_cli::control::ClientError> {
+    use wrenn_cli::control::{ClientError, send_command_to_path};
+
+    loop {
+        match send_command_to_path(socket_path, cmd) {
+            Ok(_) => return Ok(()),
+            Err(ClientError::NotRunning) => {
+                if std::time::Instant::now() >= deadline {
+                    return Err(ClientError::NotRunning);
+                }
+                std::thread::sleep(SINGLE_INSTANCE_RETRY_STEP);
+            }
+            Err(other) => return Err(other),
+        }
+    }
 }
 
 #[cfg(unix)]
@@ -139,32 +252,52 @@ fn acquire_or_forward_single_instance(
     match control::BoundControlSocket::bind(&location) {
         Ok(bound) => SingleInstanceOutcome::Primary(Some(bound)),
         Err(control::BindError::AlreadyRunning) => {
+            let deadline = std::time::Instant::now() + SINGLE_INSTANCE_RETRY_WINDOW;
             if !launch_paths.is_empty() {
                 let open_cmd = ControlCommand::Open {
                     paths: control::paths_to_strings(launch_paths),
                 };
-                match send_command_to_path(&location.path, &open_cmd) {
+                match send_with_startup_retry(&location.path, &open_cmd, deadline) {
                     Ok(_) => {}
                     Err(ClientError::NotRunning) => {
-                        return SingleInstanceOutcome::Primary(
-                            control::BoundControlSocket::bind(&location).ok(),
-                        );
+                        return match control::BoundControlSocket::bind(&location) {
+                            Ok(bound) => SingleInstanceOutcome::Primary(Some(bound)),
+                            Err(err) => {
+                                eprintln!(
+                                    "wrenn: another instance is running but did not accept open: {err}"
+                                );
+                                SingleInstanceOutcome::ForwardFailed
+                            }
+                        };
                     }
                     Err(err) => {
                         eprintln!("wrenn: failed to forward launch paths to running window: {err}");
+                        return SingleInstanceOutcome::ForwardFailed;
                     }
                 }
             }
-            match send_command_to_path(&location.path, &ControlCommand::Show) {
+
+            let show_res = if launch_paths.is_empty() {
+                send_with_startup_retry(&location.path, &ControlCommand::Show, deadline)
+            } else {
+                send_command_to_path(&location.path, &ControlCommand::Show).map(|_| ())
+            };
+            match show_res {
                 Ok(_) => SingleInstanceOutcome::Forwarded,
                 Err(ClientError::NotRunning) if launch_paths.is_empty() => {
-                    SingleInstanceOutcome::Primary(
-                        control::BoundControlSocket::bind(&location).ok(),
-                    )
+                    match control::BoundControlSocket::bind(&location) {
+                        Ok(bound) => SingleInstanceOutcome::Primary(Some(bound)),
+                        Err(err) => {
+                            eprintln!(
+                                "wrenn: another instance is running but did not accept show: {err}"
+                            );
+                            SingleInstanceOutcome::ForwardFailed
+                        }
+                    }
                 }
                 Err(err) => {
                     eprintln!("wrenn: failed to raise running window: {err}");
-                    SingleInstanceOutcome::Forwarded
+                    SingleInstanceOutcome::ForwardFailed
                 }
             }
         }
@@ -192,14 +325,16 @@ fn main() {
     let launch_paths = parse_launch_paths(extra);
     let headless = rune::is_headless();
     let is_tooling = headless || has_tooling_flags(&raw_args);
+    let skip_control_socket = is_tooling || is_hot_reload_run();
 
     #[cfg(unix)]
-    let bound_control = if is_tooling {
+    let bound_control = if skip_control_socket {
         None
     } else {
         match acquire_or_forward_single_instance(explicit_data_dir.as_deref(), &launch_paths) {
             SingleInstanceOutcome::Primary(bound) => bound,
             SingleInstanceOutcome::Forwarded => return,
+            SingleInstanceOutcome::ForwardFailed => std::process::exit(1),
         }
     };
     #[cfg(not(unix))]
@@ -3425,6 +3560,13 @@ mod tests {
         assert!(has_tooling_flags(&s(&["--tree", "tmp/tree.json"])));
         assert!(has_tooling_flags(&s(&["--script", "x.json"])));
         assert!(has_tooling_flags(&s(&["--list-scenes"])));
+        assert!(has_tooling_flags(&s(&["--window-script", "w.json"])));
+        assert!(has_tooling_flags(&s(&["--playground"])));
+        assert!(has_tooling_flags(&s(&["--playground=story"])));
+        assert!(has_tooling_flags(&s(&["--plan", "plan.json"])));
+        assert!(has_tooling_flags(&s(&["--hot-control", "ctrl.json"])));
+        assert!(has_tooling_flags(&s(&["--hot"])));
+        assert!(has_tooling_flags(&s(&["--inspect-socket", "/tmp/i.sock"])));
         assert!(!has_tooling_flags(&s(&[])));
         assert!(!has_tooling_flags(&s(&[
             "--data-dir",
@@ -3432,6 +3574,11 @@ mod tests {
             "song.flac"
         ])));
         assert!(!has_tooling_flags(&s(&["--", "--scene", "library"])));
+
+        assert!(is_hot_reload_with(true, None));
+        assert!(is_hot_reload_with(false, Some(std::ffi::OsStr::new("1"))));
+        assert!(!is_hot_reload_with(false, Some(std::ffi::OsStr::new("0"))));
+        assert!(!is_hot_reload_with(false, None));
     }
 
     #[cfg(unix)]
@@ -3467,5 +3614,225 @@ mod tests {
 
         rt.state.flush_on_quit();
         assert!(!sock_path.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn parallel_bind_after_stale_socket_allows_only_one_winner() {
+        use std::os::unix::net::{UnixListener, UnixStream};
+        use std::sync::Barrier;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let sock_path = tmp.path().join("control.sock");
+
+        for _ in 0..5 {
+            // Plant a stale socket on disk (simulating a previous SIGTERM/SIGKILL).
+            let stale = UnixListener::bind(&sock_path).unwrap();
+            drop(stale);
+            assert!(sock_path.exists());
+
+            let threads = 8usize;
+            let barrier = Arc::new(Barrier::new(threads));
+            let mut handles = Vec::with_capacity(threads);
+            for _ in 0..threads {
+                let b = Arc::clone(&barrier);
+                let p = sock_path.clone();
+                handles.push(std::thread::spawn(move || {
+                    b.wait();
+                    control::BoundControlSocket::bind_path(&p)
+                }));
+            }
+
+            let mut winners = Vec::new();
+            let mut already_running = 0usize;
+            for h in handles {
+                match h.join().unwrap() {
+                    Ok(bound) => winners.push(bound),
+                    Err(control::BindError::AlreadyRunning) => already_running += 1,
+                    Err(other) => panic!("unexpected bind error during race: {other}"),
+                }
+            }
+
+            assert_eq!(winners.len(), 1, "exactly one launcher must win the lock");
+            assert_eq!(already_running, threads - 1);
+            // The winning socket must still be live and untouched by losing threads.
+            assert!(UnixStream::connect(&sock_path).is_ok());
+
+            // Clean up for the next round.
+            drop(winners);
+            let _ = fs::remove_file(&sock_path);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn slow_idle_and_trickling_clients_do_not_block_status_or_quit() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::net::UnixStream;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let sock_path = tmp.path().join("control.sock");
+        let bound = control::BoundControlSocket::bind_path(&sock_path).unwrap();
+        let mut rt = headless_rt(State::demo().with_control_socket(bound));
+
+        // 1. Open an idle client that never sends anything.
+        let idle = UnixStream::connect(&sock_path).unwrap();
+
+        // 2. Open a trickling client sending 1 byte every 300 ms without a newline.
+        let trickle_sock = sock_path.clone();
+        let trickle_thread = std::thread::spawn(move || {
+            let mut s = UnixStream::connect(&trickle_sock).unwrap();
+            let _ = s.set_read_timeout(Some(Duration::from_secs(4)));
+            for _ in 0..10 {
+                if s.write_all(b"{").is_err() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(300));
+            }
+            let mut line = String::new();
+            let _ = BufReader::new(s).read_line(&mut line);
+            line
+        });
+
+        // 3. Normal `status` request completes immediately despite both slow clients.
+        let started = Instant::now();
+        let (code, out, err) = drive_cli(&mut rt, tmp.path(), &["status", "--json"]);
+        assert_eq!(code, wrenn_cli::EXIT_OK, "err={err}");
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "status took too long: {:?}",
+            started.elapsed()
+        );
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&out).unwrap()["state"],
+            "stopped"
+        );
+
+        // 4. The trickling client hits the 2 s absolute deadline with the timeout error message.
+        let trickle_reply = trickle_thread.join().unwrap();
+        let trickle_json: serde_json::Value = serde_json::from_str(&trickle_reply)
+            .unwrap_or_else(|e| panic!("expected JSON timeout reply, got {trickle_reply:?}: {e}"));
+        assert_eq!(trickle_json["ok"], false);
+        assert_eq!(trickle_json["error"], "timed out waiting for request");
+
+        // 5. Open a fresh idle client right before quitting; `flush_on_quit` must not stall on it.
+        let _idle_at_quit = UnixStream::connect(&sock_path).unwrap();
+        let quit_started = Instant::now();
+        rt.state.flush_on_quit();
+        assert!(
+            quit_started.elapsed() < Duration::from_millis(500),
+            "flush_on_quit stalled on idle client: {:?}",
+            quit_started.elapsed()
+        );
+        assert!(!sock_path.exists());
+        drop(idle);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn library_changed_during_scan_replies_immediately_and_queues_reload() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        fs::create_dir_all(&data_dir).unwrap();
+        let sock_path = data_dir.join("control.sock");
+        let bound = control::BoundControlSocket::bind_path(&sock_path).unwrap();
+
+        let state = State::for_backend(BackendConfig {
+            paths: DataPaths::from_data_dir(&data_dir),
+            audio: AudioBackendMode::Disabled,
+            media_controls: false,
+        })
+        .with_control_socket(bound);
+
+        let mut rt = headless_rt(state);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut t = 0.05;
+        while rt.state.loading && Instant::now() < deadline {
+            rt.frame(t);
+            t += 0.01;
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!rt.state.loading);
+
+        // Simulate an active scan in progress and write a playlist directly to SQLite.
+        {
+            let mut lib = Library::open(&DataPaths::from_data_dir(&data_dir).db_path).unwrap();
+            lib.create_playlist("During Scan").unwrap();
+        }
+        rt.state.scan_progress = Some(ScanStatus {
+            scanned: 10,
+            total: 100,
+        });
+
+        let sock_clone = sock_path.clone();
+        let handle = std::thread::spawn(move || {
+            wrenn_cli::control::send_command_to_path(
+                &sock_clone,
+                &wrenn_cli::control::ControlCommand::LibraryChanged,
+            )
+        });
+        let started = Instant::now();
+        while !handle.is_finished() && Instant::now() < started + Duration::from_secs(2) {
+            rt.frame(t);
+            t += 0.01;
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let val = handle.join().unwrap().unwrap();
+        assert_eq!(val["reloaded"], false);
+        assert!(started.elapsed() < Duration::from_secs(1));
+
+        // The reload was still queued on `wrenn-library` and updates `State` promptly.
+        let reload_deadline = Instant::now() + Duration::from_secs(2);
+        while !rt.state.playlists.iter().any(|p| p.name == "During Scan")
+            && Instant::now() < reload_deadline
+        {
+            rt.frame(t);
+            t += 0.01;
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(rt.state.playlists.iter().any(|p| p.name == "During Scan"));
+
+        rt.state.flush_on_quit();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hung_primary_returns_forward_failed_and_long_socket_path_errors_clearly() {
+        use std::os::unix::net::UnixListener;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let sock_path = tmp.path().join("control.sock");
+        let lock_path = tmp.path().join("control.lock");
+
+        // Hold `control.lock` and listen on `control.sock`, immediately dropping accepted streams
+        // without replying (simulating a broken/unresponsive primary instance).
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&lock_path)
+            .unwrap();
+        lock.try_lock().unwrap();
+        let listener = UnixListener::bind(&sock_path).unwrap();
+        let acceptor = std::thread::spawn(move || {
+            if let Ok((stream, _)) = listener.accept() {
+                drop(stream);
+            }
+        });
+
+        let outcome = acquire_or_forward_single_instance(Some(tmp.path()), &[]);
+        assert!(matches!(outcome, SingleInstanceOutcome::ForwardFailed));
+        acceptor.join().unwrap();
+        drop(lock);
+
+        // Oversized Unix socket path produces a clear byte-limit error.
+        let long_path = Path::new("/tmp").join("a".repeat(120)).join("control.sock");
+        let err = match control::BoundControlSocket::bind_path(&long_path) {
+            Err(control::BindError::Io(e)) => e,
+            Err(control::BindError::AlreadyRunning) => panic!("unexpected AlreadyRunning"),
+            Ok(_) => panic!("expected oversized socket path to fail"),
+        };
+        assert!(err.to_string().contains("byte limit"), "err={err}");
     }
 }
