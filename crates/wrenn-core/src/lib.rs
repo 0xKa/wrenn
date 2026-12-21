@@ -9,6 +9,7 @@ pub mod duration;
 pub mod error;
 pub mod library;
 pub mod model;
+pub mod paths;
 pub mod playlist_format;
 pub mod queue;
 pub mod scanner;
@@ -21,6 +22,7 @@ pub use model::{
     Album, AlbumId, Artist, CoverId, CoverInfo, FileState, NewPlaylistEntry, NewTrack, Playlist,
     PlaylistEntry, PlaylistId, Track, TrackId, UNKNOWN_ALBUM, UNKNOWN_ARTIST, UNKNOWN_TITLE,
 };
+pub use paths::{DataPaths, clean_lexical_path, parse_data_dir_arg, resolve_absolute_path};
 pub use playlist_format::{
     FINGERPRINT_BYTES, ImportReport, M3uEntry, M3uPathMode, MAX_IMPORT_DURATION_MS, MatchCounts,
     ParsedM3u, SUPPORTED_PLAYLIST_EXTENSIONS, WRENN_PLAYLIST_FORMAT, WRENN_PLAYLIST_VERSION,
