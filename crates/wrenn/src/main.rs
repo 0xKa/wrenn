@@ -272,6 +272,10 @@ fn acquire_or_forward_single_instance(
                     }
                     Err(err) => {
                         eprintln!("wrenn: failed to forward launch paths to running window: {err}");
+                        // The running window answered but rejected the paths: still raise it.
+                        if matches!(err, ClientError::Remote(_)) {
+                            let _ = send_command_to_path(&location.path, &ControlCommand::Show);
+                        }
                         return SingleInstanceOutcome::ForwardFailed;
                     }
                 }

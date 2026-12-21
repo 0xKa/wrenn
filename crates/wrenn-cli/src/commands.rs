@@ -817,7 +817,10 @@ fn write_file_atomic(dest: &Path, bytes: &[u8], force: bool) -> std::io::Result<
                 Ok(()) => {
                     let _ = fs::remove_file(&tmp_path);
                 }
-                Err(err) if err.kind() == std::io::ErrorKind::Unsupported => {
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => return Err(err),
+                // FAT, exFAT and some FUSE/SMB mounts don't support hard links and report
+                // `EPERM` or `ENOTSUP`; fall back to check-then-rename there.
+                Err(_) => {
                     if dest.exists() {
                         return Err(std::io::Error::new(
                             std::io::ErrorKind::AlreadyExists,
@@ -826,7 +829,6 @@ fn write_file_atomic(dest: &Path, bytes: &[u8], force: bool) -> std::io::Result<
                     }
                     fs::rename(&tmp_path, dest)?;
                 }
-                Err(err) => return Err(err),
             }
         }
         Ok(())

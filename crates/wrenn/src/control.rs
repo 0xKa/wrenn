@@ -236,9 +236,12 @@ mod unix_server {
         pub fn shutdown_and_join(&mut self) {
             if let Some(handle) = self.thread.take() {
                 self.shutdown.store(true, Ordering::Release);
-                // Connect once to unblock `listener.incoming()` immediately.
-                let _ = UnixStream::connect(&self.path);
-                let _ = handle.join();
+                // Connect once to unblock `listener.incoming()` immediately. If the socket file
+                // was deleted while Wrenn ran (a tmp cleaner, a removed runtime dir), nothing can
+                // wake the accept thread, so leave it detached instead of hanging quit on it.
+                if UnixStream::connect(&self.path).is_ok() {
+                    let _ = handle.join();
+                }
                 let _ = fs::remove_file(&self.path);
             }
             // Drop `lock_file` after removing `control.sock` (leaving `control.lock` in place so
