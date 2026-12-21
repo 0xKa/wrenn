@@ -6,6 +6,10 @@ and Removed. See docs/releasing.md.
 
 ## Unreleased
 
+None.
+
+## 0.2.0 - 2026-12-22
+
 ### Added
 
 - Use Wrenn from the terminal. `wrenn search`, `wrenn albums`, `wrenn artists`, `wrenn tracks` and

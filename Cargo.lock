@@ -2367,7 +2367,7 @@ dependencies = [
 
 [[package]]
 name = "wrenn"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "rune",
  "rune-kit",
@@ -2381,7 +2381,7 @@ dependencies = [
 
 [[package]]
 name = "wrenn-audio"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "libmpv2",
  "thiserror",
@@ -2389,7 +2389,7 @@ dependencies = [
 
 [[package]]
 name = "wrenn-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ctrlc",
  "serde",
@@ -2400,7 +2400,7 @@ dependencies = [
 
 [[package]]
 name = "wrenn-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "blake3",
  "fastrand",
@@ -2417,7 +2417,7 @@ dependencies = [
 
 [[package]]
 name = "wrenn-platform"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "souvlaki",
  "thiserror",
