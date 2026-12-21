@@ -6,7 +6,10 @@ and Removed. See docs/releasing.md.
 
 ## Unreleased
 
-None.
+- Query and manage your music library, folders, and playlists from the terminal with commands like
+  `wrenn search`, `wrenn tracks`, `wrenn albums`, `wrenn artists`, `wrenn playlists`,
+  `wrenn playlist ...`, `wrenn folder ...`, and `wrenn scan`.
+- Pass `--json` to any CLI command for machine-readable JSON output in scripts and tools.
 
 ## 0.1.0 - 2026-12-14
 

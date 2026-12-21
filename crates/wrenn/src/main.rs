@@ -78,6 +78,11 @@ fn app_spec() -> AppSpec<State> {
 }
 
 fn main() {
+    let raw_args: Vec<String> = std::env::args().skip(1).collect();
+    if wrenn_cli::should_dispatch_cli(&raw_args) {
+        std::process::exit(wrenn_cli::run(&raw_args));
+    }
+
     rune::set_app_id(APP_ID);
 
     let extra = rune::extra_args();
@@ -2801,5 +2806,63 @@ mod tests {
         rt.frame(0.05);
         assert_eq!(rt.state.view, View::Playlists);
         assert!(rt.find("pl-open-1").is_some());
+    }
+
+    #[test]
+    fn cli_dispatch_keeps_gui_and_rune_tooling_args_on_gui_path() {
+        let args = |list: &[&str]| list.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+
+        // GUI paths, URLs, version, and Rune headless tooling flags stay on the GUI path.
+        for gui_args in [
+            &[][..],
+            &["song.flac"],
+            &["./search"],
+            &["some/folder"],
+            &["list.wrenn"],
+            &["file:///home/user/song.flac"],
+            &["--version"],
+            &["-V"],
+            &["--data-dir", "/tmp/wrenn-test"],
+            &["--data-dir=/tmp/wrenn-test"],
+            &["--data-dir", "/tmp/wrenn-test", "song.flac"],
+            &["--snap", "tmp/x.png", "--scene", "search", "--settle"],
+            &[
+                "--scene",
+                "playlists",
+                "--size",
+                "900x600",
+                "--snap",
+                "tmp/p.png",
+            ],
+            &["--tree", "tmp/tree.json", "--scene", "albums"],
+            &["--script", "crates/wrenn/scripts/search-and-play.json"],
+            &["--list-scenes"],
+        ] {
+            assert!(
+                !wrenn_cli::should_dispatch_cli(&args(gui_args)),
+                "expected GUI path for {gui_args:?}"
+            );
+        }
+
+        // CLI commands dispatch directly to `wrenn-cli`.
+        for cli_args in [
+            &["help"][..],
+            &["--help"],
+            &["-h"],
+            &["search", "harbor"],
+            &["--data-dir", "/tmp/wrenn-test", "--json", "tracks"],
+            &["albums"],
+            &["artists"],
+            &["playlists"],
+            &["playlist", "show", "1"],
+            &["folders"],
+            &["folder", "add", "/tmp/music"],
+            &["scan"],
+        ] {
+            assert!(
+                wrenn_cli::should_dispatch_cli(&args(cli_args)),
+                "expected CLI path for {cli_args:?}"
+            );
+        }
     }
 }

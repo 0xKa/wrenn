@@ -9,6 +9,7 @@ publish = false
 
 [workspace.dependencies]
 blake3 = "1.8"
+ctrlc = "3.4"
 fastrand = "2.5"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 libmpv2 = { version = "7.0.1", default-features = false }

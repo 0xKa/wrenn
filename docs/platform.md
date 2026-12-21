@@ -104,7 +104,8 @@ We also checked Rune at pinned revision `ebcbdc9`:
   files and `.m3u`/`.m3u8` playlists.
 - **Opening files and `file://` URLs from CLI / file manager (`crates/wrenn/src/paths.rs`,
   `state.rs`):** positional filesystem paths and percent-encoded `file://` URLs passed via
-  `rune::extra_args()` are handled once the library loads:
+  `rune::extra_args()` are handled once the library loads (for terminal library and playlist
+  commands such as `wrenn search` and `wrenn playlists`, see `docs/cli.md`):
   - Supported audio files are queued in argument order and played immediately if already indexed;
     for files not yet in the library, Wrenn adds their parent folder(s) to the library, scans them,
     and starts playback as soon as indexing finishes.

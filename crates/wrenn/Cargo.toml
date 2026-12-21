@@ -12,6 +12,7 @@ tooling = ["rune/tooling"]
 rune = { workspace = true, features = ["native-file-dialog"] }
 rune-kit = { workspace = true, features = ["menu", "sortable", "table"] }
 wrenn-audio = { path = "../wrenn-audio" }
+wrenn-cli = { path = "../wrenn-cli" }
 wrenn-core = { path = "../wrenn-core" }
 wrenn-platform = { path = "../wrenn-platform" }
 

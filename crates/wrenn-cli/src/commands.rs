@@ -1,0 +1,756 @@
+//! Execution of CLI commands against Wrenn's SQLite library.
+
+use std::cmp::Ordering;
+use std::collections::HashMap;
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+use std::time::{Duration, Instant};
+
+use wrenn_core::{
+    AlbumId, DataPaths, Error as CoreError, Library, NewPlaylistEntry, Playlist, PlaylistId,
+    ScanReport, SearchIndex, Track, TrackId, cmp_ignore_case, export_playlist_file,
+    import_playlist_file, resolve_absolute_path, scan_cancellable,
+};
+
+use crate::args::{Command, GlobalOptions, ParsedCli};
+use crate::output::{
+    AlbumJson, ArtistJson, FolderAddJson, FolderRemoveJson, PlaylistAddJson, PlaylistDeletedJson,
+    PlaylistDetailJson, PlaylistEntryJson, PlaylistExportJson, PlaylistImportJson, PlaylistJson,
+    PlaylistMoveJson, PlaylistRemoveJson, ScanJson, TrackJson, path_string, plural,
+    write_albums_human, write_artists_human, write_json, write_playlist_show_human,
+    write_playlists_human, write_tracks_human,
+};
+use crate::{EXIT_ERROR, help};
+
+/// Minimum interval between scan progress lines written to stderr.
+const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
+
+/// Structured CLI execution error carrying the exit code.
+#[derive(Debug)]
+pub struct CliError {
+    pub exit_code: i32,
+    pub message: String,
+}
+
+impl CliError {
+    pub fn runtime(message: impl Into<String>) -> Self {
+        Self {
+            exit_code: EXIT_ERROR,
+            message: message.into(),
+        }
+    }
+}
+
+impl From<CoreError> for CliError {
+    fn from(err: CoreError) -> Self {
+        Self::runtime(err.to_string())
+    }
+}
+
+impl From<std::io::Error> for CliError {
+    fn from(err: std::io::Error) -> Self {
+        Self::runtime(err.to_string())
+    }
+}
+
+/// Executes a parsed CLI command, writing primary output to `stdout` and progress to `stderr`.
+pub fn execute(
+    parsed: &ParsedCli,
+    stdout: &mut dyn Write,
+    stderr: &mut dyn Write,
+    cancel: &AtomicBool,
+) -> Result<(), CliError> {
+    if let Command::Help(topic) = parsed.command {
+        write!(stdout, "{}", help::text(topic))?;
+        return Ok(());
+    }
+
+    let paths = resolve_data_paths(&parsed.global);
+    let mut lib = Library::open(&paths.db_path)?;
+    let json = parsed.global.json;
+
+    match &parsed.command {
+        Command::Help(_) => unreachable!(),
+        Command::Search { query, limit } => cmd_search(&lib, query, *limit, json, stdout),
+        Command::Tracks {
+            album_id,
+            artist,
+            limit,
+        } => cmd_tracks(&lib, *album_id, artist.as_deref(), *limit, json, stdout),
+        Command::Albums => cmd_albums(&lib, json, stdout),
+        Command::Artists => cmd_artists(&lib, json, stdout),
+        Command::Playlists => cmd_playlists(&lib, json, stdout),
+        Command::PlaylistShow { playlist } => cmd_playlist_show(&lib, playlist, json, stdout),
+        Command::PlaylistCreate { name } => cmd_playlist_create(&mut lib, name, json, stdout),
+        Command::PlaylistRename { playlist, new_name } => {
+            cmd_playlist_rename(&mut lib, playlist, new_name, json, stdout)
+        }
+        Command::PlaylistDelete { playlist } => {
+            cmd_playlist_delete(&mut lib, playlist, json, stdout)
+        }
+        Command::PlaylistAdd {
+            playlist,
+            track_ids,
+        } => cmd_playlist_add(&mut lib, playlist, track_ids, json, stdout),
+        Command::PlaylistRemove { playlist, position } => {
+            cmd_playlist_remove(&mut lib, playlist, *position, json, stdout)
+        }
+        Command::PlaylistMove { playlist, from, to } => {
+            cmd_playlist_move(&mut lib, playlist, *from, *to, json, stdout)
+        }
+        Command::PlaylistImport { file } => cmd_playlist_import(&mut lib, file, json, stdout),
+        Command::PlaylistExport { playlist, file } => {
+            cmd_playlist_export(&lib, playlist, file, json, stdout)
+        }
+        Command::Folders => cmd_folders(&lib, json, stdout),
+        Command::FolderAdd { dir } => {
+            cmd_folder_add(&mut lib, &paths, dir, json, stdout, stderr, cancel)
+        }
+        Command::FolderRemove { dir } => cmd_folder_remove(&mut lib, dir, json, stdout),
+        Command::Scan => cmd_scan(&mut lib, &paths, json, stdout, stderr, cancel),
+    }
+}
+
+fn resolve_data_paths(global: &GlobalOptions) -> DataPaths {
+    match &global.data_dir {
+        Some(dir) => DataPaths::from_data_dir(dir),
+        None => DataPaths::xdg_default(),
+    }
+}
+
+fn abs_path(path: &Path) -> PathBuf {
+    let cwd = std::env::current_dir().ok();
+    resolve_absolute_path(path, cwd.as_deref())
+}
+
+fn album_id_lookup(lib: &Library) -> Result<HashMap<(String, String), AlbumId>, CliError> {
+    let albums = lib.albums()?;
+    Ok(albums
+        .into_iter()
+        .map(|a| ((a.title, a.album_artist), a.id))
+        .collect())
+}
+
+fn tracks_to_json(lib: &Library, tracks: &[Track]) -> Result<Vec<TrackJson>, CliError> {
+    let album_ids = album_id_lookup(lib)?;
+    Ok(tracks
+        .iter()
+        .map(|t| {
+            let aid = album_ids
+                .get(&(t.album.clone(), t.album_artist.clone()))
+                .copied();
+            TrackJson::from_track(t, aid)
+        })
+        .collect())
+}
+
+/// Resolves `<playlist>` by numeric ID or exact case-insensitive name.
+///
+/// If a name matches more than one playlist, returns an error listing all matching IDs.
+fn resolve_playlist(lib: &Library, spec: &str) -> Result<Playlist, CliError> {
+    let playlists = lib.playlists()?;
+    if let Ok(id) = spec.parse::<i64>()
+        && let Some(found) = playlists.iter().find(|p| p.id == PlaylistId(id))
+    {
+        return Ok(found.clone());
+    }
+
+    let mut matches: Vec<&Playlist> = playlists
+        .iter()
+        .filter(|p| cmp_ignore_case(&p.name, spec) == Ordering::Equal)
+        .collect();
+    matches.sort_by_key(|p| p.id.0);
+
+    match matches.as_slice() {
+        [] => Err(CliError::runtime(format!("playlist not found: {spec}"))),
+        [only] => Ok((*only).clone()),
+        many => {
+            let ids: Vec<String> = many.iter().map(|p| p.id.to_string()).collect();
+            Err(CliError::runtime(format!(
+                "ambiguous playlist name {:?}; matching ids: {} (use a numeric id)",
+                spec,
+                ids.join(", ")
+            )))
+        }
+    }
+}
+
+fn find_playlist_by_id(lib: &Library, id: PlaylistId) -> Result<Playlist, CliError> {
+    lib.playlists()?
+        .into_iter()
+        .find(|p| p.id == id)
+        .ok_or_else(|| CliError::runtime(format!("playlist not found: {id}")))
+}
+
+fn cmd_search(
+    lib: &Library,
+    query: &str,
+    limit: Option<usize>,
+    json: bool,
+    stdout: &mut dyn Write,
+) -> Result<(), CliError> {
+    let all = lib.all_tracks()?;
+    let index = SearchIndex::new(&all);
+    let mut indices = index.filter(query);
+    if let Some(max) = limit {
+        indices.truncate(max);
+    }
+    let matched: Vec<Track> = indices.into_iter().map(|i| all[i].clone()).collect();
+
+    if json {
+        let payload = tracks_to_json(lib, &matched)?;
+        write_json(stdout, &payload)?;
+    } else {
+        write_tracks_human(stdout, &matched)?;
+    }
+    Ok(())
+}
+
+fn cmd_tracks(
+    lib: &Library,
+    album_id: Option<AlbumId>,
+    artist: Option<&str>,
+    limit: Option<usize>,
+    json: bool,
+    stdout: &mut dyn Write,
+) -> Result<(), CliError> {
+    let mut tracks = if let Some(aid) = album_id {
+        let albums = lib.albums()?;
+        if !albums.iter().any(|a| a.id == aid) {
+            return Err(CliError::runtime(format!("album not found: {aid}")));
+        }
+        let mut list = lib.tracks_of_album(aid)?;
+        if let Some(artist_filter) = artist {
+            list.retain(|t| cmp_ignore_case(&t.artist, artist_filter) == Ordering::Equal);
+        }
+        list
+    } else if let Some(artist_filter) = artist {
+        let mut list: Vec<Track> = lib
+            .all_tracks()?
+            .into_iter()
+            .filter(|t| cmp_ignore_case(&t.artist, artist_filter) == Ordering::Equal)
+            .collect();
+        list.sort_by(|a, b| {
+            cmp_ignore_case(&a.album, &b.album)
+                .then_with(|| a.disc_no.unwrap_or(0).cmp(&b.disc_no.unwrap_or(0)))
+                .then_with(|| a.track_no.unwrap_or(0).cmp(&b.track_no.unwrap_or(0)))
+                .then_with(|| cmp_ignore_case(&a.title, &b.title))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        list
+    } else {
+        lib.all_tracks()?
+    };
+
+    if let Some(max) = limit {
+        tracks.truncate(max);
+    }
+
+    if json {
+        let payload = tracks_to_json(lib, &tracks)?;
+        write_json(stdout, &payload)?;
+    } else {
+        write_tracks_human(stdout, &tracks)?;
+    }
+    Ok(())
+}
+
+fn cmd_albums(lib: &Library, json: bool, stdout: &mut dyn Write) -> Result<(), CliError> {
+    let albums = lib.albums()?;
+    if json {
+        let payload: Vec<AlbumJson> = albums.iter().map(AlbumJson::from).collect();
+        write_json(stdout, &payload)?;
+    } else {
+        write_albums_human(stdout, &albums)?;
+    }
+    Ok(())
+}
+
+fn cmd_artists(lib: &Library, json: bool, stdout: &mut dyn Write) -> Result<(), CliError> {
+    let artists = lib.artists()?;
+    if json {
+        let payload: Vec<ArtistJson> = artists.iter().map(ArtistJson::from).collect();
+        write_json(stdout, &payload)?;
+    } else {
+        write_artists_human(stdout, &artists)?;
+    }
+    Ok(())
+}
+
+fn cmd_playlists(lib: &Library, json: bool, stdout: &mut dyn Write) -> Result<(), CliError> {
+    let playlists = lib.playlists()?;
+    if json {
+        let payload: Vec<PlaylistJson> = playlists.iter().map(PlaylistJson::from).collect();
+        write_json(stdout, &payload)?;
+    } else {
+        write_playlists_human(stdout, &playlists)?;
+    }
+    Ok(())
+}
+
+fn cmd_playlist_show(
+    lib: &Library,
+    spec: &str,
+    json: bool,
+    stdout: &mut dyn Write,
+) -> Result<(), CliError> {
+    let playlist = resolve_playlist(lib, spec)?;
+    let entries = lib.playlist_entries(playlist.id)?;
+    if json {
+        let payload = PlaylistDetailJson {
+            id: playlist.id.0,
+            name: playlist.name,
+            track_count: entries.len() as u32,
+            created_at: playlist.created_at,
+            updated_at: playlist.updated_at,
+            entries: entries.iter().map(PlaylistEntryJson::from).collect(),
+        };
+        write_json(stdout, &payload)?;
+    } else {
+        write_playlist_show_human(stdout, &playlist, &entries)?;
+    }
+    Ok(())
+}
+
+fn cmd_playlist_create(
+    lib: &mut Library,
+    name: &str,
+    json: bool,
+    stdout: &mut dyn Write,
+) -> Result<(), CliError> {
+    let pl = lib.create_playlist(name)?;
+    if json {
+        write_json(stdout, &PlaylistJson::from(&pl))?;
+    } else {
+        writeln!(stdout, "Created playlist #{}: {}", pl.id, pl.name)?;
+    }
+    Ok(())
+}
+
+fn cmd_playlist_rename(
+    lib: &mut Library,
+    spec: &str,
+    new_name: &str,
+    json: bool,
+    stdout: &mut dyn Write,
+) -> Result<(), CliError> {
+    let pl = resolve_playlist(lib, spec)?;
+    lib.rename_playlist(pl.id, new_name)?;
+    let updated = find_playlist_by_id(lib, pl.id)?;
+    if json {
+        write_json(stdout, &PlaylistJson::from(&updated))?;
+    } else {
+        writeln!(
+            stdout,
+            "Renamed playlist #{}: {} -> {}",
+            updated.id, pl.name, updated.name
+        )?;
+    }
+    Ok(())
+}
+
+fn cmd_playlist_delete(
+    lib: &mut Library,
+    spec: &str,
+    json: bool,
+    stdout: &mut dyn Write,
+) -> Result<(), CliError> {
+    let pl = resolve_playlist(lib, spec)?;
+    lib.delete_playlist(pl.id)?;
+    if json {
+        write_json(
+            stdout,
+            &PlaylistDeletedJson {
+                deleted: true,
+                id: pl.id.0,
+                name: pl.name,
+            },
+        )?;
+    } else {
+        writeln!(stdout, "Deleted playlist #{}: {}", pl.id, pl.name)?;
+    }
+    Ok(())
+}
+
+fn cmd_playlist_add(
+    lib: &mut Library,
+    spec: &str,
+    track_ids: &[TrackId],
+    json: bool,
+    stdout: &mut dyn Write,
+) -> Result<(), CliError> {
+    let pl = resolve_playlist(lib, spec)?;
+
+    // Validate all requested track IDs before mutating the playlist so partial writes never occur.
+    let mut entries = Vec::with_capacity(track_ids.len());
+    for &tid in track_ids {
+        let track = lib
+            .track(tid)?
+            .ok_or_else(|| CliError::runtime(format!("track not found: {tid}")))?;
+        entries.push(NewPlaylistEntry::from_track(&track));
+    }
+
+    lib.append_playlist_entries(pl.id, &entries)?;
+    let track_count = lib.playlist_entries(pl.id)?.len();
+    if json {
+        write_json(
+            stdout,
+            &PlaylistAddJson {
+                playlist_id: pl.id.0,
+                name: pl.name,
+                added: entries.len(),
+                track_count,
+            },
+        )?;
+    } else {
+        writeln!(
+            stdout,
+            "Added {} {} to playlist #{}: {}",
+            entries.len(),
+            plural(entries.len(), "track", "tracks"),
+            pl.id,
+            pl.name
+        )?;
+    }
+    Ok(())
+}
+
+fn cmd_playlist_remove(
+    lib: &mut Library,
+    spec: &str,
+    position: usize,
+    json: bool,
+    stdout: &mut dyn Write,
+) -> Result<(), CliError> {
+    let pl = resolve_playlist(lib, spec)?;
+    match lib.remove_playlist_entry(pl.id, position - 1) {
+        Ok(()) => {}
+        Err(CoreError::IndexOutOfBounds { len, .. }) => {
+            return Err(CliError::runtime(format!(
+                "position {position} out of range (playlist #{} has {len} {})",
+                pl.id,
+                plural(len, "track", "tracks")
+            )));
+        }
+        Err(err) => return Err(err.into()),
+    }
+    let track_count = lib.playlist_entries(pl.id)?.len();
+    if json {
+        write_json(
+            stdout,
+            &PlaylistRemoveJson {
+                playlist_id: pl.id.0,
+                name: pl.name,
+                removed_position: position,
+                track_count,
+            },
+        )?;
+    } else {
+        writeln!(
+            stdout,
+            "Removed position {position} from playlist #{}: {}",
+            pl.id, pl.name
+        )?;
+    }
+    Ok(())
+}
+
+fn cmd_playlist_move(
+    lib: &mut Library,
+    spec: &str,
+    from: usize,
+    to: usize,
+    json: bool,
+    stdout: &mut dyn Write,
+) -> Result<(), CliError> {
+    let pl = resolve_playlist(lib, spec)?;
+    match lib.move_playlist_entry(pl.id, from - 1, to - 1) {
+        Ok(()) => {}
+        Err(CoreError::IndexOutOfBounds { index, len }) => {
+            return Err(CliError::runtime(format!(
+                "position {} out of range (playlist #{} has {len} {})",
+                index + 1,
+                pl.id,
+                plural(len, "track", "tracks")
+            )));
+        }
+        Err(err) => return Err(err.into()),
+    }
+    let track_count = lib.playlist_entries(pl.id)?.len();
+    if json {
+        write_json(
+            stdout,
+            &PlaylistMoveJson {
+                playlist_id: pl.id.0,
+                name: pl.name,
+                from,
+                to,
+                track_count,
+            },
+        )?;
+    } else {
+        writeln!(
+            stdout,
+            "Moved position {from} to {to} in playlist #{}: {}",
+            pl.id, pl.name
+        )?;
+    }
+    Ok(())
+}
+
+fn cmd_playlist_import(
+    lib: &mut Library,
+    file: &Path,
+    json: bool,
+    stdout: &mut dyn Write,
+) -> Result<(), CliError> {
+    let abs = abs_path(file);
+    let report = import_playlist_file(lib, &abs)?;
+    if json {
+        write_json(stdout, &PlaylistImportJson::from(&report))?;
+    } else {
+        writeln!(
+            stdout,
+            "Imported playlist #{}: {} ({} matched, {} missing)",
+            report.playlist_id,
+            report.name,
+            report.matched_by.total(),
+            report.missing
+        )?;
+    }
+    Ok(())
+}
+
+fn cmd_playlist_export(
+    lib: &Library,
+    spec: &str,
+    file: &Path,
+    json: bool,
+    stdout: &mut dyn Write,
+) -> Result<(), CliError> {
+    let pl = resolve_playlist(lib, spec)?;
+    let abs = abs_path(file);
+    export_playlist_file(lib, pl.id, &abs)?;
+    let format = if abs
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("m3u") || e.eq_ignore_ascii_case("m3u8"))
+    {
+        "m3u8"
+    } else {
+        "wrenn"
+    };
+    if json {
+        write_json(
+            stdout,
+            &PlaylistExportJson {
+                playlist_id: pl.id.0,
+                name: pl.name,
+                path: path_string(&abs),
+                format: format.to_owned(),
+            },
+        )?;
+    } else {
+        writeln!(
+            stdout,
+            "Exported playlist #{}: {} to {}",
+            pl.id,
+            pl.name,
+            abs.display()
+        )?;
+    }
+    Ok(())
+}
+
+fn cmd_folders(lib: &Library, json: bool, stdout: &mut dyn Write) -> Result<(), CliError> {
+    let folders = lib.music_folders()?;
+    if json {
+        let payload: Vec<String> = folders.iter().map(|p| path_string(p)).collect();
+        write_json(stdout, &payload)?;
+    } else {
+        for folder in &folders {
+            writeln!(stdout, "{}", folder.display())?;
+        }
+    }
+    Ok(())
+}
+
+fn cmd_folder_add(
+    lib: &mut Library,
+    paths: &DataPaths,
+    dir: &Path,
+    json: bool,
+    stdout: &mut dyn Write,
+    stderr: &mut dyn Write,
+    cancel: &AtomicBool,
+) -> Result<(), CliError> {
+    let abs = abs_path(dir);
+    let meta = fs::metadata(&abs)
+        .map_err(|_| CliError::runtime(format!("directory not found: {}", abs.display())))?;
+    if !meta.is_dir() {
+        return Err(CliError::runtime(format!(
+            "not a directory: {}",
+            abs.display()
+        )));
+    }
+
+    let newly_added = lib.add_folder(&abs)?;
+    let folders = lib.music_folders()?;
+    let report = run_scan_with_progress(&folders, lib, &paths.covers_dir, stderr, cancel)?;
+    if report.cancelled {
+        return Err(CliError::runtime("scan cancelled"));
+    }
+
+    if json {
+        write_json(
+            stdout,
+            &FolderAddJson {
+                path: path_string(&abs),
+                already_configured: !newly_added,
+                scan: ScanJson::from(&report),
+            },
+        )?;
+    } else {
+        let verb = if newly_added {
+            "Added folder"
+        } else {
+            "Folder already configured:"
+        };
+        writeln!(
+            stdout,
+            "{verb} {} ({} added, {} updated, {} removed, {} unchanged, {} failed)",
+            abs.display(),
+            report.added,
+            report.updated,
+            report.removed,
+            report.unchanged,
+            report.failed
+        )?;
+        if !report.skipped_roots.is_empty() {
+            let skipped: Vec<String> = report
+                .skipped_roots
+                .iter()
+                .map(|p| p.display().to_string())
+                .collect();
+            writeln!(
+                stdout,
+                "Skipped unavailable folders: {}",
+                skipped.join(", ")
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn cmd_folder_remove(
+    lib: &mut Library,
+    dir: &Path,
+    json: bool,
+    stdout: &mut dyn Write,
+) -> Result<(), CliError> {
+    let abs = abs_path(dir);
+    let folders = lib.music_folders()?;
+
+    let matched = folders
+        .iter()
+        .find(|f| *f == &abs || *f == dir)
+        .or_else(|| {
+            let canon = fs::canonicalize(&abs).ok()?;
+            folders
+                .iter()
+                .find(|f| fs::canonicalize(f).ok().as_ref() == Some(&canon))
+        })
+        .cloned()
+        .ok_or_else(|| CliError::runtime(format!("folder not found: {}", abs.display())))?;
+
+    let removed_tracks = lib.remove_folder(&matched)?;
+    if json {
+        write_json(
+            stdout,
+            &FolderRemoveJson {
+                path: path_string(&matched),
+                removed_tracks,
+            },
+        )?;
+    } else {
+        writeln!(
+            stdout,
+            "Removed folder {} ({} {} removed)",
+            matched.display(),
+            removed_tracks,
+            plural(removed_tracks, "track", "tracks")
+        )?;
+    }
+    Ok(())
+}
+
+fn cmd_scan(
+    lib: &mut Library,
+    paths: &DataPaths,
+    json: bool,
+    stdout: &mut dyn Write,
+    stderr: &mut dyn Write,
+    cancel: &AtomicBool,
+) -> Result<(), CliError> {
+    let folders = lib.music_folders()?;
+    let report = run_scan_with_progress(&folders, lib, &paths.covers_dir, stderr, cancel)?;
+    if report.cancelled {
+        return Err(CliError::runtime("scan cancelled"));
+    }
+
+    if json {
+        write_json(stdout, &ScanJson::from(&report))?;
+    } else if folders.is_empty() {
+        writeln!(stdout, "No music folders configured.")?;
+    } else {
+        writeln!(
+            stdout,
+            "Scan complete: {} added, {} updated, {} removed, {} unchanged, {} failed ({:.2}s)",
+            report.added,
+            report.updated,
+            report.removed,
+            report.unchanged,
+            report.failed,
+            report.elapsed.as_secs_f64()
+        )?;
+        if !report.skipped_roots.is_empty() {
+            let skipped: Vec<String> = report
+                .skipped_roots
+                .iter()
+                .map(|p| p.display().to_string())
+                .collect();
+            writeln!(
+                stdout,
+                "Skipped unavailable folders: {}",
+                skipped.join(", ")
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn run_scan_with_progress(
+    folders: &[PathBuf],
+    lib: &mut Library,
+    covers_dir: &Path,
+    stderr: &mut dyn Write,
+    cancel: &AtomicBool,
+) -> Result<ScanReport, CliError> {
+    let mut last_emit: Option<Instant> = None;
+    let report = scan_cancellable(folders, lib, covers_dir, cancel, |progress| {
+        let is_boundary = progress.scanned <= 1 || progress.scanned >= progress.total;
+        let due = last_emit.is_none_or(|t| t.elapsed() >= PROGRESS_INTERVAL);
+        if is_boundary || due {
+            last_emit = Some(Instant::now());
+            let _ = writeln!(
+                stderr,
+                "Scanning {}/{}...",
+                progress.scanned, progress.total
+            );
+            let _ = stderr.flush();
+        }
+    })?;
+    Ok(report)
+}
