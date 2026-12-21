@@ -21,7 +21,7 @@ Debug builds always include Rune's headless flags. Release builds include them o
 | Run against an isolated temp data dir | `target/debug/wrenn --data-dir /tmp/wrenn-test --snap tmp/x.png --settle` |
 | Dump layout, styles and the accessibility tree | `target/debug/wrenn --tree tmp/tree.json --scene <name> --settle` |
 | Replay an interaction script | `target/debug/wrenn --scene <name> --script crates/wrenn/scripts/<file>.json --snap tmp/after.png` |
-| Film an animation | `... --size 900x600 --script <file> --frames 12 --every 0.025 --strip tmp/strip.png` |
+| Film an animation | `... --size 900x600 --script <file> --frames 12 --every 2 --strip tmp/strip.png` |
 
 After rendering, **look at the PNG**. Check both themes and responsive widths (900×600 narrow,
 420×620 small, and 380×560 minimum) when a change affects layout.
@@ -89,7 +89,7 @@ Current scripts:
   matching track, and presses `Enter` to play it.
 - `crates/wrenn/scripts/queue-reorder.json`: drags a queue row in the Queue sheet to reorder it.
 - `crates/wrenn/scripts/narrow-rail-toggle.json`: triggers `Ctrl+E` (`cmd: true, name: "e"`) in the
-  `narrow` scene to verify the rail width animation with `--frames 12 --every 0.025 --strip`.
+  `narrow` scene to verify the rail width animation with `--frames 12 --every 2 --strip`.
 
 Give every element that a script, a test or a `--tree` query needs a stable `.key()`.
 

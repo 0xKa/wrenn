@@ -1,11 +1,5 @@
 {
   "repo": "https://github.com/anomalyco/rune",
-  "rev": "384de28a6701426f6754905c8a870b880692b5ca",
-  "required_patches": [
-    "naga",
-    "parley_engine",
-    "sctk-adwaita",
-    "wgpu-hal",
-    "winit"
-  ]
+  "rev": "ebcbdc9dde316206a0a46739ea3fb8a21fd4afc1",
+  "required_patches": []
 }

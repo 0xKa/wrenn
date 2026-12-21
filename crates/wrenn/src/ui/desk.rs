@@ -53,7 +53,6 @@ pub fn header(s: &State, k: &Kit, t: &Tokens, mode: LayoutMode, outer_x: f32, wi
     }
     let search_el = input
         .label("Search")
-        .width(None)
         .on_edit(|s: &mut State| &mut s.search)
         .on_change(|s: &mut State, _tx: &mut Tx| {
             if !s.search.text.trim().is_empty() {
@@ -80,7 +79,8 @@ pub fn header(s: &State, k: &Kit, t: &Tokens, mode: LayoutMode, outer_x: f32, wi
         })
         .fill(t.tab);
 
-    // Pitfall: wrap kit TextInput with width(None) in a shrinkable container so it gives way in narrow layouts.
+    // Wrap kit TextInput (filled via `Kit::with_fill_fields(true)`) in a shrinkable container
+    // so it gives way in narrow layouts.
     let search_box = row()
         .key("search-box")
         .w(search_w)

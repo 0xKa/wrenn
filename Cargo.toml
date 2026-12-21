@@ -13,6 +13,8 @@ fastrand = "2.5"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 libmpv2 = { version = "7.0.1", default-features = false }
 lofty = "0.26"
+rune = { git = "https://github.com/anomalyco/rune", rev = "ebcbdc9dde316206a0a46739ea3fb8a21fd4afc1" }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "ebcbdc9dde316206a0a46739ea3fb8a21fd4afc1", default-features = false }
 rusqlite = { version = "0.44", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -22,15 +24,6 @@ thiserror = "2.0"
 unicode-normalization = "0.1"
 walkdir = "2.5"
 zbus = "5"
-
-# Rune's forks. Cargo does not inherit [patch.crates-io] from dependencies, so they live here.
-# Never edit by hand: `rune pins sync --rev <sha>` keeps them on the same rev as Rune.
-[patch.crates-io]
-winit = { git = "https://github.com/anomalyco/rune", rev = "384de28a6701426f6754905c8a870b880692b5ca" }
-sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "384de28a6701426f6754905c8a870b880692b5ca" }
-parley_engine = { git = "https://github.com/anomalyco/rune", rev = "384de28a6701426f6754905c8a870b880692b5ca" }
-wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "384de28a6701426f6754905c8a870b880692b5ca" }
-naga = { git = "https://github.com/anomalyco/rune", rev = "384de28a6701426f6754905c8a870b880692b5ca" }
 
 [profile.release]
 lto = "thin"

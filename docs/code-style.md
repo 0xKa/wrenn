@@ -16,7 +16,7 @@ add the rule.**
 | Clippy is clean | `cargo clippy --workspace --all-targets -- -D warnings` must pass. Fix the cause; add an `#[allow]` only with a reason next to it. |
 | No `unsafe` in Wrenn's code | Each crate root has `#![forbid(unsafe_code)]`. |
 | Comments explain why | Doc comments on public items and module headers are welcome. Inside functions, comment only what the code can't say. |
-| Dependencies go through the workspace | A crate that more than one crate uses goes in `[workspace.dependencies]` (create the table when the first one appears). Rune is the exception: only `crates/wrenn` uses it, and its pin is managed by `rune pins sync` (see `docs/rune.md`). |
+| Dependencies go through the workspace | A crate that more than one crate uses goes in `[workspace.dependencies]` (create the table when the first one appears). `rune` and `rune-kit` also live in `[workspace.dependencies]` so `rune check` at the workspace root finds them, though only `crates/wrenn` depends on them (see `docs/rune.md`). |
 | No panics on user data | Code that reads files, tags or playlists returns errors instead of calling `unwrap` or `expect`. `unwrap` is fine in tests and on true invariants. |
 
 ## UI code

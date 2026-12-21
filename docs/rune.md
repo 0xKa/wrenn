@@ -16,14 +16,14 @@ this page before writing or changing UI code.
 
 The root `Cargo.toml` holds the only Rune revision in the repository:
 
-- `[workspace.dependencies]` has `rune` and `rune-kit`, from git at one `rev`.
-- `[patch.crates-io]` has the forks Rune needs (winit, sctk-adwaita, parley_engine, wgpu-hal,
-  naga), all at the same `rev`.
-- `.rune-pin.json` records the revision and patch list, for `rune check`.
+- `[workspace.dependencies]` has `rune` and `rune-kit`, from git at one `rev` (and
+  `crates/wrenn/Cargo.toml` inherits them via `workspace = true` with the features Wrenn needs).
+- No `[patch.crates-io]` entries are required (`required_patches` in `.rune-pin.json` is `[]`);
+  Rune now ships its own Wayland, X11, Vulkan, D-Bus, and accessibility crates.
+- `.rune-pin.json` records the revision and `required_patches` list, for `rune check`.
 
-Never edit these by hand. `rune pins sync --rev <sha>` moves all of them together, and the
-`rune-bump` agent skill describes the whole update. Rune is updated only on purpose, never as a
-side effect of other work.
+Never edit the revision or patch entries by hand. `rune pins sync --rev <sha>` moves all of them
+together. Rune is updated only on purpose, never as a side effect of other work.
 
 Only the `wrenn` crate depends on Rune. See `docs/architecture.md`.
 
@@ -64,84 +64,95 @@ entry in the same commit.
 
 ### rune-kit components
 
+- **`rune-kit` with `default-features = false` gates `Table`, `Menu` (`context_menu`, `MenuItem`,
+  `MenuEntry`), and `SortableList` behind Cargo features.** Enable
+  `features = ["menu", "sortable", "table"]` in `crates/wrenn/Cargo.toml`. `Toast`, `TextInput`,
+  `Popover`, `Placement`, and `rune_kit::root` remain ungated. *Confirmed at `ebcbdc9`.*
 - **`on_drop_files` on a child of `rune_kit::root` misses coordinate-less drops (`at = None`).**
   When a file drop arrives with `at = None` (platforms that don't report drop coordinates, or
   `Runtime::drop_files(paths, None)` in headless tests), Rune's `drop_hit_chain(None)` only visits
   `app_root()`. Attach `.on_drop_files(...)` to the outer element returned by
-  `rune_kit::root(body, layer)` rather than the inner `body`. *Confirmed at `384de28`.*
+  `rune_kit::root(body, layer)` rather than the inner `body`. *Confirmed at `ebcbdc9`.*
 - **Native file/folder dialogs (`Tx::open_folder`, `Tx::open_file`, `Tx::save_file`) require the
   `native-file-dialog` feature on `rune`.** It is not in Rune's default feature set; without it,
   opening a dialog returns an error at runtime. Enable `features = ["native-file-dialog"]` in
-  `crates/wrenn/Cargo.toml`. *Confirmed at `384de28`.*
+  `crates/wrenn/Cargo.toml`. *Confirmed at `ebcbdc9`.*
 - **Kit colors are hard to predict from code.** The kit maps Wrenn's theme onto its own `Palette`
   roles, and some roles land on the wrong token. The context menu painted with `layer_01`, which
   matched the page background, so the menu was invisible until it got `.surface_fill(..)`. The
   table's hover color, `stripe.mix(selected, 0.5)`, came out bright grey and had to be overridden
   in the `.row()` hook. Check every kit component in a screenshot, in both themes.
-  *Confirmed at `384de28`.*
+  *Confirmed at `ebcbdc9`.*
 - **`context_menu` wraps its trigger in an extra element.** Wrapping the table collapsed the table
   body to one 32px row, because the wrapper didn't grow. Give the built menu
-  `.w_full().grow(1.0).min_h(0.0)`. *Confirmed at `384de28`.*
-- **Menu items don't close the menu.** `on_close` fires only for dismissals (Esc, a click outside).
-  Every item callback must clear the menu state itself. *Confirmed at `384de28`.*
-- **The kit `TextInput` has a fixed width of 280 that doesn't shrink.** In a narrow window it
-  overlapped the title. Wrap it in a shrinkable row with `.width(None)`. *Confirmed at `384de28`.*
+  `.w_full().grow(1.0).min_h(0.0)`. *Confirmed at `ebcbdc9`.*
+- **Manual `context_menu(..., Option<PointerPress>)` / `Menu::open(bool)` items don't close the
+  menu.** `on_close` fires only for dismissals (Esc, a click outside), so every item callback must
+  clear the menu state itself (`Menu::open_state` with `MenuState` and `MenuItem::close_on_select`
+  now exists for self-closing menus, though pointer-anchored context menus that also store
+  `PointerPress` and target IDs still clear app state manually). *Confirmed at `ebcbdc9`.*
+- **The kit `TextInput` defaults to a fixed width of 280 that doesn't shrink.** In a narrow window
+  it overlapped the title. Enable `Kit::with_fill_fields(true)` on the `Kit` (as Wrenn does in
+  `theme::build_kit`) or pass `.width(None)` per field, and wrap it in a shrinkable row.
+  *Confirmed at `ebcbdc9`.*
 - **The kit `TextInput` clear button is always drawn**, even when the field is empty. Add it only
-  when there is text. *Confirmed at `384de28`.*
+  when there is text. *Confirmed at `ebcbdc9`.*
 - **`SortableList::new(id)` prefixes virtual item keys as `{id}-item-{item_id}` and animates
   reordered rows on a spring.** Headless scripts and `Runtime::find` queries must target
   `{id}-item-{item_id}` (for example `queue-item-q2` or `playlist-entries-item-p1`). After
   reordering items in a headless `Runtime` test, call `rt.settle_all()` and an extra `rt.frame(...)`
   before calling `rt.find(...)` and sending pointer events, or the hit test may land on the row's
-  mid-animation position. *Confirmed at `384de28`.*
-- **`MenuItem::submenu` state must be cleared by item callbacks alongside closing the menu.**
-  `Menu::surface_fill` propagates to open submenus automatically, and `Menu::on_close` closes open
-  submenus on dismissal, but picking an item (`on_select` / `on_select_tx`) does not close the menu
-  or reset submenu flags—clear both in one helper (`State::close_menu`). *Confirmed at `384de28`.*
+  mid-animation position. *Confirmed at `ebcbdc9`.*
+- **Manual `MenuItem::submenu(entries, open)` state must be cleared by item callbacks alongside
+  closing the menu.** `Menu::surface_fill` propagates to open submenus automatically, and
+  `Menu::on_close` closes open submenus on dismissal, but picking an item (`on_select` /
+  `on_select_tx`) does not close a manually-controlled menu or reset submenu flags—clear both in one
+  helper (`State::close_menu`). (`MenuItem::submenu_entries` paired with `Menu::open_state` manages
+  nested submenu paths automatically.) *Confirmed at `ebcbdc9`.*
 - **`Kit::popover_escape` defaults to `false`.** `Popover` ignores `Escape` unless
-  `kit.popover_escape = true` is explicitly set when building the `Kit`. *Confirmed at `384de28`.*
+  `kit.popover_escape = true` is explicitly set when building the `Kit`. *Confirmed at `ebcbdc9`.*
 - **`rune_kit::Table` column header keys are `header/<col_id>`** (for example `header/album`), not
   `<table-key>-col-<col_id>`. Use `rt.find("header/album")` in headless tests when checking column
-  visibility. *Confirmed at `384de28`.*
+  visibility. *Confirmed at `ebcbdc9`.*
 
 ### Layout
 
 - **`El::center_y()` sets cross-axis alignment (`AlignItems::CENTER`) and there is no `center_x()`.**
   On a `row()` it centers vertically; on a `col()` it centers children horizontally.
-  *Confirmed at `384de28`.*
+  *Confirmed at `ebcbdc9`.*
 - **`text(...)` does not wrap by default and can overflow its container.** For multi-line hints or
   empty-state messages inside bounded sheets, attach `.w_full().wrap()`. For single-line labels,
-  attach `.truncate().w_full()`. *Confirmed at `384de28`.*
+  attach `.truncate().w_full()`. *Confirmed at `ebcbdc9`.*
 
 - **A `grow(1.0)` row seems to get a zero flex basis**, so it is the first thing to shrink. Give
-  rows that must keep their content (such as a title) a non-zero `min_w`. *Confirmed at `384de28`.*
+  rows that must keep their content (such as a title) a non-zero `min_w`. *Confirmed at `ebcbdc9`.*
 - **Virtual-row keys replace the row element's own `.key()`.** The key function's return value is
   what scripts and `--tree` see. Keys must be unique: repeated keys (for example album titles) get
-  a runtime warning and are renamed. Build keys from IDs, such as `a{id}`. *Confirmed at `384de28`.*
+  a runtime warning and are renamed. Build keys from IDs, such as `a{id}`. *Confirmed at `ebcbdc9`.*
 - **Without `.virtual_rows_version(version)`, `El::virtual_rows`, `El::virtual_grid`, and
   `SortableList::virtual_rows` call the key closure for every item on every commit.** On a
   50k-track queue this turns every unrelated commit (scrolling, sorting, 5 Hz position ticks) into
   50,000 key allocations and hashes. Always pair large virtualized lists with a monotonic version
   counter bumped when the list's items or order change. `rune_kit::Table` does not forward
   `virtual_rows_version` at this revision, so its key closure must return a zero-allocation
-  `Cow::Borrowed(&str)` slice. *Confirmed at `384de28`.*
+  `Cow::Borrowed(&str)` slice. *Confirmed at `ebcbdc9`.*
 - **An inline `row()` child with negative horizontal margin (`mx`) is overdrawn by its following
   sibling.** For slider knobs centered over a filled/unfilled track, render the track in one
   pinned layer and the knob in a second layer on top rather than placing the knob inline between
-  the filled and remaining halves. *Confirmed at `384de28`.*
+  the filled and remaining halves. *Confirmed at `ebcbdc9`.*
 - **`w_full()` combined with `mx(...)` overflows the parent by the margin.** Put horizontal
   padding (`px(...)`) on the list container instead of horizontal margin on `w_full()` rows.
-  *Confirmed at `384de28`.*
+  *Confirmed at `ebcbdc9`.*
 
 ### Fonts and icons
 
 - **Variable fonts work natively via `AppSpec::fonts` and `AppSpec::families`.** Passing bundled
   variable TTF bytes (`BricolageGrotesque[opsz,wdth,wght].ttf`, `SplineSansMono[wght].ttf`) with
   `families: ("Bricolage Grotesque", "Spline Sans Mono")` renders distinct 400/500/600/700 weights
-  without needing static font instances. *Confirmed at `384de28`.*
+  without needing static font instances. *Confirmed at `ebcbdc9`.*
 - **Multi-color `Icon::svg` literals containing `#hex` fills terminate `r#"..."#` at `"#`.** Use
   `r##"..."##` raw string delimiters for SVG constants with `#` hex attributes. *Confirmed at
-  `384de28`.*
+  `ebcbdc9`.*
 
 ### Images and memory
 
@@ -151,24 +162,34 @@ entry in the same commit.
   thumbnails and album covers, use `ImageCache::file_scaled_with_limits` with the actual display
   pixel size (`cx.env().scale`) and `ImageLimits::new().with_max_side(256).with_mips(false).with_gpu_only(true)`
   so tiles decode to their exact displayed size and release CPU pixels after GPU upload.
-  *Confirmed at `384de28`.*
+  *Confirmed at `ebcbdc9`.*
 
 ### Colors and theming
 
 - **`Color::srgb(u32)` is not `const`** (it converts to linear), so theme tokens are functions or
-  are built at startup, not `const`s. *Confirmed at `384de28`.*
+  are built at startup, not `const`s. *Confirmed at `ebcbdc9`.*
 
-### Headless tooling
+### Headless tooling and CLI
 
+- **`rune check` at a virtual workspace root only inspects root `Cargo.toml` (including
+  `[workspace.dependencies]`), not member manifests.** With zero `[patch.crates-io]` entries,
+  declaring `rune` and `rune-kit` only inside `crates/wrenn/Cargo.toml` causes `rune check` from
+  the repo root to fail with `no Rune dependency found in the manifest` (even though
+  `rune pins sync` walks workspace members). Keep `rune` and `rune-kit` in root
+  `[workspace.dependencies]` and inherit them via `workspace = true` in `crates/wrenn/Cargo.toml`.
+  *Confirmed at `ebcbdc9`.*
+- **`--every` on headless `--strip` / `--out` runs takes a whole-number frame stride (`>= 1`), not
+  seconds.** Pass e.g. `--frames 12 --every 2` rather than `--every 0.025`. *Confirmed at
+  `ebcbdc9`.*
 - **Script key names follow web conventions:** `Enter`, not `Return`. An unknown name is rejected
-  with a clear error. *Confirmed at `384de28`.*
+  with a clear error. *Confirmed at `ebcbdc9`.*
 - **For primary shortcuts in scripts, use `"cmd": true`, not `"ctrl": true`.** On Linux `cmd` maps
   to Control on the application command path; `ctrl` means only the physical key. *From Rune's
-  README at `384de28`.*
+  README at `ebcbdc9`.*
 - **A `type` step types into whatever has focus.** It ignores a `key` field. Focus the field first
-  with a `tap` or a `focus_key` step. *From Rune's README at `384de28`.*
+  with a `tap` or a `focus_key` step. *From Rune's README at `ebcbdc9`.*
 - **`on_frame_presented` never fires under X11/Xvfb with the CPU painter.** It does fire on a real
-  Wayland session. `on_frame_drawn` fires in both. *Confirmed at `384de28`.*
+  Wayland session. `on_frame_drawn` fires in both. *Confirmed at `ebcbdc9`.*
 
 ## Patterns Wrenn uses
 
@@ -229,7 +250,7 @@ approach. Add a pattern when it first appears in the code.
   down background workers and MPRIS, and handles MPRIS `Raise`/`Quit` via `tx.focus_window(...)`
   and `tx.quit()`. Note: Rune's global shortcut API (`rune::Shortcut`) does not include hardware
   media keys (only focused windows receive `Key::Media(MediaKey::...)`), which is fine on Linux
-  because KDE Plasma routes global media keys through MPRIS. *Confirmed at `384de28`.*
+  because KDE Plasma routes global media keys through MPRIS. *Confirmed at `ebcbdc9`.*
 - **Responsive layouts (`crates/wrenn/src/ui/mod.rs`):** `LayoutMode::from_width(win_w)` derives
   `Desktop` (≥ 1080 px), `Narrow` (680–1080 px), or `Small` (< 680 px) from `cx.window_size()` on
   every frame without storing a layout mode (only the user's `narrow_rail_expanded` and

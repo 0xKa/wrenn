@@ -92,7 +92,6 @@ pub fn list(s: &State, k: &Kit, t: &Tokens, small: bool) -> El {
         let input = TextInput::new(&s.new_playlist_edit)
             .placeholder(placeholder)
             .height(30.0)
-            .width(None)
             .label("New playlist name")
             .on_edit(|s: &mut State| &mut s.new_playlist_edit)
             .on_key(|s: &mut State, ev: &KeyEvent, tx: &mut Tx| match ev.key {
@@ -235,7 +234,6 @@ pub fn list(s: &State, k: &Kit, t: &Tokens, small: bool) -> El {
                     let input = TextInput::new(&s.rename_edit)
                         .placeholder("Playlist name")
                         .height(30.0)
-                        .width(None)
                         .label("Rename playlist")
                         .on_edit(|s: &mut State| &mut s.rename_edit)
                         .on_key(|s: &mut State, ev: &KeyEvent, tx: &mut Tx| match ev.key {
@@ -604,7 +602,6 @@ pub fn detail(
         let input = TextInput::new(&s.rename_edit)
             .placeholder("Playlist name")
             .height(32.0)
-            .width(None)
             .label("Rename playlist")
             .on_edit(|s: &mut State| &mut s.rename_edit)
             .on_key(|s: &mut State, ev: &KeyEvent, tx: &mut Tx| match ev.key {

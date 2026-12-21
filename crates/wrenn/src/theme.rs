@@ -284,5 +284,7 @@ fn build_kit(dark: bool) -> Kit {
     k.ty.mono = MONO;
     // Pitfall: Kit::popover_escape defaults to false; enable so Escape dismisses popovers.
     k.popover_escape = true;
-    k
+    // Pitfall: kit form fields (TextInput, TextArea, Select, Combobox) default to a fixed 280 pt
+    // width; make them fill their parent instead.
+    k.with_fill_fields(true)
 }

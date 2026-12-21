@@ -65,11 +65,11 @@ On KDE Plasma (Wayland and X11), hardware media keys (`Play/Pause`, `Next`, `Pre
 captured globally by Plasma's media controller and routed to active players over MPRIS, so no extra
 global hotkey registration is needed.
 
-We also checked Rune at pinned revision `384de28`:
+We also checked Rune at pinned revision `ebcbdc9`:
 
 - Rune's global shortcut API (`App::global_shortcut` / `rune::Shortcut`, backed by XDG
   GlobalShortcuts on Wayland) only accepts keys in its `PhysicalKeyCode` table
-  (`crates/rune/src/shortcuts/keys.rs`: letters, digits, `F1`–`F24`, navigation, `PrintScreen`, and
+  (`crates/rune-el/src/shortcuts/keys.rs`: letters, digits, `F1`–`F24`, navigation, `PrintScreen`, and
   punctuation) and does **not** support hardware media keys.
 - Rune *does* deliver hardware media keys to a **focused** window as `Key::Media(MediaKey::...)`
   (`PlayPause`, `Play`, `Pause`, `Next`, `Previous`, `Stop`, `FastForward`, `Rewind`), which could
