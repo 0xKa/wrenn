@@ -9,6 +9,8 @@ use wrenn_core::{
     format_duration,
 };
 
+use crate::control::{PlaybackStateJson, QueueJson, StatusJson};
+
 /// Column alignment in human-readable tables.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Align {
@@ -492,6 +494,96 @@ pub fn write_playlist_show_human(
                 e.artist.clone(),
                 e.album.clone(),
                 format_duration(e.duration_ms),
+            ]
+        })
+        .collect();
+    write_table(out, &headers, &rows)
+}
+
+pub fn write_status_human(out: &mut dyn Write, status: &StatusJson) -> std::io::Result<()> {
+    writeln!(out, "State:    {}", status.state.as_str())?;
+    if let Some(track) = &status.track {
+        writeln!(
+            out,
+            "Track:    #{} {} — {}",
+            track.id, track.title, track.artist
+        )?;
+        writeln!(out, "Album:    {}", track.album)?;
+        writeln!(
+            out,
+            "Position: {} / {}",
+            format_duration(status.position_ms),
+            format_duration(status.duration_ms)
+        )?;
+    }
+    if let Some(idx) = status.queue_index {
+        writeln!(out, "Queue:    {}/{}", idx + 1, status.queue_length)?;
+    } else {
+        writeln!(out, "Queue:    {}", status.queue_length)?;
+    }
+    if status.muted {
+        writeln!(out, "Volume:   {}% (muted)", status.volume)?;
+    } else {
+        writeln!(out, "Volume:   {}%", status.volume)?;
+    }
+    writeln!(
+        out,
+        "Shuffle:  {}  Repeat: {}",
+        if status.shuffle { "on" } else { "off" },
+        status.repeat.as_str()
+    )?;
+    if let Some(scan) = status.scanning {
+        writeln!(out, "Scanning: {}/{}", scan.scanned, scan.total)?;
+    }
+    Ok(())
+}
+
+pub fn write_status_brief_human(out: &mut dyn Write, status: &StatusJson) -> std::io::Result<()> {
+    let label = match status.state {
+        PlaybackStateJson::Playing => "Playing",
+        PlaybackStateJson::Paused => "Paused",
+        PlaybackStateJson::Stopped => "Stopped",
+    };
+    if let Some(track) = &status.track {
+        writeln!(
+            out,
+            "{label}: {} — {} ({} / {})",
+            track.title,
+            track.artist,
+            format_duration(status.position_ms),
+            format_duration(status.duration_ms)
+        )
+    } else {
+        writeln!(out, "{label}")
+    }
+}
+
+pub fn write_queue_human(out: &mut dyn Write, queue: &QueueJson) -> std::io::Result<()> {
+    if queue.entries.is_empty() {
+        writeln!(out, "Queue is empty.")?;
+        return Ok(());
+    }
+    let headers = [
+        ("", Align::Left),
+        ("#", Align::Right),
+        ("ID", Align::Right),
+        ("TITLE", Align::Left),
+        ("ARTIST", Align::Left),
+        ("ALBUM", Align::Left),
+        ("DURATION", Align::Right),
+    ];
+    let rows: Vec<Vec<String>> = queue
+        .entries
+        .iter()
+        .map(|entry| {
+            vec![
+                if entry.current { ">" } else { "" }.to_owned(),
+                entry.position.to_string(),
+                entry.track.id.to_string(),
+                entry.track.title.clone(),
+                entry.track.artist.clone(),
+                entry.track.album.clone(),
+                format_duration(entry.track.duration_ms),
             ]
         })
         .collect();

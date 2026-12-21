@@ -116,8 +116,97 @@ pub fn text(topic: HelpTopic) -> &'static str {
         HelpTopic::Scan => {
             "Usage: wrenn scan [GLOBAL OPTIONS]\n\n\
              Incrementally scan all configured music folders and update cover art.\n\
-             Progress is written to stderr and a summary to stdout. Press Ctrl+C\n\
-             to cancel cleanly without partial writes.\n"
+             When Wrenn is running, forwards the scan to the open window; otherwise\n\
+             scans directly (progress to stderr, summary to stdout, Ctrl+C cancels).\n"
+        }
+        HelpTopic::Status => {
+            "Usage: wrenn status [GLOBAL OPTIONS]\n\n\
+             Show playback state, current track, position, volume, shuffle, repeat,\n\
+             queue position, and scan progress from the running Wrenn window.\n"
+        }
+        HelpTopic::Play => {
+            "Usage:\n  \
+               wrenn play [GLOBAL OPTIONS]\n  \
+               wrenn play <track-id>... [GLOBAL OPTIONS]\n  \
+               wrenn play --album <album-id> [GLOBAL OPTIONS]\n  \
+               wrenn play --playlist <playlist> [GLOBAL OPTIONS]\n\n\
+             Resume or start the queue, or replace the queue with the given tracks,\n\
+             album, or playlist and start playback.\n"
+        }
+        HelpTopic::Pause => {
+            "Usage: wrenn pause [GLOBAL OPTIONS]\n\n\
+             Pause playback in the running Wrenn window.\n"
+        }
+        HelpTopic::Toggle => {
+            "Usage: wrenn toggle [GLOBAL OPTIONS]\n\n\
+             Toggle play/pause in the running Wrenn window.\n"
+        }
+        HelpTopic::Stop => {
+            "Usage: wrenn stop [GLOBAL OPTIONS]\n\n\
+             Stop playback in the running Wrenn window (keeping the queue intact).\n"
+        }
+        HelpTopic::Next => {
+            "Usage: wrenn next [GLOBAL OPTIONS]\n\n\
+             Skip to the next track in the play queue.\n"
+        }
+        HelpTopic::Prev => {
+            "Usage: wrenn prev [GLOBAL OPTIONS]\n\n\
+             Restart the current track (past 3s) or skip to the previous track.\n"
+        }
+        HelpTopic::Seek => {
+            "Usage: wrenn seek <pos> [GLOBAL OPTIONS]\n\n\
+             Seek within the current track. <pos> accepts absolute seconds (90),\n\
+             m:ss (1:30), h:mm:ss, or relative offsets (+10, -10).\n"
+        }
+        HelpTopic::Volume => {
+            "Usage: wrenn volume [<n>|+n|-n] [GLOBAL OPTIONS]\n\n\
+             Print or set playback volume (0-100) or adjust relatively (+N / -N).\n"
+        }
+        HelpTopic::Shuffle => {
+            "Usage: wrenn shuffle [on|off|toggle] [GLOBAL OPTIONS]\n\n\
+             Print or change shuffle mode in the running Wrenn window.\n"
+        }
+        HelpTopic::Repeat => {
+            "Usage: wrenn repeat [off|all|one] [GLOBAL OPTIONS]\n\n\
+             Print or change repeat mode in the running Wrenn window.\n"
+        }
+        HelpTopic::Queue => {
+            "Usage: wrenn queue [add|next|remove|clear] [ARGS] [GLOBAL OPTIONS]\n\n\
+             Inspect or modify the play queue of the running Wrenn window.\n\n\
+             Subcommands:\n  \
+               (none)                  List the queue with 1-based positions\n  \
+               add <track-id>...       Append tracks to the queue\n  \
+               next <track-id>...      Insert tracks right after the current track\n  \
+               remove <position>       Remove track at 1-based position\n  \
+               clear                   Clear the queue and stop playback\n"
+        }
+        HelpTopic::QueueAdd => {
+            "Usage: wrenn queue add <track-id>... [GLOBAL OPTIONS]\n\n\
+             Append one or more library tracks to the end of the play queue.\n"
+        }
+        HelpTopic::QueueNext => {
+            "Usage: wrenn queue next <track-id>... [GLOBAL OPTIONS]\n\n\
+             Insert one or more library tracks right after the currently playing track.\n"
+        }
+        HelpTopic::QueueRemove => {
+            "Usage: wrenn queue remove <position> [GLOBAL OPTIONS]\n\n\
+             Remove the track at 1-based <position> from the play queue.\n"
+        }
+        HelpTopic::QueueClear => {
+            "Usage: wrenn queue clear [GLOBAL OPTIONS]\n\n\
+             Clear the play queue and stop playback.\n"
+        }
+        HelpTopic::Open => {
+            "Usage: wrenn open <path-or-file-url>... [GLOBAL OPTIONS]\n\n\
+             Open audio files, playlist files, or folders in the running Wrenn window.\n"
+        }
+        HelpTopic::Show => {
+            "Usage: wrenn show [GLOBAL OPTIONS]\n\n\
+             Raise and focus the running Wrenn window.\n"
+        }
+        HelpTopic::Quit => {
+            "Usage: wrenn quit [GLOBAL OPTIONS]\n\n\
+             Quit the running Wrenn window cleanly.\n"
         }
     }
 }
@@ -126,10 +215,24 @@ const TOP_HELP: &str = "\
 Wrenn — lightweight local music player
 
 Usage:
-  wrenn [FILES|DIRS|URLS...]          Open the desktop player (optionally opening files)
-  wrenn <command> [ARGS] [OPTIONS]    Run a library or playlist command in the terminal
+  wrenn [FILES|DIRS|URLS...]          Open the desktop player (or forward to running window)
+  wrenn <command> [ARGS] [OPTIONS]    Run a library, playlist, or playback command
 
-Commands:
+Playback & window commands (require a running Wrenn window):
+  status                              Show playback state, current track, volume, and queue
+  play [<track-id>...]                Resume, or replace queue with tracks and play
+  play --album <id> | --playlist <p>  Replace queue with an album or playlist and play
+  pause | toggle | stop | next | prev Control playback
+  seek <pos>                          Seek to seconds (90), m:ss (1:30), or relative (+10/-10)
+  volume [<n>|+n|-n]                  Print or set volume (0-100)
+  shuffle [on|off|toggle]             Print or change shuffle mode
+  repeat [off|all|one]                Print or change repeat mode
+  queue [add|next|remove|clear]       Inspect or edit the play queue
+  open <path-or-file-url>...          Open audio files, playlists, or folders in Wrenn
+  show                                Raise and focus the Wrenn window
+  quit                                Quit Wrenn cleanly
+
+Library & playlist commands:
   search <query> [--limit N]          Search tracks (title, artist, album)
   tracks [--album ID] [--artist NAME] [--limit N]
                                       List tracks
@@ -145,7 +248,7 @@ Commands:
 
 Global options (accepted before or after a command):
   --json                              Emit JSON on stdout (and {\"error\": ...} on stderr)
-  --data-dir <dir>                    Store library.db and covers/ under <dir>
+  --data-dir <dir>                    Store library.db, covers/, and control.sock under <dir>
   -h, --help                          Show help
   -V, --version                       Show Wrenn version
 
@@ -153,7 +256,7 @@ Exit codes:
   0  Success
   1  Error (not found, ambiguous playlist, I/O, database)
   2  Usage error
-  3  Reserved (Wrenn not running)
+  3  Wrenn isn't running (control commands)
 
 Note: To open a file or directory whose name matches a command, prefix it with ./
 (for example: `wrenn ./search`).

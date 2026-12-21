@@ -11,19 +11,25 @@ use std::time::{Duration, Instant};
 use wrenn_core::{
     AlbumId, DataPaths, Error as CoreError, Library, M3uPathMode, NewPlaylistEntry, Playlist,
     PlaylistId, ScanReport, SearchIndex, Track, TrackId, build_wrenn_playlist, cmp_ignore_case,
-    export_m3u8_with_tracks, import_playlist_file, resolve_absolute_path, scan_cancellable,
-    serialize_wrenn,
+    decode_cli_path_arg, export_m3u8_with_tracks, import_playlist_file, resolve_absolute_path,
+    scan_cancellable, serialize_wrenn,
 };
 
-use crate::args::{Command, GlobalOptions, ParsedCli};
+use crate::args::{Command, GlobalOptions, ParsedCli, SeekSpec, VolumeSpec};
+use crate::control::{
+    self, ClientError, ControlCommand, OpenJson, QueueClearJson, QueueJson, QueueMutateJson,
+    QueueRemoveJson, QuitJson, RepeatJson, RepeatMode, ShowJson, ShuffleJson, ShuffleMode,
+    StatusJson, VolumeJson,
+};
 use crate::output::{
     AlbumJson, ArtistJson, FolderAddJson, FolderRemoveJson, PlaylistAddJson, PlaylistDeletedJson,
     PlaylistDetailJson, PlaylistEntryJson, PlaylistExportJson, PlaylistImportJson, PlaylistJson,
     PlaylistMoveJson, PlaylistRemoveJson, ScanJson, TrackJson, path_string, plural,
     write_albums_human, write_artists_human, write_json, write_playlist_show_human,
-    write_playlists_human, write_tracks_human,
+    write_playlists_human, write_queue_human, write_status_brief_human, write_status_human,
+    write_tracks_human,
 };
-use crate::{EXIT_ERROR, help};
+use crate::{EXIT_ERROR, EXIT_NOT_RUNNING, help};
 
 /// Minimum interval between scan progress lines written to stderr.
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
@@ -53,6 +59,18 @@ impl From<CoreError> for CliError {
 impl From<std::io::Error> for CliError {
     fn from(err: std::io::Error) -> Self {
         Self::runtime(err.to_string())
+    }
+}
+
+impl From<ClientError> for CliError {
+    fn from(err: ClientError) -> Self {
+        match err {
+            ClientError::NotRunning => Self {
+                exit_code: EXIT_NOT_RUNNING,
+                message: control::NOT_RUNNING_MESSAGE.to_owned(),
+            },
+            other => Self::runtime(other.to_string()),
+        }
     }
 }
 
@@ -154,6 +172,77 @@ pub fn execute(
             let mut lib = Library::open(&paths.db_path)?;
             cmd_scan(&mut lib, &paths, json, stdout, stderr, cancel)
         }
+        Command::Status => cmd_status(parsed.global.data_dir.as_deref(), json, stdout),
+        Command::Play {
+            track_ids,
+            album_id,
+            playlist,
+        } => cmd_play(
+            parsed.global.data_dir.as_deref(),
+            track_ids,
+            *album_id,
+            playlist.as_deref(),
+            json,
+            stdout,
+        ),
+        Command::Pause => cmd_transport(
+            parsed.global.data_dir.as_deref(),
+            ControlCommand::Pause,
+            json,
+            stdout,
+        ),
+        Command::Toggle => cmd_transport(
+            parsed.global.data_dir.as_deref(),
+            ControlCommand::Toggle,
+            json,
+            stdout,
+        ),
+        Command::Stop => cmd_transport(
+            parsed.global.data_dir.as_deref(),
+            ControlCommand::Stop,
+            json,
+            stdout,
+        ),
+        Command::Next => cmd_transport(
+            parsed.global.data_dir.as_deref(),
+            ControlCommand::Next,
+            json,
+            stdout,
+        ),
+        Command::Prev => cmd_transport(
+            parsed.global.data_dir.as_deref(),
+            ControlCommand::Prev,
+            json,
+            stdout,
+        ),
+        Command::Seek(spec) => cmd_seek(parsed.global.data_dir.as_deref(), *spec, json, stdout),
+        Command::Volume(spec) => cmd_volume(parsed.global.data_dir.as_deref(), *spec, json, stdout),
+        Command::Shuffle(mode) => {
+            cmd_shuffle(parsed.global.data_dir.as_deref(), *mode, json, stdout)
+        }
+        Command::Repeat(mode) => cmd_repeat(parsed.global.data_dir.as_deref(), *mode, json, stdout),
+        Command::QueueList => cmd_queue_list(parsed.global.data_dir.as_deref(), json, stdout),
+        Command::QueueAdd { track_ids } => cmd_queue_add(
+            parsed.global.data_dir.as_deref(),
+            track_ids,
+            false,
+            json,
+            stdout,
+        ),
+        Command::QueueNext { track_ids } => cmd_queue_add(
+            parsed.global.data_dir.as_deref(),
+            track_ids,
+            true,
+            json,
+            stdout,
+        ),
+        Command::QueueRemove { position } => {
+            cmd_queue_remove(parsed.global.data_dir.as_deref(), *position, json, stdout)
+        }
+        Command::QueueClear => cmd_queue_clear(parsed.global.data_dir.as_deref(), json, stdout),
+        Command::Open { args } => cmd_open(parsed.global.data_dir.as_deref(), args, json, stdout),
+        Command::Show => cmd_show(parsed.global.data_dir.as_deref(), json, stdout),
+        Command::Quit => cmd_quit(parsed.global.data_dir.as_deref(), json, stdout),
     }
 }
 
@@ -887,4 +976,258 @@ fn run_scan_with_progress(
         }
     })?;
     Ok(report)
+}
+
+// ---- Control socket commands (talk to a running Wrenn instance) ----------------------------
+
+fn cmd_status(data_dir: Option<&Path>, json: bool, stdout: &mut dyn Write) -> Result<(), CliError> {
+    let status: StatusJson = control::send_typed(data_dir, &ControlCommand::Status)?;
+    if json {
+        write_json(stdout, &status)?;
+    } else {
+        write_status_human(stdout, &status)?;
+    }
+    Ok(())
+}
+
+fn cmd_play(
+    data_dir: Option<&Path>,
+    track_ids: &[TrackId],
+    album_id: Option<AlbumId>,
+    playlist: Option<&str>,
+    json: bool,
+    stdout: &mut dyn Write,
+) -> Result<(), CliError> {
+    let cmd = ControlCommand::Play {
+        track_ids: (!track_ids.is_empty()).then(|| track_ids.iter().map(|id| id.0).collect()),
+        album_id: album_id.map(|id| id.0),
+        playlist: playlist.map(str::to_owned),
+    };
+    cmd_transport(data_dir, cmd, json, stdout)
+}
+
+fn cmd_transport(
+    data_dir: Option<&Path>,
+    cmd: ControlCommand,
+    json: bool,
+    stdout: &mut dyn Write,
+) -> Result<(), CliError> {
+    let status: StatusJson = control::send_typed(data_dir, &cmd)?;
+    if json {
+        write_json(stdout, &status)?;
+    } else {
+        write_status_brief_human(stdout, &status)?;
+    }
+    Ok(())
+}
+
+fn cmd_seek(
+    data_dir: Option<&Path>,
+    spec: SeekSpec,
+    json: bool,
+    stdout: &mut dyn Write,
+) -> Result<(), CliError> {
+    let cmd = match spec {
+        SeekSpec::AbsoluteMs(ms) => ControlCommand::Seek {
+            position_ms: Some(ms),
+            delta_ms: None,
+        },
+        SeekSpec::RelativeMs(delta) => ControlCommand::Seek {
+            position_ms: None,
+            delta_ms: Some(delta),
+        },
+    };
+    cmd_transport(data_dir, cmd, json, stdout)
+}
+
+fn cmd_volume(
+    data_dir: Option<&Path>,
+    spec: VolumeSpec,
+    json: bool,
+    stdout: &mut dyn Write,
+) -> Result<(), CliError> {
+    let cmd = match spec {
+        VolumeSpec::Get => ControlCommand::Volume {
+            value: None,
+            delta: None,
+        },
+        VolumeSpec::Set(v) => ControlCommand::Volume {
+            value: Some(v),
+            delta: None,
+        },
+        VolumeSpec::Delta(d) => ControlCommand::Volume {
+            value: None,
+            delta: Some(d),
+        },
+    };
+    let res: VolumeJson = control::send_typed(data_dir, &cmd)?;
+    if json {
+        write_json(stdout, &res)?;
+    } else if res.muted {
+        writeln!(stdout, "{}% (muted)", res.volume)?;
+    } else {
+        writeln!(stdout, "{}%", res.volume)?;
+    }
+    Ok(())
+}
+
+fn cmd_shuffle(
+    data_dir: Option<&Path>,
+    mode: Option<ShuffleMode>,
+    json: bool,
+    stdout: &mut dyn Write,
+) -> Result<(), CliError> {
+    let res: ShuffleJson = control::send_typed(data_dir, &ControlCommand::Shuffle { mode })?;
+    if json {
+        write_json(stdout, &res)?;
+    } else {
+        writeln!(stdout, "{}", if res.shuffle { "on" } else { "off" })?;
+    }
+    Ok(())
+}
+
+fn cmd_repeat(
+    data_dir: Option<&Path>,
+    mode: Option<RepeatMode>,
+    json: bool,
+    stdout: &mut dyn Write,
+) -> Result<(), CliError> {
+    let res: RepeatJson = control::send_typed(data_dir, &ControlCommand::Repeat { mode })?;
+    if json {
+        write_json(stdout, &res)?;
+    } else {
+        writeln!(stdout, "{}", res.repeat.as_str())?;
+    }
+    Ok(())
+}
+
+fn cmd_queue_list(
+    data_dir: Option<&Path>,
+    json: bool,
+    stdout: &mut dyn Write,
+) -> Result<(), CliError> {
+    let res: QueueJson = control::send_typed(data_dir, &ControlCommand::Queue)?;
+    if json {
+        write_json(stdout, &res)?;
+    } else {
+        write_queue_human(stdout, &res)?;
+    }
+    Ok(())
+}
+
+fn cmd_queue_add(
+    data_dir: Option<&Path>,
+    track_ids: &[TrackId],
+    next: bool,
+    json: bool,
+    stdout: &mut dyn Write,
+) -> Result<(), CliError> {
+    let ids: Vec<i64> = track_ids.iter().map(|id| id.0).collect();
+    let cmd = if next {
+        ControlCommand::QueueNext { track_ids: ids }
+    } else {
+        ControlCommand::QueueAdd { track_ids: ids }
+    };
+    let res: QueueMutateJson = control::send_typed(data_dir, &cmd)?;
+    if json {
+        write_json(stdout, &res)?;
+    } else if next {
+        writeln!(
+            stdout,
+            "Queued {} {} to play next ({} in queue)",
+            res.added,
+            plural(res.added, "track", "tracks"),
+            res.queue_length
+        )?;
+    } else {
+        writeln!(
+            stdout,
+            "Added {} {} to queue ({} in queue)",
+            res.added,
+            plural(res.added, "track", "tracks"),
+            res.queue_length
+        )?;
+    }
+    Ok(())
+}
+
+fn cmd_queue_remove(
+    data_dir: Option<&Path>,
+    position: usize,
+    json: bool,
+    stdout: &mut dyn Write,
+) -> Result<(), CliError> {
+    let res: QueueRemoveJson =
+        control::send_typed(data_dir, &ControlCommand::QueueRemove { position })?;
+    if json {
+        write_json(stdout, &res)?;
+    } else {
+        writeln!(
+            stdout,
+            "Removed position {} from queue ({} in queue)",
+            res.removed_position, res.queue_length
+        )?;
+    }
+    Ok(())
+}
+
+fn cmd_queue_clear(
+    data_dir: Option<&Path>,
+    json: bool,
+    stdout: &mut dyn Write,
+) -> Result<(), CliError> {
+    let res: QueueClearJson = control::send_typed(data_dir, &ControlCommand::QueueClear)?;
+    if json {
+        write_json(stdout, &res)?;
+    } else {
+        writeln!(stdout, "Cleared queue")?;
+    }
+    Ok(())
+}
+
+fn cmd_open(
+    data_dir: Option<&Path>,
+    raw_args: &[String],
+    json: bool,
+    stdout: &mut dyn Write,
+) -> Result<(), CliError> {
+    let cwd = std::env::current_dir().ok();
+    let mut resolved = Vec::with_capacity(raw_args.len());
+    for raw in raw_args {
+        let path = decode_cli_path_arg(raw, cwd.as_deref())
+            .ok_or_else(|| CliError::runtime(format!("unsupported path or URI: {raw}")))?;
+        resolved.push(path_string(&path));
+    }
+    let res: OpenJson = control::send_typed(data_dir, &ControlCommand::Open { paths: resolved })?;
+    if json {
+        write_json(stdout, &res)?;
+    } else {
+        writeln!(
+            stdout,
+            "Opened {} {} in Wrenn",
+            res.opened,
+            plural(res.opened, "item", "items")
+        )?;
+    }
+    Ok(())
+}
+
+fn cmd_show(data_dir: Option<&Path>, json: bool, stdout: &mut dyn Write) -> Result<(), CliError> {
+    let res: ShowJson = control::send_typed(data_dir, &ControlCommand::Show)?;
+    if json {
+        write_json(stdout, &res)?;
+    } else {
+        writeln!(stdout, "Showing Wrenn")?;
+    }
+    Ok(())
+}
+
+fn cmd_quit(data_dir: Option<&Path>, json: bool, stdout: &mut dyn Write) -> Result<(), CliError> {
+    let res: QuitJson = control::send_typed(data_dir, &ControlCommand::Quit)?;
+    if json {
+        write_json(stdout, &res)?;
+    } else {
+        writeln!(stdout, "Quitting Wrenn")?;
+    }
+    Ok(())
 }

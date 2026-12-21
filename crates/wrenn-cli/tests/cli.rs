@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
 use serde_json::Value;
-use wrenn_cli::{EXIT_ERROR, EXIT_OK, EXIT_USAGE, run_with_io};
+use wrenn_cli::{EXIT_ERROR, EXIT_NOT_RUNNING, EXIT_OK, EXIT_USAGE, run_with_io};
 use wrenn_core::{DataPaths, Library, NewPlaylistEntry, NewTrack};
 
 struct CliResult {
@@ -936,4 +936,70 @@ fn mistyped_commands_negative_positions_and_repeated_data_dir() {
     let res = run_cli_raw(&args, &AtomicBool::new(false));
     assert_eq!(res.code, EXIT_OK);
     assert_eq!(res.json().as_array().unwrap().len(), 4);
+}
+
+#[cfg(unix)]
+#[test]
+fn control_commands_exit_3_when_wrenn_is_not_running() {
+    let tmp = tempfile::tempdir().unwrap();
+
+    for args in [
+        &["status"][..],
+        &["play"],
+        &["pause"],
+        &["toggle"],
+        &["stop"],
+        &["next"],
+        &["prev"],
+        &["seek", "10"],
+        &["volume"],
+        &["volume", "50"],
+        &["shuffle"],
+        &["repeat"],
+        &["queue"],
+        &["queue", "add", "1"],
+        &["queue", "next", "1"],
+        &["queue", "remove", "1"],
+        &["queue", "clear"],
+        &["open", "/tmp/song.flac"],
+        &["show"],
+        &["quit"],
+    ] {
+        let human = run_cli(tmp.path(), args);
+        assert_eq!(
+            human.code, EXIT_NOT_RUNNING,
+            "expected exit 3 for {args:?}, got {} (stderr={})",
+            human.code, human.stderr
+        );
+        assert!(
+            human.stderr.contains("Wrenn isn't running"),
+            "stderr={}",
+            human.stderr
+        );
+
+        let mut json_args: Vec<&str> = args.to_vec();
+        json_args.push("--json");
+        let json = run_cli(tmp.path(), &json_args);
+        assert_eq!(json.code, EXIT_NOT_RUNNING);
+        assert_eq!(json.stderr_json()["error"], "Wrenn isn't running");
+    }
+
+    // Help for all new commands succeeds even when Wrenn isn't running.
+    for topic in [
+        &["help", "status"][..],
+        &["play", "--help"],
+        &["seek", "--help"],
+        &["volume", "--help"],
+        &["shuffle", "--help"],
+        &["repeat", "--help"],
+        &["queue", "--help"],
+        &["help", "queue", "next"],
+        &["open", "--help"],
+        &["show", "--help"],
+        &["quit", "--help"],
+    ] {
+        let res = run_cli(tmp.path(), topic);
+        assert_eq!(res.code, EXIT_OK, "topic {topic:?}: stderr={}", res.stderr);
+        assert!(res.stdout.contains("Usage:"));
+    }
 }

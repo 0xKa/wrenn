@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod control;
 mod demo;
 mod icons;
 mod paths;
@@ -2893,5 +2894,279 @@ mod tests {
         let bad_word = OsString::from_vec(vec![0xff, 0xfe]);
         let cli_args = collect_lossy_args([bad_word]);
         assert!(wrenn_cli::should_dispatch_cli(&cli_args));
+    }
+
+    #[cfg(unix)]
+    fn drive_cli(rt: &mut Runtime<State>, data_dir: &Path, args: &[&str]) -> (i32, String, String) {
+        let mut full: Vec<String> = Vec::with_capacity(args.len() + 2);
+        full.push("--data-dir".to_owned());
+        full.push(data_dir.to_string_lossy().into_owned());
+        full.extend(args.iter().map(|s| (*s).to_owned()));
+
+        let handle = std::thread::spawn(move || {
+            let mut out = Vec::new();
+            let mut err = Vec::new();
+            let cancel = AtomicBool::new(false);
+            let code = wrenn_cli::run_with_io(&full, &mut out, &mut err, &cancel);
+            (
+                code,
+                String::from_utf8(out).unwrap(),
+                String::from_utf8(err).unwrap(),
+            )
+        });
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut t = 0.05;
+        while !handle.is_finished() && Instant::now() < deadline {
+            rt.frame(t);
+            t += 0.01;
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        rt.frame(t);
+        handle.join().expect("CLI client thread panicked")
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn control_socket_end_to_end_drives_playback_queue_and_rejects_bad_requests() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::net::UnixStream;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let sock_path = tmp.path().join("control.sock");
+        let bound = control::BoundControlSocket::bind_path(&sock_path).unwrap();
+
+        // Socket mode must be 0600.
+        let mode = fs::metadata(&sock_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+
+        let mut state = State::demo().with_control_socket(bound);
+        let t1 = state.tracks[0].id.0;
+        let t2 = state.tracks[1].id.0;
+        let t3 = state.tracks[2].id.0;
+        let album_id = state.albums[0].id.0;
+        let playlist_name = state.playlists[0].name.clone();
+        state.volume = 75;
+
+        let mut rt = headless_rt(state);
+
+        // Initial stopped status
+        let (code, out, err) = drive_cli(&mut rt, tmp.path(), &["status", "--json"]);
+        assert_eq!(code, wrenn_cli::EXIT_OK, "err={err}");
+        let st: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(st["state"], "stopped");
+        assert!(st["track"].is_null());
+        assert_eq!(st["volume"], 75);
+        assert_eq!(st["queue_length"], 0);
+        assert!(st["scanning"].is_null());
+
+        // Play specific track IDs
+        let t1s = t1.to_string();
+        let t2s = t2.to_string();
+        let t3s = t3.to_string();
+        let (code, out, err) = drive_cli(&mut rt, tmp.path(), &["play", &t1s, &t2s, "--json"]);
+        assert_eq!(code, wrenn_cli::EXIT_OK, "err={err}");
+        let st: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(st["state"], "playing");
+        assert_eq!(st["track"]["id"], t1);
+        assert_eq!(st["queue_index"], 0);
+        assert_eq!(st["queue_length"], 2);
+
+        // Unknown track ID fails with exit 1 without clobbering the queue
+        let (code, _, err) = drive_cli(&mut rt, tmp.path(), &["play", "999999", "--json"]);
+        assert_eq!(code, wrenn_cli::EXIT_ERROR);
+        assert!(err.contains("track not found"));
+        assert_eq!(rt.state.queue.len(), 2);
+
+        // Pause, toggle, next, seek absolute & relative, prev
+        let (code, out, _) = drive_cli(&mut rt, tmp.path(), &["pause", "--json"]);
+        assert_eq!(code, wrenn_cli::EXIT_OK);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&out).unwrap()["state"],
+            "paused"
+        );
+
+        let (code, out, _) = drive_cli(&mut rt, tmp.path(), &["toggle", "--json"]);
+        assert_eq!(code, wrenn_cli::EXIT_OK);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&out).unwrap()["state"],
+            "playing"
+        );
+
+        let (code, out, _) = drive_cli(&mut rt, tmp.path(), &["next", "--json"]);
+        assert_eq!(code, wrenn_cli::EXIT_OK);
+        let st: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(st["track"]["id"], t2);
+        assert_eq!(st["queue_index"], 1);
+
+        let (code, out, _) = drive_cli(&mut rt, tmp.path(), &["seek", "1:30", "--json"]);
+        assert_eq!(code, wrenn_cli::EXIT_OK);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&out).unwrap()["position_ms"],
+            90_000
+        );
+
+        let (code, out, _) = drive_cli(&mut rt, tmp.path(), &["seek", "-10", "--json"]);
+        assert_eq!(code, wrenn_cli::EXIT_OK);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&out).unwrap()["position_ms"],
+            80_000
+        );
+
+        // Volume absolute and relative
+        let (code, out, _) = drive_cli(&mut rt, tmp.path(), &["volume", "40", "--json"]);
+        assert_eq!(code, wrenn_cli::EXIT_OK);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&out).unwrap()["volume"],
+            40
+        );
+        let (code, out, _) = drive_cli(&mut rt, tmp.path(), &["volume", "-15", "--json"]);
+        assert_eq!(code, wrenn_cli::EXIT_OK);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&out).unwrap()["volume"],
+            25
+        );
+        let (code, out, _) = drive_cli(&mut rt, tmp.path(), &["volume"]);
+        assert_eq!(code, wrenn_cli::EXIT_OK);
+        assert_eq!(out.trim(), "25%");
+
+        // Shuffle & Repeat
+        let (code, out, _) = drive_cli(&mut rt, tmp.path(), &["shuffle", "on", "--json"]);
+        assert_eq!(code, wrenn_cli::EXIT_OK);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&out).unwrap()["shuffle"],
+            true
+        );
+        let (code, out, _) = drive_cli(&mut rt, tmp.path(), &["shuffle", "off", "--json"]);
+        assert_eq!(code, wrenn_cli::EXIT_OK);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&out).unwrap()["shuffle"],
+            false
+        );
+
+        let (code, out, _) = drive_cli(&mut rt, tmp.path(), &["repeat", "all", "--json"]);
+        assert_eq!(code, wrenn_cli::EXIT_OK);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&out).unwrap()["repeat"],
+            "all"
+        );
+
+        // Queue add, next, list, remove, clear
+        let (code, out, _) = drive_cli(&mut rt, tmp.path(), &["queue", "add", &t3s, "--json"]);
+        assert_eq!(code, wrenn_cli::EXIT_OK);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&out).unwrap()["queue_length"],
+            3
+        );
+        let (code, out, _) = drive_cli(&mut rt, tmp.path(), &["queue", "next", &t1s, "--json"]);
+        assert_eq!(code, wrenn_cli::EXIT_OK);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&out).unwrap()["queue_length"],
+            4
+        );
+        let (code, out, _) = drive_cli(&mut rt, tmp.path(), &["queue", "--json"]);
+        assert_eq!(code, wrenn_cli::EXIT_OK);
+        let q: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(q["length"], 4);
+        assert_eq!(q["entries"][1]["current"], true);
+        assert_eq!(q["entries"][1]["position"], 2);
+        assert_eq!(q["entries"][2]["track"]["id"], t1);
+
+        let (code, _, _) = drive_cli(&mut rt, tmp.path(), &["queue", "remove", "3", "--json"]);
+        assert_eq!(code, wrenn_cli::EXIT_OK);
+        assert_eq!(rt.state.queue.len(), 3);
+
+        // Play by album and by playlist
+        let (code, out, err) = drive_cli(
+            &mut rt,
+            tmp.path(),
+            &["play", "--album", &album_id.to_string(), "--json"],
+        );
+        assert_eq!(code, wrenn_cli::EXIT_OK, "err={err}");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&out).unwrap()["state"],
+            "playing"
+        );
+
+        let (code, out, err) = drive_cli(
+            &mut rt,
+            tmp.path(),
+            &["play", "--playlist", &playlist_name, "--json"],
+        );
+        assert_eq!(code, wrenn_cli::EXIT_OK, "err={err}");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&out).unwrap()["state"],
+            "playing"
+        );
+
+        // Queue clear stops playback
+        let (code, out, _) = drive_cli(&mut rt, tmp.path(), &["queue", "clear", "--json"]);
+        assert_eq!(code, wrenn_cli::EXIT_OK);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&out).unwrap()["queue_length"],
+            0
+        );
+        assert!(rt.state.current_track.is_none());
+
+        // Malformed / wrong-version / oversized raw requests never crash the server
+        for bad in [
+            "not json\n".to_owned(),
+            "{\"v\":99,\"cmd\":\"status\"}\n".to_owned(),
+            "{\"v\":1,\"cmd\":\"bogus\"}\n".to_owned(),
+            format!(
+                "{{\"v\":1,\"cmd\":\"open\",\"paths\":[\"{}\"]}}\n",
+                "x".repeat(wrenn_cli::control::MAX_REQUEST_BYTES + 32)
+            ),
+        ] {
+            let mut stream = UnixStream::connect(&sock_path).unwrap();
+            stream.write_all(bad.as_bytes()).unwrap();
+            stream.flush().unwrap();
+            let mut line = String::new();
+            BufReader::new(stream).read_line(&mut line).unwrap();
+            let v: serde_json::Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(v["ok"], false, "expected error reply for bad input");
+        }
+
+        // Server still answers valid requests after bad ones, and binding again reports AlreadyRunning
+        assert!(matches!(
+            control::BoundControlSocket::bind_path(&sock_path),
+            Err(control::BindError::AlreadyRunning)
+        ));
+        let (code, out, _) = drive_cli(&mut rt, tmp.path(), &["show", "--json"]);
+        assert_eq!(code, wrenn_cli::EXIT_OK);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&out).unwrap()["shown"],
+            true
+        );
+
+        let (code, out, _) = drive_cli(&mut rt, tmp.path(), &["quit", "--json"]);
+        assert_eq!(code, wrenn_cli::EXIT_OK);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&out).unwrap()["quitting"],
+            true
+        );
+
+        // `flush_on_quit` shuts down the listener and removes the socket file.
+        rt.state.flush_on_quit();
+        assert!(!sock_path.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stale_control_socket_is_removed_and_rebound() {
+        use std::os::unix::net::UnixListener;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let sock_path = tmp.path().join("control.sock");
+        // Bind and drop without removing the file -> leaves a stale socket on disk.
+        let listener = UnixListener::bind(&sock_path).unwrap();
+        drop(listener);
+        assert!(sock_path.exists());
+
+        let bound = control::BoundControlSocket::bind_path(&sock_path)
+            .expect("stale socket should be removed and rebound");
+        drop(bound);
+        let _ = fs::remove_file(&sock_path);
     }
 }

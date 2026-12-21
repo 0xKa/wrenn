@@ -193,6 +193,10 @@ pub enum BgEvent {
     Player(PlayerEvent),
     MediaControlsReady(MediaControls),
     MediaControl(ControlEvent),
+    Control {
+        request: wrenn_cli::control::ControlCommand,
+        reply: Sender<wrenn_cli::control::ControlReply>,
+    },
 }
 
 /// Commands sent from the UI thread to the `wrenn-library` background worker.
@@ -286,6 +290,11 @@ pub struct BackendHandles {
 }
 
 impl BackendHandles {
+    /// Returns a clone of the outbound background event sender (used by `wrenn-control`).
+    pub fn bg_tx(&self) -> Sender<BgEvent> {
+        self.bg_tx.clone()
+    }
+
     /// Lazily spawns `wrenn-audio-init` (libmpv) off the UI thread on first playback demand.
     pub fn ensure_audio_started(&mut self, initial_volume: u8) {
         if self.audio_started || self.audio_mode == AudioBackendMode::Disabled {

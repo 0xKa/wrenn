@@ -16,7 +16,10 @@ use std::io::{self, Write};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-pub use args::{CLI_COMMANDS, Command, GlobalOptions, HelpTopic, ParsedCli, should_dispatch_cli};
+pub use args::{
+    CLI_COMMANDS, Command, GlobalOptions, HelpTopic, ParsedCli, SeekSpec, VolumeSpec,
+    should_dispatch_cli,
+};
 pub use commands::resolve_playlist_in;
 pub use output::TrackJson;
 

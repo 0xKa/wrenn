@@ -4,11 +4,16 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
 
 use rune::{FileDialogOptions, Image, ImageCache, ImageLimits, PointerPress, TextEdit, Tx, Waker};
 use rune_kit::{SortDir, SortableState, TableState};
 use wrenn_audio::{Player, PlayerEvent};
+use wrenn_cli::TrackJson;
+use wrenn_cli::control::{
+    OpenJson, PlaybackStateJson, QueueEntryJson, QueueJson, ScanProgressJson, StatusJson,
+};
 use wrenn_core::{
     Album, AlbumId, Artist, CoverId, ImportReport, NewPlaylistEntry, Playlist, PlaylistEntry,
     PlaylistId, Queue, Repeat, SearchIndex, Track, TrackId, TrackSortColumn, fold_for_search,
@@ -18,6 +23,7 @@ use wrenn_platform::{
     ControlEvent, MediaControls, Metadata as MediaMetadata, Playback as MediaPlayback,
 };
 
+use crate::control::{BoundControlSocket, ControlServer, apply_control_command};
 use crate::demo;
 use crate::paths::{dropped_paths_to_folders, short_folder_label, tilde_path};
 use crate::persistence::PersistedPlayback;
@@ -268,6 +274,9 @@ pub struct State {
     // Backend workers, player, and system media controls handles
     pub backend_config: Option<BackendConfig>,
     pub backend: Option<BackendHandles>,
+    pending_control_socket: Option<BoundControlSocket>,
+    control_server: Option<ControlServer>,
+    control_bg_rx: Option<Receiver<BgEvent>>,
     pub player: Option<Box<dyn Player>>,
     pub player_failed: bool,
     pub media_controls: Option<Box<dyn MediaControlsSink>>,
@@ -401,6 +410,9 @@ impl State {
             intents: Vec::new(),
             backend_config: None,
             backend: None,
+            pending_control_socket: None,
+            control_server: None,
+            control_bg_rx: None,
             player: None,
             player_failed: false,
             media_controls: None,
@@ -460,6 +472,14 @@ impl State {
         self
     }
 
+    /// Attaches a pre-bound control socket to be served by `wrenn-control` once `AppSpec::setup`
+    /// runs.
+    #[allow(dead_code)]
+    pub fn with_control_socket(mut self, bound: BoundControlSocket) -> Self {
+        self.pending_control_socket = Some(bound);
+        self
+    }
+
     /// Constructs state preloaded with the deterministic 10k-track demo library.
     pub fn demo() -> Self {
         let d = demo::generate();
@@ -477,12 +497,25 @@ impl State {
         Self::base()
     }
 
-    /// Starts the background library/scanner and audio initialization threads if configured.
+    /// Starts the background library/scanner and control socket threads if configured.
     /// Called once from `AppSpec::setup` with Rune's event-loop `Waker`.
     pub fn start_backend(&mut self, waker: Waker) {
         if let Some(config) = self.backend_config.take() {
             self.covers_dir = Some(config.paths.covers_dir.clone());
-            self.backend = Some(spawn_backend(config, waker));
+            self.backend = Some(spawn_backend(config, waker.clone()));
+        }
+        if let Some(bound) = self.pending_control_socket.take() {
+            let bg_tx = if let Some(backend) = &self.backend {
+                backend.bg_tx()
+            } else {
+                let (tx, rx) = mpsc::channel();
+                self.control_bg_rx = Some(rx);
+                tx
+            };
+            match ControlServer::start(bound, bg_tx, waker) {
+                Ok(server) => self.control_server = Some(server),
+                Err(err) => eprintln!("wrenn: failed to start control socket server: {err}"),
+            }
         }
     }
 
@@ -657,6 +690,48 @@ impl State {
         }
     }
 
+    /// Opens local filesystem paths (audio files, playlists, or folders) using the same rules as
+    /// launching Wrenn with positional arguments.
+    pub fn open_paths(&mut self, paths: Vec<PathBuf>) -> OpenJson {
+        let mut playlist_files = Vec::new();
+        let mut audio_files = Vec::new();
+        let mut folder_paths = Vec::new();
+        for path in paths {
+            if is_supported_playlist_path(&path) {
+                playlist_files.push(path);
+            } else if is_supported_audio_path(&path) {
+                audio_files.push(path);
+            } else if path.is_dir() {
+                folder_paths.push(path);
+            }
+        }
+        let summary = OpenJson {
+            opened: audio_files.len() + playlist_files.len() + folder_paths.len(),
+            audio: audio_files.len(),
+            playlists: playlist_files.len(),
+            folders: folder_paths.len(),
+        };
+
+        if self.loading {
+            self.pending_launch_paths.extend(playlist_files);
+            self.pending_launch_paths.extend(folder_paths);
+            self.pending_launch_paths.extend(audio_files);
+            return summary;
+        }
+
+        for pl_path in playlist_files {
+            self.request_import_playlist(pl_path);
+        }
+        if !folder_paths.is_empty() {
+            self.add_music_folders(folder_paths);
+        }
+        if !audio_files.is_empty() {
+            self.pending_launch_audio = audio_files;
+            self.try_resolve_launch_audio_with_rescan(false);
+        }
+        summary
+    }
+
     fn resolve_track_id_for_path(&self, path: &Path) -> Option<TrackId> {
         if let Some(tr) = self.tracks.iter().find(|t| t.path == path) {
             return Some(tr.id);
@@ -669,6 +744,14 @@ impl State {
     }
 
     fn try_resolve_launch_audio(&mut self, on_initial_load: bool) {
+        self.try_resolve_launch_audio_inner(on_initial_load, false);
+    }
+
+    fn try_resolve_launch_audio_with_rescan(&mut self, on_initial_load: bool) {
+        self.try_resolve_launch_audio_inner(on_initial_load, true);
+    }
+
+    fn try_resolve_launch_audio_inner(&mut self, on_initial_load: bool, request_rescan: bool) {
         if self.pending_launch_audio.is_empty() {
             return;
         }
@@ -691,7 +774,7 @@ impl State {
             return;
         }
 
-        if on_initial_load {
+        if on_initial_load || request_rescan {
             let mut missing_folders = Vec::new();
             for path in &unresolved {
                 if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty())
@@ -706,9 +789,13 @@ impl State {
                 self.add_music_folders(missing_folders);
                 return;
             }
-            // If all unresolved files are already under configured folders, the startup scan is
-            // already running on `wrenn-library` and will emit `ScanFinished` shortly.
-            if !self.music_folders.is_empty() {
+            if on_initial_load && !self.music_folders.is_empty() {
+                // If all unresolved files are already under configured folders, the startup scan is
+                // already running on `wrenn-library` and will emit `ScanFinished` shortly.
+                return;
+            }
+            if request_rescan && !self.music_folders.is_empty() {
+                self.intents.push(AppIntent::RescanRequested);
                 return;
             }
         } else if !self.pending_launch_wait_folders.is_empty()
@@ -1682,11 +1769,21 @@ impl State {
 
     /// Inserts `track_id` right after the currently playing track (or at the front if empty).
     pub fn play_next(&mut self, track_id: TrackId) {
+        self.play_next_tracks(&[track_id]);
+    }
+
+    /// Inserts `track_ids` in order immediately after the currently playing track.
+    pub fn play_next_tracks(&mut self, track_ids: &[TrackId]) {
+        if track_ids.is_empty() {
+            return;
+        }
         let insert_at = self.queue.current_index().map_or(0, |i| i + 1);
-        self.queue.play_next([track_id]);
-        let uid = self.alloc_queue_uid();
-        self.queue_uids
-            .insert(insert_at.min(self.queue_uids.len()), uid);
+        self.queue.play_next(track_ids.iter().copied());
+        let uids: Vec<u64> = (0..track_ids.len())
+            .map(|_| self.alloc_queue_uid())
+            .collect();
+        let pos = insert_at.min(self.queue_uids.len());
+        self.queue_uids.splice(pos..pos, uids);
         self.queue_version = self.queue_version.wrapping_add(1);
         self.push_set_next();
         self.mark_persist_dirty();
@@ -1694,12 +1791,30 @@ impl State {
 
     /// Appends `track_id` to the end of the queue.
     pub fn add_to_queue(&mut self, track_id: TrackId) {
-        self.queue.append([track_id]);
-        let uid = self.alloc_queue_uid();
-        self.queue_uids.push(uid);
+        self.add_tracks_to_queue(&[track_id]);
+    }
+
+    /// Appends `track_ids` to the end of the queue.
+    pub fn add_tracks_to_queue(&mut self, track_ids: &[TrackId]) {
+        if track_ids.is_empty() {
+            return;
+        }
+        self.queue.append(track_ids.iter().copied());
+        let uids: Vec<u64> = (0..track_ids.len())
+            .map(|_| self.alloc_queue_uid())
+            .collect();
+        self.queue_uids.extend(uids);
         self.queue_version = self.queue_version.wrapping_add(1);
         self.push_set_next();
         self.mark_persist_dirty();
+    }
+
+    /// Empties the play queue and stops playback.
+    pub fn clear_queue(&mut self) {
+        self.queue.clear();
+        self.queue_uids.clear();
+        self.queue_version = self.queue_version.wrapping_add(1);
+        self.stop_playback();
     }
 
     /// Jumps directly to the track at playback-order position `pos` and starts playing it.
@@ -1890,6 +2005,17 @@ impl State {
         self.mark_persist_dirty();
     }
 
+    /// Explicitly enables or disables shuffle on `Queue`.
+    pub fn set_shuffle(&mut self, enabled: bool) {
+        if self.queue.is_shuffled() == enabled {
+            return;
+        }
+        self.queue.set_shuffle(enabled);
+        self.queue_version = self.queue_version.wrapping_add(1);
+        self.push_set_next();
+        self.mark_persist_dirty();
+    }
+
     /// Cycles repeat mode: Off → All → One → Off.
     pub fn cycle_repeat(&mut self) {
         let next = match self.queue.repeat() {
@@ -1897,9 +2023,73 @@ impl State {
             Repeat::All => Repeat::One,
             Repeat::One => Repeat::Off,
         };
-        self.queue.set_repeat(next);
+        self.set_repeat(next);
+    }
+
+    /// Explicitly sets the repeat mode on `Queue`.
+    pub fn set_repeat(&mut self, repeat: Repeat) {
+        if self.queue.repeat() == repeat {
+            return;
+        }
+        self.queue.set_repeat(repeat);
         self.push_set_next();
         self.mark_persist_dirty();
+    }
+
+    /// Builds a JSON status snapshot for `wrenn status` and transport control commands.
+    pub fn status_json(&self) -> StatusJson {
+        let state = if self.current_track.is_none() {
+            PlaybackStateJson::Stopped
+        } else if self.playing {
+            PlaybackStateJson::Playing
+        } else {
+            PlaybackStateJson::Paused
+        };
+        let track = self.current_track.and_then(|id| {
+            let tr = self.track(id)?;
+            Some(TrackJson::from_track(tr, self.album_for_track(id)))
+        });
+        let queue_index = self.current_track.and_then(|_| self.queue.order_pos());
+        let scanning = self.scan_progress.map(|s| ScanProgressJson {
+            scanned: s.scanned,
+            total: s.total,
+        });
+        StatusJson {
+            state,
+            track,
+            position_ms: self.position_ms,
+            duration_ms: self.duration_ms,
+            volume: self.volume,
+            muted: self.muted,
+            shuffle: self.queue.is_shuffled(),
+            repeat: self.queue.repeat().into(),
+            queue_index,
+            queue_length: self.queue.len(),
+            scanning,
+        }
+    }
+
+    /// Builds a JSON snapshot of the active play queue in playback order for `wrenn queue`.
+    pub fn queue_json(&self) -> QueueJson {
+        let current_index = self.current_track.and_then(|_| self.queue.order_pos());
+        let entries: Vec<QueueEntryJson> = self
+            .queue
+            .playback_iter()
+            .enumerate()
+            .filter_map(|(i, tid)| {
+                let tr = self.track(tid)?;
+                Some(QueueEntryJson {
+                    position: i + 1,
+                    current: current_index == Some(i),
+                    track: TrackJson::from_track(tr, self.album_for_track(tid)),
+                })
+            })
+            .collect();
+        QueueJson {
+            current_index,
+            length: self.queue.len(),
+            entries,
+        }
     }
 
     /// Sets volume (`0..=100`) and unmutes when raising volume above zero.
@@ -2368,10 +2558,16 @@ impl State {
     pub fn poll_background(&mut self, now_s: f64, tx: &mut Tx) -> bool {
         let mut changed = false;
 
-        // 1. Drain background events from `wrenn-library`, `wrenn-audio-init`, and `wrenn-mpv`.
+        // 1. Drain background events from `wrenn-library`, `wrenn-audio-init`, `wrenn-mpv`,
+        // `wrenn-control`, and system media controls.
         let mut events = Vec::new();
         if let Some(backend) = &self.backend {
             while let Ok(ev) = backend.bg_rx.try_recv() {
+                events.push(ev);
+            }
+        }
+        if let Some(rx) = &self.control_bg_rx {
+            while let Ok(ev) = rx.try_recv() {
                 events.push(ev);
             }
         }
@@ -2493,6 +2689,11 @@ impl State {
                 }
                 BgEvent::MediaControl(ev) => {
                     if self.apply_media_control(ev, tx) {
+                        changed = true;
+                    }
+                }
+                BgEvent::Control { request, reply } => {
+                    if apply_control_command(self, request, reply, tx) {
                         changed = true;
                     }
                 }
@@ -2829,6 +3030,12 @@ impl State {
             self.persist_dirty = false;
             self.persist_due_at = None;
             backend.shutdown_and_join(QUIT_JOIN_TIMEOUT);
+        }
+        // Drop any standalone control receiver so in-flight requests wake before joining the
+        // control listener thread, then stop `wrenn-control` and remove the socket file.
+        self.control_bg_rx = None;
+        if let Some(mut server) = self.control_server.take() {
+            server.shutdown_and_join();
         }
         // Dropping `MediaControls` detaches from MPRIS and releases the bus name cleanly.
         self.media_controls = None;

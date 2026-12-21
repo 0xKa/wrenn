@@ -17,6 +17,7 @@ wrenn-core = { path = "../wrenn-core" }
 wrenn-platform = { path = "../wrenn-platform" }
 
 [dev-dependencies]
+serde_json.workspace = true
 tempfile.workspace = true
 
 [package.metadata.rune.dev]
