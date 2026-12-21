@@ -9,7 +9,9 @@ real desktop.
 ## The tools
 
 Debug builds always include Rune's headless flags. Release builds include them only with the
-`tooling` feature (`cargo build --release -p wrenn --features tooling`).
+`tooling` feature (`cargo build --release -p wrenn --features tooling`). Note that `--help`/`-h`
+print Wrenn's terminal CLI help (see `docs/cli.md`); Rune's headless tooling flags are documented
+below.
 
 | Task | Command |
 |---|---|

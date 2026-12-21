@@ -7,16 +7,19 @@ a window, audio backend, or D-Bus connection.
 
 ## Dispatch rule and GUI compatibility
 
-`crates/wrenn/src/main.rs` inspects `std::env::args()` at the very top of `main()`, before any Rune
-call:
+`crates/wrenn/src/main.rs` inspects `std::env::args_os()` (converted lossily so non-UTF-8 paths
+never panic) at the very top of `main()`, before any Rune call:
 
-- Scan arguments from left to right, skipping `--json`, `--data-dir <dir>`, and `--data-dir=<dir>`.
-- If the **first** remaining argument is one of the CLI command names (`help`, `search`, `tracks`,
-  `albums`, `artists`, `playlists`, `playlist`, `folders`, `folder`, `scan`) or `--help`/`-h`,
-  Wrenn dispatches to `wrenn_cli::run` and exits with its exit code.
-- **Everything else stays on the desktop GUI path unchanged**, including bare `wrenn`, file/folder
-  paths, `file://` URLs, `--version`/`-V`, `--data-dir <dir>` alone, and all Rune headless tooling
-  flags (`--snap`, `--scene`, `--tree`, `--script`, `--size`, `--settle`, `--list-scenes`).
+- If `--json` appears anywhere before `--`, dispatch to `wrenn_cli::run`.
+- Otherwise scan arguments from left to right, skipping `--data-dir <dir>` and `--data-dir=<dir>`.
+  Inspect the **first** remaining argument:
+  - `--help` or `-h`, any known CLI command name, or a plain word (no `/`, `\`, `.`, or `://`, and
+    not an existing path on disk) dispatches to `wrenn_cli::run` and exits with its exit code
+    (unknown plain words exit `2` instead of opening a window).
+  - **Everything else stays on the desktop GUI path unchanged**, including bare `wrenn`,
+    file/folder paths, `file://` URLs, `--version`/`-V`, `--data-dir <dir>` alone, `-- <arg>`, and
+    all Rune headless tooling flags (`--snap`, `--scene`, `--tree`, `--script`, `--size`,
+    `--settle`, `--list-scenes`).
 
 To open a file or directory whose name equals a CLI command, prefix it with `./` (or pass `--`):
 
@@ -97,19 +100,20 @@ wrenn playlist add <playlist> <track-id>...
 wrenn playlist remove <playlist> <position>
 wrenn playlist move <playlist> <from> <to>
 wrenn playlist import <file>
-wrenn playlist export <playlist> <file>
+wrenn playlist export <playlist> <file> [--force]
 ```
 
 - `<playlist>` accepts a numeric playlist ID or an exact case-insensitive name. If a numeric input
-  matches an existing playlist ID, that playlist is used; otherwise Wrenn matches by name. If a
-  name matches more than one playlist, the command fails with exit `1` and lists the matching IDs.
+  matches one playlist's ID and another playlist's name, or a name matches more than one playlist,
+  the command fails with exit `1` and lists all matching IDs.
 - `<position>`, `<from>`, and `<to>` are **1-based** positions matching the `#` column of
   `wrenn playlist show`.
 - `playlist add` validates every `<track-id>` before writing so invalid IDs never partially modify
   the playlist.
 - `playlist import` supports `.wrenn`, `.m3u`, and `.m3u8` via `wrenn_core::import_playlist_file`.
-- `playlist export` chooses M3U8 when `<file>` ends in `.m3u` or `.m3u8`, and `.wrenn` otherwise
-  (`wrenn_core::export_playlist_file`).
+- `playlist export` accepts `.wrenn`, `.m3u`, or `.m3u8` (exiting `2` for other extensions),
+  refuses to overwrite an existing file unless `--force` is passed, and writes atomically via a
+  temporary file in the target directory followed by rename.
 
 ### Music folders and scanning
 
@@ -255,16 +259,16 @@ Array of track objects:
 ### `playlist add`, `playlist remove`, `playlist move`
 
 ```json
-{"playlist_id": 1, "name": "Late Night", "added": 2, "track_count": 5}
-{"playlist_id": 1, "name": "Late Night", "removed_position": 2, "track_count": 4}
-{"playlist_id": 1, "name": "Late Night", "from": 3, "to": 1, "track_count": 4}
+{"id": 1, "name": "Late Night", "added": 2, "track_count": 5}
+{"id": 1, "name": "Late Night", "removed_position": 2, "track_count": 4}
+{"id": 1, "name": "Late Night", "from": 3, "to": 1, "track_count": 4}
 ```
 
 ### `playlist import`
 
 ```json
 {
-  "playlist_id": 2,
+  "id": 2,
   "name": "Late Night",
   "total_tracks": 10,
   "matched": 8,
@@ -283,7 +287,7 @@ Array of track objects:
 
 ```json
 {
-  "playlist_id": 1,
+  "id": 1,
   "name": "Late Night",
   "path": "/tmp/late-night.wrenn",
   "format": "wrenn"

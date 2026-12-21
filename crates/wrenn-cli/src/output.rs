@@ -215,10 +215,10 @@ pub struct PlaylistEntryJson {
     pub path: String,
 }
 
-impl From<&PlaylistEntry> for PlaylistEntryJson {
-    fn from(entry: &PlaylistEntry) -> Self {
+impl PlaylistEntryJson {
+    pub fn from_entry(position: usize, entry: &PlaylistEntry) -> Self {
         Self {
-            position: entry.position as usize + 1,
+            position,
             track_id: entry.track_id.map(|id| id.0),
             missing: entry.is_missing(),
             title: entry.title.clone(),
@@ -249,7 +249,7 @@ pub struct PlaylistDeletedJson {
 
 #[derive(Debug, Serialize)]
 pub struct PlaylistAddJson {
-    pub playlist_id: i64,
+    pub id: i64,
     pub name: String,
     pub added: usize,
     pub track_count: usize,
@@ -257,7 +257,7 @@ pub struct PlaylistAddJson {
 
 #[derive(Debug, Serialize)]
 pub struct PlaylistRemoveJson {
-    pub playlist_id: i64,
+    pub id: i64,
     pub name: String,
     pub removed_position: usize,
     pub track_count: usize,
@@ -265,7 +265,7 @@ pub struct PlaylistRemoveJson {
 
 #[derive(Debug, Serialize)]
 pub struct PlaylistMoveJson {
-    pub playlist_id: i64,
+    pub id: i64,
     pub name: String,
     pub from: usize,
     pub to: usize,
@@ -283,7 +283,7 @@ pub struct MatchCountsJson {
 
 #[derive(Debug, Serialize)]
 pub struct PlaylistImportJson {
-    pub playlist_id: i64,
+    pub id: i64,
     pub name: String,
     pub total_tracks: usize,
     pub matched: usize,
@@ -294,7 +294,7 @@ pub struct PlaylistImportJson {
 impl From<&ImportReport> for PlaylistImportJson {
     fn from(report: &ImportReport) -> Self {
         Self {
-            playlist_id: report.playlist_id.0,
+            id: report.playlist_id.0,
             name: report.name.clone(),
             total_tracks: report.total_tracks(),
             matched: report.matched_by.total(),
@@ -312,7 +312,7 @@ impl From<&ImportReport> for PlaylistImportJson {
 
 #[derive(Debug, Serialize)]
 pub struct PlaylistExportJson {
-    pub playlist_id: i64,
+    pub id: i64,
     pub name: String,
     pub path: String,
     pub format: String,
@@ -482,9 +482,10 @@ pub fn write_playlist_show_human(
     ];
     let rows: Vec<Vec<String>> = entries
         .iter()
-        .map(|e| {
+        .enumerate()
+        .map(|(i, e)| {
             vec![
-                (e.position as usize + 1).to_string(),
+                (i + 1).to_string(),
                 e.track_id
                     .map_or_else(|| "missing".to_owned(), |id| id.to_string()),
                 e.title.clone(),

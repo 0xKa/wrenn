@@ -52,7 +52,7 @@ pub fn text(topic: HelpTopic) -> &'static str {
                remove <playlist> <position>         Remove entry at 1-based position\n  \
                move <playlist> <from> <to>          Move entry between 1-based positions\n  \
                import <file>                        Import a .wrenn, .m3u, or .m3u8 file\n  \
-               export <playlist> <file>             Export to .wrenn or .m3u8 (by extension)\n"
+               export <playlist> <file> [--force]   Export to .wrenn, .m3u, or .m3u8\n"
         }
         HelpTopic::PlaylistShow => {
             "Usage: wrenn playlist show <playlist> [GLOBAL OPTIONS]\n\n\
@@ -88,9 +88,9 @@ pub fn text(topic: HelpTopic) -> &'static str {
              against the library.\n"
         }
         HelpTopic::PlaylistExport => {
-            "Usage: wrenn playlist export <playlist> <file> [GLOBAL OPTIONS]\n\n\
-             Export a playlist to <file>. Uses M3U8 when the extension is .m3u or\n\
-             .m3u8, and Wrenn's .wrenn format otherwise.\n"
+            "Usage: wrenn playlist export <playlist> <file> [--force] [GLOBAL OPTIONS]\n\n\
+             Export a playlist to <file> (.wrenn, .m3u, or .m3u8). Refuses to\n\
+             overwrite an existing file unless --force is passed.\n"
         }
         HelpTopic::Folders => {
             "Usage: wrenn folders [GLOBAL OPTIONS]\n\n\

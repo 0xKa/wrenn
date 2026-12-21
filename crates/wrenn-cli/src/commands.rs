@@ -2,16 +2,17 @@
 
 use std::cmp::Ordering;
 use std::collections::HashMap;
-use std::fs;
+use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering};
 use std::time::{Duration, Instant};
 
 use wrenn_core::{
-    AlbumId, DataPaths, Error as CoreError, Library, NewPlaylistEntry, Playlist, PlaylistId,
-    ScanReport, SearchIndex, Track, TrackId, cmp_ignore_case, export_playlist_file,
-    import_playlist_file, resolve_absolute_path, scan_cancellable,
+    AlbumId, DataPaths, Error as CoreError, Library, M3uPathMode, NewPlaylistEntry, Playlist,
+    PlaylistId, ScanReport, SearchIndex, Track, TrackId, build_wrenn_playlist, cmp_ignore_case,
+    export_m3u8_with_tracks, import_playlist_file, resolve_absolute_path, scan_cancellable,
+    serialize_wrenn,
 };
 
 use crate::args::{Command, GlobalOptions, ParsedCli};
@@ -62,54 +63,97 @@ pub fn execute(
     stderr: &mut dyn Write,
     cancel: &AtomicBool,
 ) -> Result<(), CliError> {
-    if let Command::Help(topic) = parsed.command {
-        write!(stdout, "{}", help::text(topic))?;
-        return Ok(());
-    }
-
     let paths = resolve_data_paths(&parsed.global);
-    let mut lib = Library::open(&paths.db_path)?;
     let json = parsed.global.json;
 
     match &parsed.command {
-        Command::Help(_) => unreachable!(),
-        Command::Search { query, limit } => cmd_search(&lib, query, *limit, json, stdout),
+        Command::Help(topic) => {
+            write!(stdout, "{}", help::text(*topic))?;
+            Ok(())
+        }
+        Command::Search { query, limit } => {
+            let lib = Library::open(&paths.db_path)?;
+            cmd_search(&lib, query, *limit, json, stdout)
+        }
         Command::Tracks {
             album_id,
             artist,
             limit,
-        } => cmd_tracks(&lib, *album_id, artist.as_deref(), *limit, json, stdout),
-        Command::Albums => cmd_albums(&lib, json, stdout),
-        Command::Artists => cmd_artists(&lib, json, stdout),
-        Command::Playlists => cmd_playlists(&lib, json, stdout),
-        Command::PlaylistShow { playlist } => cmd_playlist_show(&lib, playlist, json, stdout),
-        Command::PlaylistCreate { name } => cmd_playlist_create(&mut lib, name, json, stdout),
+        } => {
+            let lib = Library::open(&paths.db_path)?;
+            cmd_tracks(&lib, *album_id, artist.as_deref(), *limit, json, stdout)
+        }
+        Command::Albums => {
+            let lib = Library::open(&paths.db_path)?;
+            cmd_albums(&lib, json, stdout)
+        }
+        Command::Artists => {
+            let lib = Library::open(&paths.db_path)?;
+            cmd_artists(&lib, json, stdout)
+        }
+        Command::Playlists => {
+            let lib = Library::open(&paths.db_path)?;
+            cmd_playlists(&lib, json, stdout)
+        }
+        Command::PlaylistShow { playlist } => {
+            let lib = Library::open(&paths.db_path)?;
+            cmd_playlist_show(&lib, playlist, json, stdout)
+        }
+        Command::PlaylistCreate { name } => {
+            let mut lib = Library::open(&paths.db_path)?;
+            cmd_playlist_create(&mut lib, name, json, stdout)
+        }
         Command::PlaylistRename { playlist, new_name } => {
+            let mut lib = Library::open(&paths.db_path)?;
             cmd_playlist_rename(&mut lib, playlist, new_name, json, stdout)
         }
         Command::PlaylistDelete { playlist } => {
+            let mut lib = Library::open(&paths.db_path)?;
             cmd_playlist_delete(&mut lib, playlist, json, stdout)
         }
         Command::PlaylistAdd {
             playlist,
             track_ids,
-        } => cmd_playlist_add(&mut lib, playlist, track_ids, json, stdout),
+        } => {
+            let mut lib = Library::open(&paths.db_path)?;
+            cmd_playlist_add(&mut lib, playlist, track_ids, json, stdout)
+        }
         Command::PlaylistRemove { playlist, position } => {
+            let mut lib = Library::open(&paths.db_path)?;
             cmd_playlist_remove(&mut lib, playlist, *position, json, stdout)
         }
         Command::PlaylistMove { playlist, from, to } => {
+            let mut lib = Library::open(&paths.db_path)?;
             cmd_playlist_move(&mut lib, playlist, *from, *to, json, stdout)
         }
-        Command::PlaylistImport { file } => cmd_playlist_import(&mut lib, file, json, stdout),
-        Command::PlaylistExport { playlist, file } => {
-            cmd_playlist_export(&lib, playlist, file, json, stdout)
+        Command::PlaylistImport { file } => {
+            let mut lib = Library::open(&paths.db_path)?;
+            cmd_playlist_import(&mut lib, file, json, stdout)
         }
-        Command::Folders => cmd_folders(&lib, json, stdout),
+        Command::PlaylistExport {
+            playlist,
+            file,
+            force,
+        } => {
+            let lib = Library::open(&paths.db_path)?;
+            cmd_playlist_export(&lib, playlist, file, *force, json, stdout)
+        }
+        Command::Folders => {
+            let lib = Library::open(&paths.db_path)?;
+            cmd_folders(&lib, json, stdout)
+        }
         Command::FolderAdd { dir } => {
+            let mut lib = Library::open(&paths.db_path)?;
             cmd_folder_add(&mut lib, &paths, dir, json, stdout, stderr, cancel)
         }
-        Command::FolderRemove { dir } => cmd_folder_remove(&mut lib, dir, json, stdout),
-        Command::Scan => cmd_scan(&mut lib, &paths, json, stdout, stderr, cancel),
+        Command::FolderRemove { dir } => {
+            let mut lib = Library::open(&paths.db_path)?;
+            cmd_folder_remove(&mut lib, dir, json, stdout)
+        }
+        Command::Scan => {
+            let mut lib = Library::open(&paths.db_path)?;
+            cmd_scan(&mut lib, &paths, json, stdout, stderr, cancel)
+        }
     }
 }
 
@@ -146,35 +190,44 @@ fn tracks_to_json(lib: &Library, tracks: &[Track]) -> Result<Vec<TrackJson>, Cli
         .collect())
 }
 
-/// Resolves `<playlist>` by numeric ID or exact case-insensitive name.
+/// Resolves `<playlist>` in `playlists` by numeric ID or exact case-insensitive name.
 ///
-/// If a name matches more than one playlist, returns an error listing all matching IDs.
-fn resolve_playlist(lib: &Library, spec: &str) -> Result<Playlist, CliError> {
-    let playlists = lib.playlists()?;
-    if let Ok(id) = spec.parse::<i64>()
-        && let Some(found) = playlists.iter().find(|p| p.id == PlaylistId(id))
-    {
-        return Ok(found.clone());
-    }
-
+/// If a numeric value matches one playlist's ID and another playlist's name (or a name matches
+/// multiple playlists), returns an error listing all matching IDs.
+pub fn resolve_playlist_in<'a>(
+    playlists: &'a [Playlist],
+    spec: &str,
+) -> Result<&'a Playlist, String> {
+    let parsed_id = spec.parse::<i64>().ok().map(PlaylistId);
     let mut matches: Vec<&Playlist> = playlists
         .iter()
-        .filter(|p| cmp_ignore_case(&p.name, spec) == Ordering::Equal)
+        .filter(|p| {
+            parsed_id.is_some_and(|id| p.id == id)
+                || cmp_ignore_case(&p.name, spec) == Ordering::Equal
+        })
         .collect();
     matches.sort_by_key(|p| p.id.0);
+    matches.dedup_by_key(|p| p.id);
 
     match matches.as_slice() {
-        [] => Err(CliError::runtime(format!("playlist not found: {spec}"))),
-        [only] => Ok((*only).clone()),
+        [] => Err(format!("playlist not found: {spec}")),
+        [only] => Ok(*only),
         many => {
             let ids: Vec<String> = many.iter().map(|p| p.id.to_string()).collect();
-            Err(CliError::runtime(format!(
-                "ambiguous playlist name {:?}; matching ids: {} (use a numeric id)",
+            Err(format!(
+                "ambiguous playlist {:?}; matching ids: {}",
                 spec,
                 ids.join(", ")
-            )))
+            ))
         }
     }
+}
+
+fn resolve_playlist(lib: &Library, spec: &str) -> Result<Playlist, CliError> {
+    let playlists = lib.playlists()?;
+    resolve_playlist_in(&playlists, spec)
+        .cloned()
+        .map_err(CliError::runtime)
 }
 
 fn find_playlist_by_id(lib: &Library, id: PlaylistId) -> Result<Playlist, CliError> {
@@ -305,7 +358,11 @@ fn cmd_playlist_show(
             track_count: entries.len() as u32,
             created_at: playlist.created_at,
             updated_at: playlist.updated_at,
-            entries: entries.iter().map(PlaylistEntryJson::from).collect(),
+            entries: entries
+                .iter()
+                .enumerate()
+                .map(|(i, e)| PlaylistEntryJson::from_entry(i + 1, e))
+                .collect(),
         };
         write_json(stdout, &payload)?;
     } else {
@@ -398,7 +455,7 @@ fn cmd_playlist_add(
         write_json(
             stdout,
             &PlaylistAddJson {
-                playlist_id: pl.id.0,
+                id: pl.id.0,
                 name: pl.name,
                 added: entries.len(),
                 track_count,
@@ -441,7 +498,7 @@ fn cmd_playlist_remove(
         write_json(
             stdout,
             &PlaylistRemoveJson {
-                playlist_id: pl.id.0,
+                id: pl.id.0,
                 name: pl.name,
                 removed_position: position,
                 track_count,
@@ -483,7 +540,7 @@ fn cmd_playlist_move(
         write_json(
             stdout,
             &PlaylistMoveJson {
-                playlist_id: pl.id.0,
+                id: pl.id.0,
                 name: pl.name,
                 from,
                 to,
@@ -507,7 +564,8 @@ fn cmd_playlist_import(
     stdout: &mut dyn Write,
 ) -> Result<(), CliError> {
     let abs = abs_path(file);
-    let report = import_playlist_file(lib, &abs)?;
+    let report = import_playlist_file(lib, &abs)
+        .map_err(|err| CliError::runtime(format!("couldn't import {}: {err}", abs.display())))?;
     if json {
         write_json(stdout, &PlaylistImportJson::from(&report))?;
     } else {
@@ -527,26 +585,44 @@ fn cmd_playlist_export(
     lib: &Library,
     spec: &str,
     file: &Path,
+    force: bool,
     json: bool,
     stdout: &mut dyn Write,
 ) -> Result<(), CliError> {
     let pl = resolve_playlist(lib, spec)?;
     let abs = abs_path(file);
-    export_playlist_file(lib, pl.id, &abs)?;
-    let format = if abs
+    if !force && abs.exists() {
+        return Err(CliError::runtime(format!(
+            "file already exists: {} (pass --force to overwrite)",
+            abs.display()
+        )));
+    }
+
+    let is_m3u = abs
         .extension()
         .and_then(|e| e.to_str())
-        .is_some_and(|e| e.eq_ignore_ascii_case("m3u") || e.eq_ignore_ascii_case("m3u8"))
-    {
-        "m3u8"
+        .is_some_and(|e| e.eq_ignore_ascii_case("m3u") || e.eq_ignore_ascii_case("m3u8"));
+    let entries = lib.playlist_entries(pl.id)?;
+    let tracks = lib.all_tracks()?;
+    let (format, content) = if is_m3u {
+        (
+            "m3u8",
+            export_m3u8_with_tracks(&entries, &tracks, &M3uPathMode::Absolute),
+        )
     } else {
-        "wrenn"
+        let folders = lib.music_folders()?;
+        let doc = build_wrenn_playlist(&pl, &entries, &tracks, &folders);
+        ("wrenn", serialize_wrenn(&doc)?)
     };
+
+    write_file_atomic(&abs, content.as_bytes())
+        .map_err(|err| CliError::runtime(format!("couldn't write {}: {err}", abs.display())))?;
+
     if json {
         write_json(
             stdout,
             &PlaylistExportJson {
-                playlist_id: pl.id.0,
+                id: pl.id.0,
                 name: pl.name,
                 path: path_string(&abs),
                 format: format.to_owned(),
@@ -562,6 +638,61 @@ fn cmd_playlist_export(
         )?;
     }
     Ok(())
+}
+
+static ATOMIC_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn write_file_atomic(dest: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let parent = dest
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent)?;
+
+    let pid = std::process::id();
+    let mut tmp_path = None;
+    let mut file = None;
+    for _ in 0..64 {
+        let seq = ATOMIC_TMP_COUNTER.fetch_add(1, AtomicOrdering::Relaxed);
+        let candidate = parent.join(format!(".wrenn-export-{pid}-{seq}.tmp"));
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(f) => {
+                tmp_path = Some(candidate);
+                file = Some(f);
+                break;
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err),
+        }
+    }
+
+    let Some(tmp_path) = tmp_path else {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "failed to allocate temporary export file",
+        ));
+    };
+    let Some(mut file) = file else {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(std::io::Error::other("missing temporary export file"));
+    };
+
+    let write_res = (|| -> std::io::Result<()> {
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&tmp_path, dest)?;
+        Ok(())
+    })();
+
+    if write_res.is_err() {
+        let _ = fs::remove_file(&tmp_path);
+    }
+    write_res
 }
 
 fn cmd_folders(lib: &Library, json: bool, stdout: &mut dyn Write) -> Result<(), CliError> {
@@ -600,6 +731,9 @@ fn cmd_folder_add(
     let folders = lib.music_folders()?;
     let report = run_scan_with_progress(&folders, lib, &paths.covers_dir, stderr, cancel)?;
     if report.cancelled {
+        if newly_added {
+            let _ = lib.remove_folder(&abs);
+        }
         return Err(CliError::runtime("scan cancelled"));
     }
 

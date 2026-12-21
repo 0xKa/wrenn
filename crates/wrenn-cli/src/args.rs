@@ -104,6 +104,7 @@ pub enum Command {
     PlaylistExport {
         playlist: String,
         file: PathBuf,
+        force: bool,
     },
     Folders,
     FolderAdd {
@@ -140,28 +141,67 @@ pub struct ParseError {
 /// Returns `true` when `args` (excluding `argv[0]`) should be handled by `wrenn-cli` instead of
 /// launching the Rune desktop application.
 ///
-/// Rule: if the first argument that isn't `--data-dir <dir>`, `--data-dir=<dir>`, or `--json` is
-/// one of [`CLI_COMMANDS`] or `--help`/`-h`, dispatch to the CLI. Everything else (bare `wrenn`,
-/// paths, `file://` URLs, `--version`/`-V`, Rune tooling flags like `--snap`/`--scene`/`--tree`)
-/// stays on the GUI path unchanged.
+/// Rule:
+/// - Dispatch to the CLI if `--json` appears anywhere before `--`.
+/// - Otherwise scan from left to right, skipping `--data-dir <dir>` and `--data-dir=<dir>`.
+///   Inspect the first remaining argument:
+///   - `--help` or `-h` -> CLI
+///   - Any other `-...` flag (including `--`, `--version`, `-V`, and Rune tooling flags such as
+///     `--snap`, `--scene`, `--tree`, `--script`, `--size`, `--settle`, `--list-scenes`) -> GUI
+///   - A known CLI command name in [`CLI_COMMANDS`] -> CLI
+///   - A plain word (no `/`, `\`, `.`, or `://`, and not an existing path) -> CLI (so mistyped
+///     commands exit `2` instead of opening a GUI window)
+///   - Anything else (bare `wrenn`, file/folder paths, `file://` URLs) -> GUI
 pub fn should_dispatch_cli(args: &[String]) -> bool {
+    should_dispatch_cli_with_exists(args, |p| std::path::Path::new(p).exists())
+}
+
+fn should_dispatch_cli_with_exists(args: &[String], path_exists: impl Fn(&str) -> bool) -> bool {
+    if has_json_flag(args) {
+        return true;
+    }
+
     let mut i = 0;
     while i < args.len() {
         let arg = args[i].as_str();
-        if arg == "--json" || arg.starts_with("--data-dir=") {
+        if arg.starts_with("--data-dir=") {
             i += 1;
             continue;
         }
         if arg == "--data-dir" {
-            i += 2;
+            if args
+                .get(i + 1)
+                .is_some_and(|v| !v.is_empty() && !v.starts_with("--"))
+            {
+                i += 2;
+            } else {
+                i += 1;
+            }
             continue;
         }
         if arg == "--" {
             return false;
         }
-        return arg == "--help" || arg == "-h" || CLI_COMMANDS.contains(&arg);
+        if arg == "--help" || arg == "-h" {
+            return true;
+        }
+        if arg.starts_with('-') {
+            return false;
+        }
+        if CLI_COMMANDS.contains(&arg) {
+            return true;
+        }
+        return is_plain_word(arg) && !path_exists(arg);
     }
     false
+}
+
+fn is_plain_word(arg: &str) -> bool {
+    !arg.is_empty()
+        && !arg.contains('/')
+        && !arg.contains('\\')
+        && !arg.contains('.')
+        && !arg.contains("://")
 }
 
 /// Parses CLI arguments (`argv[1..]`) into global options and a [`Command`].
@@ -185,6 +225,12 @@ pub fn parse(args: &[String]) -> Result<ParsedCli, ParseError> {
     }
 
     let Some(cmd) = args.get(idx).map(String::as_str) else {
+        if global.json || idx > 0 {
+            return Err(ParseError {
+                message: "missing command (run `wrenn help` for usage)".to_owned(),
+                json: global.json || json_hint,
+            });
+        }
         return Ok(ParsedCli {
             global,
             command: Command::Help(HelpTopic::Top),
@@ -246,17 +292,21 @@ fn consume_global_opt(
     if arg == "--data-dir" {
         let val = args
             .get(*idx + 1)
-            .filter(|v| !v.is_empty())
+            .filter(|v| !v.is_empty() && !v.starts_with("--"))
             .ok_or_else(|| "missing directory value for --data-dir".to_owned())?;
-        global.data_dir = Some(PathBuf::from(val));
+        if global.data_dir.is_none() {
+            global.data_dir = Some(PathBuf::from(val));
+        }
         *idx += 2;
         return Ok(true);
     }
     if let Some(rest) = arg.strip_prefix("--data-dir=") {
-        if rest.is_empty() {
+        if rest.is_empty() || rest.starts_with("--") {
             return Err("missing directory value for --data-dir".to_owned());
         }
-        global.data_dir = Some(PathBuf::from(rest));
+        if global.data_dir.is_none() {
+            global.data_dir = Some(PathBuf::from(rest));
+        }
         *idx += 1;
         return Ok(true);
     }
@@ -519,7 +569,8 @@ fn parse_playlist(args: &[String], global: &mut GlobalOptions) -> Result<Command
             })
         }
         "remove" => {
-            let Some(pos) = collect_positionals(rest, global, HelpTopic::PlaylistRemove)? else {
+            let Some(pos) = collect_positionals_allow_neg(rest, global, HelpTopic::PlaylistRemove)?
+            else {
                 return Ok(Command::Help(HelpTopic::PlaylistRemove));
             };
             let [playlist, raw_pos] =
@@ -528,7 +579,8 @@ fn parse_playlist(args: &[String], global: &mut GlobalOptions) -> Result<Command
             Ok(Command::PlaylistRemove { playlist, position })
         }
         "move" => {
-            let Some(pos) = collect_positionals(rest, global, HelpTopic::PlaylistMove)? else {
+            let Some(pos) = collect_positionals_allow_neg(rest, global, HelpTopic::PlaylistMove)?
+            else {
                 return Ok(Command::Help(HelpTopic::PlaylistMove));
             };
             let [playlist, raw_from, raw_to] =
@@ -547,13 +599,44 @@ fn parse_playlist(args: &[String], global: &mut GlobalOptions) -> Result<Command
             })
         }
         "export" => {
-            let Some(pos) = collect_positionals(rest, global, HelpTopic::PlaylistExport)? else {
-                return Ok(Command::Help(HelpTopic::PlaylistExport));
-            };
-            let [playlist, file] = exact_args(pos, "wrenn playlist export <playlist> <file>")?;
+            let mut force = false;
+            let mut pos = Vec::new();
+            let mut i = 0;
+            let mut after_dd = false;
+            while i < rest.len() {
+                let arg = rest[i].as_str();
+                if !after_dd {
+                    if arg == "--" {
+                        after_dd = true;
+                        i += 1;
+                        continue;
+                    }
+                    if is_help_flag(arg) {
+                        return Ok(Command::Help(HelpTopic::PlaylistExport));
+                    }
+                    if consume_global_opt(rest, &mut i, global)? {
+                        continue;
+                    }
+                    if arg == "--force" {
+                        force = true;
+                        i += 1;
+                        continue;
+                    }
+                    if arg.starts_with('-') {
+                        return Err(format!("unknown option: {arg}"));
+                    }
+                }
+                pos.push(arg.to_owned());
+                i += 1;
+            }
+            let [playlist, file] =
+                exact_args(pos, "wrenn playlist export <playlist> <file> [--force]")?;
+            let file_path = PathBuf::from(file);
+            validate_export_extension(&file_path)?;
             Ok(Command::PlaylistExport {
                 playlist,
-                file: PathBuf::from(file),
+                file: file_path,
+                force,
             })
         }
         other => Err(format!(
@@ -610,7 +693,26 @@ fn parse_folder(args: &[String], global: &mut GlobalOptions) -> Result<Command, 
 fn collect_positionals(
     args: &[String],
     global: &mut GlobalOptions,
+    topic: HelpTopic,
+) -> Result<Option<Vec<String>>, String> {
+    collect_positionals_inner(args, global, topic, false)
+}
+
+/// Same as [`collect_positionals`], but treats negative numbers (`-1`, `-10`, etc.) as positional
+/// values rather than unknown options so position/seek/volume parsers can validate them directly.
+fn collect_positionals_allow_neg(
+    args: &[String],
+    global: &mut GlobalOptions,
+    topic: HelpTopic,
+) -> Result<Option<Vec<String>>, String> {
+    collect_positionals_inner(args, global, topic, true)
+}
+
+fn collect_positionals_inner(
+    args: &[String],
+    global: &mut GlobalOptions,
     _topic: HelpTopic,
+    allow_negative_numbers: bool,
 ) -> Result<Option<Vec<String>>, String> {
     let mut pos = Vec::new();
     let mut idx = 0;
@@ -630,7 +732,7 @@ fn collect_positionals(
             if consume_global_opt(args, &mut idx, global)? {
                 continue;
             }
-            if arg.starts_with('-') {
+            if arg.starts_with('-') && !(allow_negative_numbers && is_negative_number_arg(arg)) {
                 return Err(format!("unknown option: {arg}"));
             }
         }
@@ -638,6 +740,24 @@ fn collect_positionals(
         idx += 1;
     }
     Ok(Some(pos))
+}
+
+fn is_negative_number_arg(arg: &str) -> bool {
+    arg.starts_with('-') && arg.as_bytes().get(1).is_some_and(u8::is_ascii_digit)
+}
+
+fn validate_export_extension(path: &std::path::Path) -> Result<(), String> {
+    let valid = path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+        e.eq_ignore_ascii_case("wrenn")
+            || e.eq_ignore_ascii_case("m3u")
+            || e.eq_ignore_ascii_case("m3u8")
+    });
+    if !valid {
+        return Err(
+            "unsupported export file extension (expected .wrenn, .m3u, or .m3u8)".to_owned(),
+        );
+    }
+    Ok(())
 }
 
 fn exact_args<const N: usize>(pos: Vec<String>, usage: &str) -> Result<[String; N], String> {
@@ -676,6 +796,16 @@ fn parse_i64(raw: &str, label: &str) -> Result<i64, String> {
 }
 
 fn parse_one_based_pos(raw: &str, label: &str) -> Result<usize, String> {
+    if let Ok(signed) = raw.parse::<i64>() {
+        if signed <= 0 {
+            return Err(format!(
+                "{label} must be 1 or greater (positions are 1-based)"
+            ));
+        }
+        return usize::try_from(signed).map_err(|_| {
+            format!("invalid value for {label}: {raw:?} (expected a 1-based positive integer)")
+        });
+    }
     let n = raw.parse::<usize>().map_err(|_| {
         format!("invalid value for {label}: {raw:?} (expected a 1-based positive integer)")
     })?;
@@ -736,6 +866,14 @@ mod tests {
             "playlists"
         ])));
         assert!(!should_dispatch_cli(&s(&["--list-scenes"])));
+        assert!(!should_dispatch_cli(&s(&["--scene", "search"])));
+        assert!(!should_dispatch_cli(&s(&["--size", "900x600"])));
+        assert!(!should_dispatch_cli(&s(&["--script", "f.json"])));
+        assert!(!should_dispatch_cli(&s(&[
+            "--data-dir",
+            "/tmp/x",
+            "song.flac"
+        ])));
         assert!(!should_dispatch_cli(&s(&[
             "--data-dir",
             "/tmp/x",
@@ -744,11 +882,19 @@ mod tests {
             "--settle"
         ])));
         assert!(!should_dispatch_cli(&s(&["--", "search"])));
+        assert!(!should_dispatch_cli(&s(&["--", "--json"])));
+        // An existing plain-word path stays on the GUI path.
+        assert!(!should_dispatch_cli_with_exists(&s(&["Music"]), |p| p == "Music"));
+        // A known CLI command still dispatches to CLI even if a same-named path exists.
+        assert!(should_dispatch_cli_with_exists(&s(&["search"]), |p| p == "search"));
 
-        // CLI invocations
+        // CLI invocations (including `--json` and mistyped plain-word commands)
         assert!(should_dispatch_cli(&s(&["help"])));
         assert!(should_dispatch_cli(&s(&["--help"])));
         assert!(should_dispatch_cli(&s(&["-h"])));
+        assert!(should_dispatch_cli(&s(&["--json"])));
+        assert!(should_dispatch_cli(&s(&["--json", "bogus"])));
+        assert!(should_dispatch_cli(&s(&["serach", "foo"])));
         assert!(should_dispatch_cli(&s(&["search", "harbor"])));
         assert!(should_dispatch_cli(&s(&["--json", "albums"])));
         assert!(should_dispatch_cli(&s(&["--data-dir", "/tmp/x", "tracks"])));
@@ -808,12 +954,67 @@ mod tests {
                 to: 1,
             }
         );
+
+        // Repeated `--data-dir` keeps the first one (matching the GUI path).
+        let repeated = parse(&s(&[
+            "--data-dir",
+            "/tmp/first",
+            "--data-dir",
+            "/tmp/second",
+            "albums",
+        ]))
+        .unwrap();
+        assert_eq!(repeated.global.data_dir, Some(PathBuf::from("/tmp/first")));
+
+        // `--data-dir` rejects values starting with `--`.
+        let flag_val = parse(&s(&["--data-dir", "--json", "albums"])).unwrap_err();
+        assert!(flag_val.message.contains("--data-dir"));
+        let flag_eq = parse(&s(&["--data-dir=--other", "albums"])).unwrap_err();
+        assert!(flag_eq.message.contains("--data-dir"));
     }
 
     #[test]
-    fn rejects_zero_position_and_preserves_json_flag_on_parse_error() {
+    fn rejects_zero_and_negative_positions_and_preserves_json_flag() {
         let err = parse(&s(&["playlist", "remove", "1", "0", "--json"])).unwrap_err();
         assert!(err.json);
         assert!(err.message.contains("1-based"));
+
+        let neg = parse(&s(&["playlist", "remove", "1", "-1", "--json"])).unwrap_err();
+        assert!(neg.json);
+        assert!(neg.message.contains("1-based"), "msg={}", neg.message);
+
+        let neg_move = parse(&s(&["playlist", "move", "1", "-2", "1"])).unwrap_err();
+        assert!(
+            neg_move.message.contains("1-based"),
+            "msg={}",
+            neg_move.message
+        );
+
+        let bare_json = parse(&s(&["--json"])).unwrap_err();
+        assert!(bare_json.json);
+        assert!(bare_json.message.contains("missing command"));
+    }
+
+    #[test]
+    fn validates_playlist_export_extensions_and_force_flag() {
+        let ok = parse(&s(&[
+            "playlist",
+            "export",
+            "Mix",
+            "/tmp/out.WRENN",
+            "--force",
+        ]))
+        .unwrap();
+        assert_eq!(
+            ok.command,
+            Command::PlaylistExport {
+                playlist: "Mix".to_owned(),
+                file: PathBuf::from("/tmp/out.WRENN"),
+                force: true,
+            }
+        );
+
+        let bad = parse(&s(&["playlist", "export", "Mix", "/tmp/out.txt"])).unwrap_err();
+        assert!(bad.message.contains(".wrenn"));
     }
 }

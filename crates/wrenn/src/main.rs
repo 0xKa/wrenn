@@ -77,8 +77,14 @@ fn app_spec() -> AppSpec<State> {
     }
 }
 
+fn collect_lossy_args(args: impl IntoIterator<Item = std::ffi::OsString>) -> Vec<String> {
+    args.into_iter()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect()
+}
+
 fn main() {
-    let raw_args: Vec<String> = std::env::args().skip(1).collect();
+    let raw_args = collect_lossy_args(std::env::args_os().skip(1));
     if wrenn_cli::should_dispatch_cli(&raw_args) {
         std::process::exit(wrenn_cli::run(&raw_args));
     }
@@ -2835,8 +2841,11 @@ mod tests {
                 "tmp/p.png",
             ],
             &["--tree", "tmp/tree.json", "--scene", "albums"],
+            &["--scene", "search"],
+            &["--size", "900x600"],
             &["--script", "crates/wrenn/scripts/search-and-play.json"],
             &["--list-scenes"],
+            &["--", "search"],
         ] {
             assert!(
                 !wrenn_cli::should_dispatch_cli(&args(gui_args)),
@@ -2844,11 +2853,14 @@ mod tests {
             );
         }
 
-        // CLI commands dispatch directly to `wrenn-cli`.
+        // CLI commands (including `--json` and mistyped plain words) dispatch directly to `wrenn-cli`.
         for cli_args in [
             &["help"][..],
             &["--help"],
             &["-h"],
+            &["--json"],
+            &["--json", "bogus"],
+            &["serach", "foo"],
             &["search", "harbor"],
             &["--data-dir", "/tmp/wrenn-test", "--json", "tracks"],
             &["albums"],
@@ -2864,5 +2876,22 @@ mod tests {
                 "expected CLI path for {cli_args:?}"
             );
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_utf8_args_reach_dispatch_without_panicking() {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt;
+
+        let bad_file = OsString::from_vec(vec![
+            b's', b'o', b'n', b'g', 0xff, b'.', b'f', b'l', b'a', b'c',
+        ]);
+        let gui_args = collect_lossy_args([bad_file]);
+        assert!(!wrenn_cli::should_dispatch_cli(&gui_args));
+
+        let bad_word = OsString::from_vec(vec![0xff, 0xfe]);
+        let cli_args = collect_lossy_args([bad_word]);
+        assert!(wrenn_cli::should_dispatch_cli(&cli_args));
     }
 }

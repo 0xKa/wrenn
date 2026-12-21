@@ -339,6 +339,8 @@ fn playlist_crud_resolution_reordering_and_ambiguity() {
         &["playlist", "add", "late night", &t1, &t2, &t3, "--json"],
     );
     assert_eq!(added.code, EXIT_OK);
+    assert_eq!(added.json()["id"], pl1_id);
+    assert!(added.json().get("playlist_id").is_none());
     assert_eq!(added.json()["added"], 3);
     assert_eq!(added.json()["track_count"], 3);
 
@@ -380,6 +382,8 @@ fn playlist_crud_resolution_reordering_and_ambiguity() {
         &["playlist", "move", "Late Night", "3", "1", "--json"],
     );
     assert_eq!(moved.code, EXIT_OK);
+    assert_eq!(moved.json()["id"], pl1_id);
+    assert!(moved.json().get("playlist_id").is_none());
     assert_eq!(moved.json()["from"], 3);
     assert_eq!(moved.json()["to"], 1);
 
@@ -395,6 +399,8 @@ fn playlist_crud_resolution_reordering_and_ambiguity() {
         &["playlist", "remove", "Late Night", "2", "--json"],
     );
     assert_eq!(removed.code, EXIT_OK);
+    assert_eq!(removed.json()["id"], pl1_id);
+    assert!(removed.json().get("playlist_id").is_none());
     assert_eq!(removed.json()["removed_position"], 2);
     assert_eq!(removed.json()["track_count"], 2);
 
@@ -519,8 +525,51 @@ fn playlist_export_and_import_round_trip_wrenn_and_m3u8() {
         ],
     );
     assert_eq!(exp_wrenn.code, EXIT_OK);
+    assert_eq!(exp_wrenn.json()["id"], pid);
+    assert!(exp_wrenn.json().get("playlist_id").is_none());
     assert_eq!(exp_wrenn.json()["format"], "wrenn");
     assert!(wrenn_path.is_file());
+
+    // Refuses to overwrite existing file unless `--force` is passed.
+    let no_force = run_cli(
+        tmp.path(),
+        &[
+            "playlist",
+            "export",
+            "Road Trip",
+            wrenn_path.to_str().unwrap(),
+            "--json",
+        ],
+    );
+    assert_eq!(no_force.code, EXIT_ERROR);
+    assert!(
+        no_force.stderr_json()["error"]
+            .as_str()
+            .unwrap()
+            .contains("--force")
+    );
+
+    let with_force = run_cli(
+        tmp.path(),
+        &[
+            "playlist",
+            "export",
+            "Road Trip",
+            wrenn_path.to_str().unwrap(),
+            "--force",
+            "--json",
+        ],
+    );
+    assert_eq!(with_force.code, EXIT_OK);
+
+    // Unsupported export extension exits 2.
+    let bad_ext = tmp.path().join("road-trip.txt");
+    let bad_exp = run_cli(
+        tmp.path(),
+        &["playlist", "export", "Road Trip", bad_ext.to_str().unwrap()],
+    );
+    assert_eq!(bad_exp.code, EXIT_USAGE);
+    assert!(!bad_ext.exists());
 
     // Export .m3u8
     let m3u_path = tmp.path().join("road-trip.m3u8");
@@ -554,6 +603,8 @@ fn playlist_export_and_import_round_trip_wrenn_and_m3u8() {
     );
     assert_eq!(imp_wrenn.code, EXIT_OK);
     let iw = imp_wrenn.json();
+    assert!(iw["id"].is_i64());
+    assert!(iw.get("playlist_id").is_none());
     assert_eq!(iw["name"], "Road Trip");
     assert_eq!(iw["total_tracks"], 2);
     assert_eq!(iw["matched"], 2);
@@ -740,27 +791,149 @@ fn usage_errors_double_dash_concurrent_reader_and_empty_scan() {
         assert!(res.stderr.contains("error:"));
     }
 
-    // Unsupported import extension and nonexistent file return exit 1.
+    // Unsupported import extension and nonexistent file return exit 1 and name the file.
     let bad_ext = tmp.path().join("notes.txt");
     fs::write(&bad_ext, "hello").unwrap();
-    assert_eq!(
-        run_cli(
-            tmp.path(),
-            &["playlist", "import", bad_ext.to_str().unwrap()]
-        )
-        .code,
-        EXIT_ERROR
+    let bad_imp = run_cli(
+        tmp.path(),
+        &["playlist", "import", bad_ext.to_str().unwrap()],
     );
-    assert_eq!(
-        run_cli(
-            tmp.path(),
-            &[
-                "playlist",
-                "import",
-                tmp.path().join("missing.wrenn").to_str().unwrap()
-            ],
-        )
-        .code,
-        EXIT_ERROR
+    assert_eq!(bad_imp.code, EXIT_ERROR);
+    assert!(
+        bad_imp.stderr.contains("notes.txt"),
+        "expected file path in error, got: {}",
+        bad_imp.stderr
     );
+    let missing_path = tmp.path().join("missing.wrenn");
+    let missing_imp = run_cli(
+        tmp.path(),
+        &["playlist", "import", missing_path.to_str().unwrap()],
+    );
+    assert_eq!(missing_imp.code, EXIT_ERROR);
+    assert!(
+        missing_imp.stderr.contains("missing.wrenn"),
+        "expected file path in error, got: {}",
+        missing_imp.stderr
+    );
+}
+
+#[test]
+fn playlist_numeric_id_vs_other_playlist_name_is_ambiguous() {
+    let tmp = tempfile::tempdir().unwrap();
+    let first = run_cli(tmp.path(), &["playlist", "create", "First", "--json"]);
+    assert_eq!(first.code, EXIT_OK);
+    let id1 = first.json()["id"].as_i64().unwrap();
+
+    let named_like_id1 = run_cli(
+        tmp.path(),
+        &["playlist", "create", &id1.to_string(), "--json"],
+    );
+    assert_eq!(named_like_id1.code, EXIT_OK);
+    let id2 = named_like_id1.json()["id"].as_i64().unwrap();
+
+    // Resolving `id1` matches playlist #id1 by ID and playlist #id2 by name -> ambiguous!
+    let ambig = run_cli(
+        tmp.path(),
+        &["playlist", "show", &id1.to_string(), "--json"],
+    );
+    assert_eq!(ambig.code, EXIT_ERROR);
+    let msg = ambig.stderr_json()["error"].as_str().unwrap().to_owned();
+    assert!(msg.contains("ambiguous"), "msg={msg}");
+    assert!(msg.contains(&id1.to_string()), "msg={msg}");
+    assert!(msg.contains(&id2.to_string()), "msg={msg}");
+
+    // Resolving `id2` matches only playlist #id2.
+    let ok = run_cli(
+        tmp.path(),
+        &["playlist", "show", &id2.to_string(), "--json"],
+    );
+    assert_eq!(ok.code, EXIT_OK);
+    assert_eq!(ok.json()["id"], id2);
+}
+
+#[test]
+fn cancelled_folder_add_rolls_back_newly_added_folder() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().join("data");
+    let music_dir = tmp.path().join("music");
+    copy_dir_recursive(&fixtures_dir(), &music_dir);
+
+    let cancel_args = vec![
+        "--data-dir".to_owned(),
+        data_dir.to_string_lossy().into_owned(),
+        "folder".to_owned(),
+        "add".to_owned(),
+        music_dir.to_string_lossy().into_owned(),
+        "--json".to_owned(),
+    ];
+    let res = run_cli_raw(&cancel_args, &AtomicBool::new(true));
+    assert_eq!(res.code, EXIT_ERROR);
+    assert!(
+        res.stderr_json()["error"]
+            .as_str()
+            .unwrap()
+            .contains("cancelled")
+    );
+
+    // Newly added folder must have been removed again on cancellation.
+    let folders = run_cli(&data_dir, &["folders", "--json"]);
+    assert_eq!(folders.code, EXIT_OK);
+    assert_eq!(folders.json().as_array().unwrap().len(), 0);
+
+    // If the folder was already configured, cancelling a re-add keeps it configured.
+    let ok_add = run_cli(&data_dir, &["folder", "add", music_dir.to_str().unwrap()]);
+    assert_eq!(ok_add.code, EXIT_OK);
+    let cancelled_again = run_cli_raw(&cancel_args, &AtomicBool::new(true));
+    assert_eq!(cancelled_again.code, EXIT_ERROR);
+    let still_there = run_cli(&data_dir, &["folders", "--json"]);
+    assert_eq!(still_there.json().as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn mistyped_commands_negative_positions_and_repeated_data_dir() {
+    let tmp = tempfile::tempdir().unwrap();
+    seed_library(tmp.path());
+
+    // `wrenn --json` and `wrenn --json bogus` and `wrenn serach foo` exit 2.
+    let bare_json = run_cli_raw(&["--json".to_owned()], &AtomicBool::new(false));
+    assert_eq!(bare_json.code, EXIT_USAGE);
+    assert!(bare_json.stderr_json()["error"].is_string());
+
+    let json_bogus = run_cli_raw(
+        &["--json".to_owned(), "bogus".to_owned()],
+        &AtomicBool::new(false),
+    );
+    assert_eq!(json_bogus.code, EXIT_USAGE);
+    assert!(
+        json_bogus.stderr_json()["error"]
+            .as_str()
+            .unwrap()
+            .contains("unknown command")
+    );
+
+    let typo = run_cli_raw(
+        &["serach".to_owned(), "foo".to_owned()],
+        &AtomicBool::new(false),
+    );
+    assert_eq!(typo.code, EXIT_USAGE);
+    assert!(typo.stderr.contains("unknown command: serach"));
+
+    // Negative position reports 1-based error instead of unknown option.
+    let neg = run_cli(tmp.path(), &["playlist", "remove", "1", "-1"]);
+    assert_eq!(neg.code, EXIT_USAGE);
+    assert!(neg.stderr.contains("1-based"), "stderr={}", neg.stderr);
+
+    // Repeated `--data-dir` uses the first directory.
+    let other_dir = tempfile::tempdir().unwrap();
+    let args = vec![
+        "--data-dir".to_owned(),
+        tmp.path().to_string_lossy().into_owned(),
+        "--data-dir".to_owned(),
+        other_dir.path().to_string_lossy().into_owned(),
+        "tracks".to_owned(),
+        "--json".to_owned(),
+    ];
+    let res = run_cli_raw(&args, &AtomicBool::new(false));
+    assert_eq!(res.code, EXIT_OK);
+    assert_eq!(res.json().as_array().unwrap().len(), 4);
 }
