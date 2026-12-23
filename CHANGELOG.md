@@ -6,6 +6,10 @@ and Removed. See docs/releasing.md.
 
 ## Unreleased
 
+None.
+
+## 0.3.0 - 2026-12-23
+
 ### Added
 
 - Set a song's cover image. Right-click a song or the now-playing cover and choose "Set cover…", or
