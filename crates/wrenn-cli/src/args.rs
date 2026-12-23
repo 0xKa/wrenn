@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use wrenn_core::{AlbumId, TrackId};
+use wrenn_core::{AlbumId, CoverFit, TrackId};
 
 use crate::control::{RepeatMode, ShuffleMode};
 
@@ -15,6 +15,7 @@ pub const CLI_COMMANDS: &[&str] = &[
     "artists",
     "playlists",
     "playlist",
+    "cover",
     "folders",
     "folder",
     "scan",
@@ -63,6 +64,9 @@ pub enum HelpTopic {
     PlaylistMove,
     PlaylistImport,
     PlaylistExport,
+    Cover,
+    CoverSet,
+    CoverRemove,
     Folders,
     Folder,
     FolderAdd,
@@ -105,7 +109,7 @@ pub enum VolumeSpec {
 }
 
 /// Parsed CLI command ready for execution.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Command {
     Help(HelpTopic),
     Search {
@@ -157,6 +161,14 @@ pub enum Command {
         file: PathBuf,
         force: bool,
     },
+    CoverSet {
+        track_id: TrackId,
+        image: PathBuf,
+        fit: CoverFit,
+    },
+    CoverRemove {
+        track_id: TrackId,
+    },
     Folders,
     FolderAdd {
         dir: PathBuf,
@@ -207,7 +219,7 @@ impl Command {
 }
 
 /// Result of parsing `argv[1..]`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ParsedCli {
     pub global: GlobalOptions,
     pub command: Command,
@@ -331,6 +343,7 @@ pub fn parse(args: &[String]) -> Result<ParsedCli, ParseError> {
         "artists" => parse_no_args(rest, &mut global, HelpTopic::Artists, Command::Artists),
         "playlists" => parse_no_args(rest, &mut global, HelpTopic::Playlists, Command::Playlists),
         "playlist" => parse_playlist(rest, &mut global),
+        "cover" => parse_cover(rest, &mut global),
         "folders" => parse_no_args(rest, &mut global, HelpTopic::Folders, Command::Folders),
         "folder" => parse_folder(rest, &mut global),
         "scan" => parse_no_args(rest, &mut global, HelpTopic::Scan, Command::Scan),
@@ -458,6 +471,9 @@ fn parse_help(args: &[String], global: &mut GlobalOptions) -> Result<Command, St
         ["playlist", "move"] => HelpTopic::PlaylistMove,
         ["playlist", "import"] => HelpTopic::PlaylistImport,
         ["playlist", "export"] => HelpTopic::PlaylistExport,
+        ["cover"] => HelpTopic::Cover,
+        ["cover", "set"] => HelpTopic::CoverSet,
+        ["cover", "remove"] => HelpTopic::CoverRemove,
         ["folders"] => HelpTopic::Folders,
         ["folder"] => HelpTopic::Folder,
         ["folder", "add"] => HelpTopic::FolderAdd,
@@ -610,6 +626,84 @@ fn parse_tracks(args: &[String], global: &mut GlobalOptions) -> Result<Command, 
         album_id,
         artist,
         limit,
+    })
+}
+
+fn parse_cover(args: &[String], global: &mut GlobalOptions) -> Result<Command, String> {
+    let mut idx = 0;
+    while idx < args.len() {
+        if is_help_flag(&args[idx]) {
+            return Ok(Command::Help(HelpTopic::Cover));
+        }
+        if !consume_global_opt(args, &mut idx, global)? {
+            break;
+        }
+    }
+    let Some(sub) = args.get(idx).map(String::as_str) else {
+        return Err("missing cover subcommand (expected: set, remove)".to_owned());
+    };
+    let rest = &args[idx + 1..];
+
+    match sub {
+        "set" => parse_cover_set(rest, global),
+        "remove" => {
+            let Some(pos) = collect_positionals(rest, global, HelpTopic::CoverRemove)? else {
+                return Ok(Command::Help(HelpTopic::CoverRemove));
+            };
+            let [track] = exact_args(pos, "wrenn cover remove <track-id>")?;
+            Ok(Command::CoverRemove {
+                track_id: TrackId(parse_i64(&track, "<track-id>")?),
+            })
+        }
+        other => Err(format!(
+            "unknown cover subcommand: {other} (expected: set, remove)"
+        )),
+    }
+}
+
+fn parse_cover_set(args: &[String], global: &mut GlobalOptions) -> Result<Command, String> {
+    let mut fit = CoverFit::CENTERED;
+    let mut pos = Vec::new();
+    let mut idx = 0;
+    let mut after_dd = false;
+    while idx < args.len() {
+        let arg = args[idx].as_str();
+        if !after_dd {
+            if arg == "--" {
+                after_dd = true;
+                idx += 1;
+                continue;
+            }
+            if is_help_flag(arg) {
+                return Ok(Command::Help(HelpTopic::CoverSet));
+            }
+            if consume_global_opt(args, &mut idx, global)? {
+                continue;
+            }
+            if let Some(val) = consume_opt_value(args, &mut idx, "--fit")? {
+                fit = match val.as_str() {
+                    "crop" => CoverFit::CENTERED,
+                    "whole" => CoverFit::Whole,
+                    _ => {
+                        return Err(format!(
+                            "invalid value for --fit: {val} (expected: crop, whole)"
+                        ));
+                    }
+                };
+                continue;
+            }
+            if arg.starts_with('-') {
+                return Err(format!("unknown option: {arg}"));
+            }
+        }
+        pos.push(arg.to_owned());
+        idx += 1;
+    }
+    let [track, image] = exact_args(pos, "wrenn cover set <track-id> <image> [--fit crop|whole]")?;
+    Ok(Command::CoverSet {
+        track_id: TrackId(parse_i64(&track, "<track-id>")?),
+        image: PathBuf::from(image),
+        fit,
     })
 }
 

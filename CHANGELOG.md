@@ -13,6 +13,7 @@ and Removed. See docs/releasing.md.
   changes, and can crop an image that isn't square or keep all of it. The cover is saved inside the
   music file, so other players show it too.
 - Remove the cover stored in a song with "Remove cover…".
+- Change covers from the terminal with `wrenn cover set` and `wrenn cover remove`.
 
 ### Changed
 

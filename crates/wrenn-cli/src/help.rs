@@ -92,6 +92,26 @@ pub fn text(topic: HelpTopic) -> &'static str {
              Export a playlist to <file> (.wrenn, .m3u, or .m3u8). Refuses to\n\
              overwrite an existing file unless --force is passed.\n"
         }
+        HelpTopic::Cover => {
+            "Usage: wrenn cover <subcommand> [ARGS] [GLOBAL OPTIONS]\n\n\
+             Change the cover image stored inside a song's file.\n\n\
+             Subcommands:\n  \
+               set <track-id> <image> [--fit crop|whole]   Set the cover\n  \
+               remove <track-id>                           Remove the cover\n"
+        }
+        HelpTopic::CoverSet => {
+            "Usage: wrenn cover set <track-id> <image> [--fit crop|whole] [GLOBAL OPTIONS]\n\n\
+             Save a JPEG, PNG, or WebP image inside the song's file as its cover,\n\
+             replacing the current one. The replaced cover isn't kept.\n\n\
+             Options:\n  \
+               --fit crop        Crop the middle of the image to a square (default)\n  \
+               --fit whole       Save the whole image in its own shape\n"
+        }
+        HelpTopic::CoverRemove => {
+            "Usage: wrenn cover remove <track-id> [GLOBAL OPTIONS]\n\n\
+             Remove the cover stored inside the song's file, without asking first.\n\
+             This can't be undone. An image in the song's folder is not touched.\n"
+        }
         HelpTopic::Folders => {
             "Usage: wrenn folders [GLOBAL OPTIONS]\n\n\
              List configured music folders.\n"
@@ -241,6 +261,9 @@ Library & playlist commands:
   playlists                           List playlists
   playlist <subcommand>               Manage playlists (show, create, rename, delete,
                                       add, remove, move, import, export)
+  cover set <track-id> <image> [--fit crop|whole]
+                                      Save an image inside a song as its cover
+  cover remove <track-id>             Remove the cover stored inside a song
   folders                             List music folders
   folder <add|remove> <dir>           Add or remove a music folder
   scan                                Incrementally scan all music folders

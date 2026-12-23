@@ -11,6 +11,27 @@ use wrenn_core::{
 
 use crate::control::{PlaybackStateJson, QueueJson, StatusJson};
 
+/// Result of `wrenn cover set`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CoverSetJson {
+    pub track_id: i64,
+    pub path: String,
+    /// Size of the embedded image in pixels.
+    pub width: u32,
+    pub height: u32,
+    /// `"jpeg"` or `"png"`.
+    pub format: String,
+}
+
+/// Result of `wrenn cover remove`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CoverRemoveJson {
+    pub track_id: i64,
+    pub path: String,
+    /// Whether the song still shows a cover, such as an image in its folder.
+    pub has_cover: bool,
+}
+
 /// Column alignment in human-readable tables.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Align {

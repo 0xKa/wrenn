@@ -1003,3 +1003,65 @@ fn control_commands_exit_3_when_wrenn_is_not_running() {
         assert!(res.stdout.contains("Usage:"));
     }
 }
+
+#[test]
+fn cover_set_and_remove_change_the_song_file() {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let core = repo.join("crates/wrenn-core/tests");
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("data");
+    let music = tmp.path().join("music");
+    fs::create_dir_all(&music).unwrap();
+    let song = music.join("song.mp3");
+    fs::copy(core.join("cover-fixtures/song.mp3"), &song).unwrap();
+    let add = run_cli(&data, &["folder", "add", music.to_str().unwrap()]);
+    assert_eq!(add.code, EXIT_OK, "{}", add.stderr);
+    let id = run_cli(&data, &["tracks", "--json"]).json()[0]["id"].to_string();
+    let wide = core.join("fixtures/folder-cover/cover.jpg");
+    let wide = wide.to_str().unwrap();
+
+    let set = run_cli(&data, &["cover", "set", &id, wide, "--json"]);
+    assert_eq!(set.code, EXIT_OK, "{}", set.stderr);
+    let set = set.json();
+    assert_eq!((&set["width"], &set["height"]), (&200.into(), &200.into()));
+    assert_eq!(set["format"], "jpeg");
+
+    let whole = run_cli(&data, &["cover", "set", &id, wide, "--fit", "whole"]);
+    assert_eq!(whole.code, EXIT_OK, "{}", whole.stderr);
+    assert!(whole.stdout.contains("(320x200 jpeg)"), "{}", whole.stdout);
+    let image = fs::read(wide).unwrap();
+    let bytes = fs::read(&song).unwrap();
+    assert!(bytes.windows(image.len()).any(|w| w == image));
+
+    let removed = run_cli(&data, &["cover", "remove", &id, "--json"]);
+    assert_eq!(removed.code, EXIT_OK, "{}", removed.stderr);
+    assert_eq!(removed.json()["has_cover"], false);
+    let again = run_cli(&data, &["cover", "remove", &id]);
+    assert_eq!(again.code, EXIT_ERROR);
+    assert!(again.stderr.contains("no cover of its own"));
+
+    let missing = run_cli(&data, &["cover", "set", "999", wide]);
+    assert_eq!(missing.code, EXIT_ERROR);
+    assert!(missing.stderr.contains("track not found: 999"));
+    let not_image = run_cli(&data, &["cover", "set", &id, song.to_str().unwrap()]);
+    assert_eq!(not_image.code, EXIT_ERROR);
+    assert!(not_image.stderr.contains("use a JPEG, PNG or WebP image"));
+
+    for bad in [
+        &["cover"][..],
+        &["cover", "paint"],
+        &["cover", "set", &id],
+        &["cover", "set", &id, wide, "--fit", "stretch"],
+        &["cover", "remove", "abc"],
+    ] {
+        assert_eq!(run_cli(&data, bad).code, EXIT_USAGE, "{bad:?}");
+    }
+    for topic in [
+        &["help", "cover", "set"][..],
+        &["cover", "remove", "--help"],
+    ] {
+        let help = run_cli(&data, topic);
+        assert_eq!(help.code, EXIT_OK);
+        assert!(help.stdout.starts_with("Usage: wrenn cover"));
+    }
+}
