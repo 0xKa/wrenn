@@ -6,7 +6,13 @@ and Removed. See docs/releasing.md.
 
 ## Unreleased
 
-None.
+### Changed
+
+- When an album's songs have different covers, the album now shows the most common one.
+
+### Fixed
+
+- Covers stored in WavPack files now show.
 
 ## 0.2.0 - 2026-12-22
 

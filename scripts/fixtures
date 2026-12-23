@@ -5,9 +5,11 @@ set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 out="$root/crates/wrenn-core/tests/fixtures"
+cover_out="$root/crates/wrenn-core/tests/cover-fixtures"
 audio_out="$root/crates/wrenn-audio/tests/fixtures"
 
-rm -rf "$out" "$audio_out"
+rm -rf "$out" "$audio_out" "$cover_out"
+mkdir -p "$cover_out"
 mkdir -p "$out/tagged" "$out/folder-cover" "$out/untagged" "$out/broken" "$audio_out"
 
 tmp="$(mktemp -d)"
@@ -107,6 +109,33 @@ ffmpeg -hide_banner -loglevel error -y \
   -ac 1 -c:a libvorbis -q:a 1 -map_metadata -1 -fflags +bitexact \
   "$audio_out/tone-3s.ogg"
 
+# 9. One tagged file per format Wrenn can write covers to, without a cover (cover editing tests).
+# They live outside tests/fixtures because the scanner tests count the files there.
+cover_song() {
+  local file="$1"
+  shift
+  ffmpeg -hide_banner -loglevel error -y \
+    -f lavfi -i "sine=frequency=440:sample_rate=16000:duration=0.3" \
+    -ac 1 "$@" -fflags +bitexact \
+    -metadata title="Tëst song" -metadata artist="The Wrens" -metadata album="Covers" \
+    -metadata album_artist="Various" -metadata track="3" -metadata date="2020" \
+    -metadata genre="Indie" -metadata keepme="custom value" \
+    "$cover_out/$file"
+}
+cover_song song.flac -c:a flac
+cover_song song.mp3 -c:a libmp3lame -b:a 32k -id3v2_version 3
+cover_song song-id3v24.mp3 -c:a libmp3lame -b:a 32k -id3v2_version 4
+cover_song song.ogg -c:a libvorbis -q:a 0
+cover_song song.opus -ar 48000 -c:a libopus -b:a 24k
+cover_song song.m4a -c:a aac -b:a 32k
+cover_song song-faststart.m4a -c:a aac -b:a 32k -movflags +faststart
+cover_song song.wav -ar 8000 -c:a pcm_s16le
+cover_song song.aiff -ar 8000 -c:a pcm_s16be -write_id3v2 1
+cover_song song.aac -c:a aac -b:a 32k -write_id3v2 1
+cover_song song.wv -ar 8000 -c:a wavpack
+
+echo "Generated fixtures under $cover_out:"
+du -sh "$cover_out"
 echo "Generated fixtures under $out:"
 du -sh "$out"
 find "$out" -type f | sort | xargs ls -lh

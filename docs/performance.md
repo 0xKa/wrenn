@@ -114,6 +114,9 @@ on a 30 s generated OGG track), wait 1.5 s for startup to settle, then diff
 | Scanner cold scan (2,000 real FLAC/MP3, 200 albums w/ 512 px covers) | 819.2 ms (2,441 files/s) | **314.2–471.1 ms** (4,246–6,365 files/s) | **1.74×–2.61×** |
 | Scanner unchanged rescan (2,000 files) | 4.89 ms (409k files/s) | **5.10 ms** (392k files/s) | ~1.0× (stat-only) |
 
+`albums` has since become slower on purpose: picking each album's most common cover takes it to about
+7 ms at 10k tracks and 33 ms at 50k. It runs on `wrenn-library`, so the UI doesn't wait for it.
+
 ### Headless release UI (10k and 50k synthetic libraries, `--scale 1`)
 
 | Workload | Metric | Before | After | Improvement |

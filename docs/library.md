@@ -92,13 +92,45 @@ Missing or whitespace-only tags fall back to:
 ### Cover art
 
 1. Embedded artwork is checked first: `PictureType::CoverFront`, then `PictureType::Other`, then
-   the first embedded picture.
+   the first embedded picture. `lofty` leaves pictures in APE tags (WavPack, Monkey's Audio) as
+   unparsed binary items, so `embedded_pictures` reads those itself.
 2. Otherwise the track's folder is checked in priority order for `cover.jpg`, `folder.jpg`,
    `front.jpg`, `cover.png`, `folder.png` (exact name first, then case-insensitive fallback),
    cached per directory during the scan.
 3. Raw source image bytes are hashed with BLAKE3 to produce `CoverId`. Each unique hash is
    decoded once, scaled down to fit within 256×256 preserving aspect ratio (smaller images are not
-   upscaled), converted to RGB, and atomically written as a JPEG to `covers_dir/<hash>.jpg`.
+   upscaled), converted to RGB (transparent pixels become white), and atomically written as a JPEG
+   to `covers_dir/<hash>.jpg`.
+
+Covers belong to tracks. `Library::albums()` gives each album the cover most of its tracks have, so
+changing one song's cover doesn't change the album's.
+
+### Changing a song's cover (`cover`)
+
+`set_track_cover` and `remove_track_cover` change the picture inside the song's file, then re-index
+only that track. The app and the CLI both use them.
+
+- **Input:** JPEG, PNG or WebP, detected by content, up to 100 MB and 16,384 px a side.
+  `CoverSource` decodes the image upright (EXIF rotation applied) for the preview.
+- **Shape:** `CoverFit::Crop { position }` keeps a square; `CoverFit::Whole` keeps the image's own
+  shape. Square images are the same either way.
+- **What gets embedded:** a JPEG or PNG that needs no change is embedded byte for byte. Anything
+  cropped, rotated, longer than 2000 px on a side, or WebP is encoded again: JPEG at quality 92, or
+  PNG when it has transparency. No tag format has reliable WebP cover support in other players.
+- **Which picture:** setting replaces the front cover. Removing takes the picture Wrenn shows and
+  keeps other pictures, such as a back cover. Folder images are never touched.
+  `preview_cover_removal` reports what would show afterwards. A song without a picture of its own
+  fails with `Error::NoEmbeddedCover`.
+
+**The song file is never edited in place.** `edit_file` copies it to `.wrenn-cover-<pid>-<n>.tmp` in
+the same folder, edits the copy, reads it back to check the cover, tags and duration, syncs it to
+disk, and renames it over the original. A failure at any step deletes the copy and leaves the song
+as it was. Permissions and extended attributes (Dolphin's ratings and tags) are kept. A song that is
+playing carries on, because the player still holds the old file.
+
+`write_pictures` goes through each format's own `lofty` tag type (`FlacFile`, `Id3v2Tag`, `Ilst`,
+`VorbisComments`, `ApeTag`) rather than the generic `Tag`, which drops fields it has no name for.
+APE files (`.ape`) use the same path as WavPack but are untested: `ffmpeg` can't generate one.
 
 ## Play queue (`queue`)
 
@@ -148,4 +180,6 @@ prevents a single token from matching across field boundaries.
 `scripts/fixtures` uses `ffmpeg` to generate tiny synthetic audio files (~48 KB total) under
 `crates/wrenn-core/tests/fixtures/`: tagged FLAC and MP3 with a shared embedded cover PNG, Ogg
 Vorbis and Opus with a `cover.jpg` larger than 256 px, untagged M4A and WAV, and a corrupt `.mp3`.
-Tests copy the fixtures into a temporary directory before scanning or mutating them.
+It also generates `tests/cover-fixtures/` (~60 KB): a short tone in every format covers can be
+written to, except `.ape`. Tests copy the fixtures into a temporary directory before scanning or
+mutating them.

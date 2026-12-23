@@ -1,5 +1,6 @@
 //! Incremental folder scanner, tag reader, and cover thumbnail cache.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::BufWriter;
@@ -10,13 +11,15 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use image::codecs::jpeg::JpegEncoder;
+use lofty::ape::ApeTag;
 use lofty::file::{AudioFile, TaggedFile, TaggedFileExt};
 use lofty::picture::{Picture, PictureType};
 use lofty::probe::Probe;
-use lofty::tag::{Accessor, ItemKey, Tag};
+use lofty::tag::{Accessor, ItemKey, Tag, TagType};
 use walkdir::WalkDir;
 
-use crate::error::Result;
+use crate::cover::{ape_picture, flatten};
+use crate::error::{Error, Result};
 use crate::library::Library;
 use crate::model::{
     CoverId, CoverInfo, FileState, NewTrack, UNKNOWN_ARTIST, fallback_album, fallback_title,
@@ -33,6 +36,19 @@ const FOLDER_COVER_NAMES: &[&str] = &[
     "front.jpg",
     "cover.png",
     "folder.png",
+];
+
+/// Picture types looked up in APE tags.
+const APE_PICTURE_TYPES: &[PictureType] = &[
+    PictureType::CoverFront,
+    PictureType::Other,
+    PictureType::CoverBack,
+    PictureType::Leaflet,
+    PictureType::Media,
+    PictureType::LeadArtist,
+    PictureType::Artist,
+    PictureType::Band,
+    PictureType::Illustration,
 ];
 
 const MAX_COVER_DIMENSION: u32 = 256;
@@ -425,7 +441,7 @@ fn cancelled_report(
     }
 }
 
-fn read_file_state(path: &Path) -> std::io::Result<FileState> {
+pub(crate) fn read_file_state(path: &Path) -> std::io::Result<FileState> {
     let meta = fs::metadata(path)?;
     let modified = meta.modified()?;
     Ok(FileState {
@@ -444,23 +460,59 @@ fn system_time_to_nanos(time: SystemTime) -> i64 {
     }
 }
 
+/// Reads one audio file again and stores the result, after Wrenn itself changed the file.
+pub(crate) fn reindex_file(path: &Path, lib: &mut Library, covers_dir: &Path) -> Result<()> {
+    fs::create_dir_all(covers_dir)?;
+    let covers = SharedCoverCache::new(covers_dir);
+    let track = read_track(path, read_file_state(path)?, &covers).map_err(Error::CoverWrite)?;
+    lib.upsert_covers_and_tracks(&covers.into_recorded_covers(), &[track])?;
+    Ok(())
+}
+
+pub(crate) fn read_tagged(path: &Path) -> std::result::Result<TaggedFile, String> {
+    Probe::open(path)
+        .map_err(|e| e.to_string())?
+        .guess_file_type()
+        .map_err(|e| e.to_string())?
+        .read()
+        .map_err(|e| e.to_string())
+}
+
 fn read_track(
     path: &Path,
     state: FileState,
     covers: &SharedCoverCache<'_>,
 ) -> std::result::Result<NewTrack, String> {
-    let probe = Probe::open(path)
-        .map_err(|e| e.to_string())?
-        .guess_file_type()
-        .map_err(|e| e.to_string())?;
-    let tagged = probe.read().map_err(|e| e.to_string())?;
+    let tagged = read_tagged(path)?;
 
-    let duration_ms = u64::try_from(tagged.properties().duration().as_millis()).unwrap_or(u64::MAX);
     // Reject files that parsed without any recognizable audio properties or tags (e.g. garbage
     // bytes with an `.mp3` extension).
-    if duration_ms == 0 && tagged.tags().is_empty() && tagged.properties().sample_rate().is_none() {
+    if tagged.properties().duration().as_millis() == 0
+        && tagged.tags().is_empty()
+        && tagged.properties().sample_rate().is_none()
+    {
         return Err("unrecognized or corrupt audio stream".to_owned());
     }
+
+    let cover = if let Some(pic) = pick_cover(&embedded_pictures(&tagged)) {
+        covers.store_bytes(pic.data())
+    } else if let Some(parent) = path.parent() {
+        covers.folder_cover(parent)
+    } else {
+        None
+    };
+
+    Ok(track_from_tagged(path, state, &tagged, cover))
+}
+
+/// Resolves a file's tags, with fallbacks for missing ones, into a library track.
+pub(crate) fn track_from_tagged(
+    path: &Path,
+    state: FileState,
+    tagged: &TaggedFile,
+    cover: Option<CoverId>,
+) -> NewTrack {
+    let duration_ms = u64::try_from(tagged.properties().duration().as_millis()).unwrap_or(u64::MAX);
 
     let tag = tagged.primary_tag().or_else(|| tagged.first_tag());
 
@@ -493,15 +545,7 @@ fn read_track(
                 .find_map(|t| non_empty(t.get_string(ItemKey::MusicBrainzRecordingId)))
         });
 
-    let cover = if let Some(pic) = find_embedded_cover(&tagged) {
-        covers.store_bytes(pic.data())
-    } else if let Some(parent) = path.parent() {
-        covers.folder_cover(parent)
-    } else {
-        None
-    };
-
-    Ok(NewTrack {
+    NewTrack {
         path: path.to_path_buf(),
         title,
         artist,
@@ -516,7 +560,7 @@ fn read_track(
         mtime: state.mtime,
         cover,
         mbid,
-    })
+    }
 }
 
 fn non_empty(value: Option<&str>) -> Option<String> {
@@ -560,33 +604,39 @@ fn parse_leading_year(raw: &str) -> Option<i32> {
     (year > 0).then_some(year)
 }
 
-fn find_embedded_cover(tagged: &TaggedFile) -> Option<&Picture> {
-    let tags: Vec<&Tag> = match tagged.primary_tag() {
-        Some(primary) => std::iter::once(primary)
-            .chain(tagged.tags().iter().filter(|t| !std::ptr::eq(*t, primary)))
-            .collect(),
-        None => tagged.tags().iter().collect(),
-    };
+/// Every picture embedded in the file, grouped by tag with the format's main tag first.
+pub(crate) fn embedded_pictures(tagged: &TaggedFile) -> Vec<Vec<Cow<'_, Picture>>> {
+    let primary = tagged.primary_tag();
+    let others = tagged
+        .tags()
+        .iter()
+        .filter(|t| !primary.is_some_and(|p| std::ptr::eq(*t, p)));
+    primary
+        .into_iter()
+        .chain(others)
+        .map(|tag| {
+            if tag.tag_type() == TagType::Ape {
+                // lofty doesn't turn APE pictures into `Tag::pictures`.
+                let ape = ApeTag::from(tag.clone());
+                APE_PICTURE_TYPES
+                    .iter()
+                    .filter_map(|t| ape_picture(&ape, *t))
+                    .map(Cow::Owned)
+                    .collect()
+            } else {
+                tag.pictures().iter().map(Cow::Borrowed).collect()
+            }
+        })
+        .collect()
+}
 
-    for tag in &tags {
-        if let Some(pic) = tag
-            .pictures()
-            .iter()
-            .find(|p| p.pic_type() == PictureType::CoverFront)
-        {
-            return Some(pic);
-        }
-    }
-    for tag in &tags {
-        if let Some(pic) = tag
-            .pictures()
-            .iter()
-            .find(|p| p.pic_type() == PictureType::Other)
-        {
-            return Some(pic);
-        }
-    }
-    tags.iter().find_map(|tag| tag.pictures().first())
+/// Picks the cover among [`embedded_pictures`]: a front cover, then an untyped picture, then any.
+pub(crate) fn pick_cover<'a>(pictures: &'a [Vec<Cow<'_, Picture>>]) -> Option<&'a Picture> {
+    let of_type = |t| pictures.iter().flatten().find(move |p| p.pic_type() == t);
+    of_type(PictureType::CoverFront)
+        .or_else(|| of_type(PictureType::Other))
+        .or_else(|| pictures.iter().flatten().next())
+        .map(Cow::as_ref)
 }
 
 /// Thread-safe, deduplicating cover cache shared across parallel scanner workers.
@@ -594,7 +644,7 @@ fn find_embedded_cover(tagged: &TaggedFile) -> Option<&Picture> {
 /// Each unique cover hash (and each album folder lookup) is initialized at most once via
 /// `OnceLock`, so distinct covers decode/resize/encode in parallel while tracks sharing the same
 /// artwork never duplicate work or race on temp files.
-struct SharedCoverCache<'a> {
+pub(crate) struct SharedCoverCache<'a> {
     covers_dir: &'a Path,
     by_hash: Mutex<HashMap<CoverId, Arc<OnceLock<Option<CoverInfo>>>>>,
     by_folder: Mutex<HashMap<PathBuf, Arc<OnceLock<Option<CoverId>>>>>,
@@ -602,7 +652,7 @@ struct SharedCoverCache<'a> {
 }
 
 impl<'a> SharedCoverCache<'a> {
-    fn new(covers_dir: &'a Path) -> Self {
+    pub(crate) fn new(covers_dir: &'a Path) -> Self {
         Self {
             covers_dir,
             by_hash: Mutex::new(HashMap::new()),
@@ -611,7 +661,7 @@ impl<'a> SharedCoverCache<'a> {
         }
     }
 
-    fn folder_cover(&self, dir: &Path) -> Option<CoverId> {
+    pub(crate) fn folder_cover(&self, dir: &Path) -> Option<CoverId> {
         let slot = {
             let mut map = self.by_folder.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(existing) = map.get(dir) {
@@ -630,7 +680,7 @@ impl<'a> SharedCoverCache<'a> {
         .clone()
     }
 
-    fn store_bytes(&self, bytes: &[u8]) -> Option<CoverId> {
+    pub(crate) fn store_bytes(&self, bytes: &[u8]) -> Option<CoverId> {
         let hash = blake3::hash(bytes).to_hex().to_string();
         let id = CoverId(hash);
         let slot = {
@@ -659,7 +709,7 @@ impl<'a> SharedCoverCache<'a> {
         } else {
             img
         };
-        let rgb = thumb.to_rgb8();
+        let rgb = flatten(&thumb);
         let (width, height) = (rgb.width(), rgb.height());
 
         let seq = self.tmp_seq.fetch_add(1, Ordering::Relaxed);

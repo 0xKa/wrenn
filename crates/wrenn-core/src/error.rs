@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use crate::model::PlaylistId;
+use crate::model::{PlaylistId, TrackId};
 
 /// Errors returned by `wrenn-core` operations.
 #[derive(Debug, thiserror::Error)]
@@ -40,6 +40,22 @@ pub enum Error {
     /// A playlist with the requested identifier does not exist.
     #[error("playlist not found: {0}")]
     PlaylistNotFound(PlaylistId),
+
+    /// A track with the requested identifier does not exist.
+    #[error("track not found: {0}")]
+    TrackNotFound(TrackId),
+
+    /// An image can't be used as a cover.
+    #[error("{0}")]
+    CoverImage(String),
+
+    /// An audio file's embedded cover can't be changed. The file is unchanged.
+    #[error("{0}")]
+    CoverWrite(String),
+
+    /// The audio file has no embedded cover to remove.
+    #[error("this song has no cover of its own to remove")]
+    NoEmbeddedCover,
 
     /// A position or index was outside the valid range.
     #[error("index {index} out of bounds for length {len}")]

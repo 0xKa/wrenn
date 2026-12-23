@@ -5,6 +5,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod cover;
 pub mod duration;
 pub mod error;
 pub mod library;
@@ -15,6 +16,11 @@ pub mod queue;
 pub mod scanner;
 pub mod search;
 
+pub use cover::{
+    CoverData, CoverFit, CoverRemoval, CoverSource, SUPPORTED_COVER_EXTENSIONS,
+    is_supported_cover_path, preview_cover_removal, remove_embedded_cover, remove_track_cover,
+    set_embedded_cover, set_track_cover,
+};
 pub use duration::format_duration;
 pub use error::{Error, Result};
 pub use library::Library;

@@ -11,7 +11,7 @@ publish = false
 blake3 = "1.8"
 ctrlc = "3.4"
 fastrand = "2.5"
-image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 libmpv2 = { version = "7.0.1", default-features = false }
 lofty = "0.26"
 rune = { git = "https://github.com/anomalyco/rune", rev = "ebcbdc9dde316206a0a46739ea3fb8a21fd4afc1" }
@@ -24,6 +24,7 @@ tempfile = "3.27"
 thiserror = "2.0"
 unicode-normalization = "0.1"
 walkdir = "2.5"
+xattr = "1.6"
 zbus = "5"
 
 [profile.release]

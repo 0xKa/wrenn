@@ -371,13 +371,20 @@ impl Library {
     }
 
     /// Returns all albums with aggregated year, track count, total duration, and cover.
+    ///
+    /// When an album's tracks have different covers, the most common one represents the album.
     pub fn albums(&self) -> Result<Vec<Album>> {
         let mut stmt = self.conn.prepare_cached(
             "SELECT a.id, a.title, a.album_artist,
                     MIN(t.year),
                     COUNT(t.id),
                     TOTAL(t.duration_ms),
-                    MAX(t.cover_id)
+                    (SELECT c.cover_id
+                     FROM tracks c
+                     WHERE c.album_id = a.id AND c.cover_id IS NOT NULL
+                     GROUP BY c.cover_id
+                     ORDER BY COUNT(*) DESC, MIN(c.id)
+                     LIMIT 1)
              FROM albums a
              JOIN tracks t ON t.album_id = a.id
              GROUP BY a.id, a.title, a.album_artist
