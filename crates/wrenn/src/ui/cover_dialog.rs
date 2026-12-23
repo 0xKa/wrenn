@@ -90,7 +90,7 @@ pub fn dialog(s: &State, k: &Kit, t: &Tokens, win_w: f32, layer: &mut Vec<El>) {
         .build(k, layer);
 }
 
-/// A dialog button that runs `action` on a click, Space or Enter.
+/// A dialog button that runs `action` on a click or Space. `on_key` in `main.rs` handles Enter.
 fn button(key: &'static str, label: &'static str, action: fn(&mut State)) -> El {
     row()
         .key(key)
@@ -105,15 +105,6 @@ fn button(key: &'static str, label: &'static str, action: fn(&mut State)) -> El 
         .focusable(true)
         .cursor(Cursor::Pointer)
         .on_press(action)
-        // Pitfall: Rune sends Enter to a "default button" instead of pressing the focused one.
-        // Here, Enter on a focused Cancel must cancel.
-        .on_key(move |s: &mut State, ev: &KeyEvent, _tx: &mut Tx| {
-            let enter = ev.key == Key::Enter;
-            if enter {
-                action(s);
-            }
-            enter
-        })
 }
 
 fn set_body(s: &State, set: &SetCover, track: &Track, art: f32, k: &Kit, t: &Tokens) -> El {
@@ -195,10 +186,6 @@ fn crop_preview(set: &SetCover, art: f32) -> El {
         })
         .on_key(move |s: &mut State, ev: &KeyEvent, _tx: &mut Tx| {
             let step = match ev.key {
-                Key::Enter => {
-                    s.confirm_cover_dialog();
-                    return true;
-                }
                 Key::Left | Key::Up => -CROP_KEY_STEP,
                 Key::Right | Key::Down => CROP_KEY_STEP,
                 _ => return false,

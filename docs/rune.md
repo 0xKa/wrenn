@@ -123,8 +123,8 @@ entry in the same commit.
 - **`on_press` alone doesn't make an element focusable.** `autofocus` and Tab skip it, and focus
   goes to the next focusable element, such as a dialog's close button. Add `.focusable(true)`.
   *Confirmed at `ebcbdc9`.*
-- **Enter doesn't press a focused element; only Space does.** Give buttons in a dialog their own
-  Enter handler, as `button` in `ui/cover_dialog.rs` does. *Confirmed at `ebcbdc9`.*
+- **Enter doesn't press a focused element; only Space does.** A picked `SegmentedControl`
+  segment also takes the focus. Handle Enter for the whole dialog, as `on_key` in `main.rs` does. *Confirmed at `ebcbdc9`.*
 
 ### Layout
 
@@ -246,7 +246,7 @@ approach. Add a pattern when it first appears in the code.
   with `filter_index`) so `.wrenn` and `.m3u8` format selection works across platforms and headless
   tests.
 - **Cover dialog (`crates/wrenn/src/ui/cover_dialog.rs`):** a kit `Dialog` over raw decoded pixels.
-  `on_key` in `main.rs` leaves all keys to the dialog while it is open.
+  `on_key` in `main.rs` handles Enter and leaves all other keys to the dialog while it is open.
 - **Scenes:** `SCENES` in `crates/wrenn/src/main.rs` is a `&[Scene]`, where
   `Scene = (&'static str, fn(&mut State))` is what `AppSpec::scenes` takes. The alias keeps clippy's
   `type_complexity` lint quiet.

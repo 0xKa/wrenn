@@ -420,7 +420,16 @@ fn main() {
 fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     // A modal dialog owns the keyboard: Space presses its focused button, not Play.
     if s.cover_dialog.is_some() {
-        return false;
+        // Pitfall: Rune doesn't press a focused element on Enter, and a picked segment or a click
+        // on the dialog's body moves focus away from its main button. So Enter is handled here.
+        if ev.key != Key::Enter {
+            return false;
+        }
+        match tx.focused() {
+            Some("cover-cancel" | "close") => s.close_cover_dialog(),
+            _ => s.confirm_cover_dialog(),
+        }
+        return true;
     }
     let typing = tx.text_focused();
     match &ev.key {
@@ -4085,8 +4094,9 @@ mod tests {
         wait_until(&mut rt, Duration::from_secs(5), |s| {
             s.cover_dialog.is_some()
         });
-        rt.state.set_cover_whole(true);
-        rt.frame(22.0);
+        rt.settle_all();
+        // Picking a segment takes the focus, and Enter must still save.
+        rt.click("cover-fit-whole");
         rt.settle_all();
         rt.key(key(Key::Enter));
         wait_until(&mut rt, Duration::from_secs(5), |s| {
