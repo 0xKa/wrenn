@@ -13,7 +13,7 @@ use lofty::ape::{ApeFile, ApeItem, ApeTag};
 use lofty::config::{ParseOptions, WriteOptions};
 use lofty::file::{AudioFile, FileType, TaggedFile, TaggedFileExt};
 use lofty::flac::FlacFile;
-use lofty::id3::v2::{Id3v2Tag, Id3v2Version};
+use lofty::id3::v2::{Frame, Id3v2Tag, Id3v2Version};
 use lofty::iff::aiff::AiffFile;
 use lofty::iff::wav::WavFile;
 use lofty::mp4::{Ilst, Mp4File};
@@ -21,7 +21,7 @@ use lofty::mpeg::MpegFile;
 use lofty::ogg::tag::VorbisComments;
 use lofty::ogg::{OggPictureStorage, OpusFile, SpeexFile, VorbisFile};
 use lofty::picture::{MimeType, Picture, PictureInformation, PictureType};
-use lofty::tag::{ItemValue, TagExt, TagType};
+use lofty::tag::{ItemValue, Tag, TagExt, TagType};
 use lofty::wavpack::WavPackFile;
 
 use crate::error::{Error, Result};
@@ -44,6 +44,9 @@ const MAX_SOURCE_BYTES: u64 = 100 * 1024 * 1024;
 const MAX_EMBEDDED_BYTES: usize = 10 * 1024 * 1024;
 const MAX_SOURCE_SIDE: u32 = 16_384;
 const EMBEDDED_JPEG_QUALITY: u8 = 92;
+/// lofty counts an ID3v2 header as audio when it estimates the length of a raw AAC file, so adding
+/// or removing the tag moves the result by a few milliseconds.
+const AAC_DURATION_DRIFT_MS: u64 = 20;
 
 /// Returns `true` if `path` has an image extension Wrenn accepts as a cover.
 pub fn is_supported_cover_path(path: &Path) -> bool {
@@ -373,6 +376,14 @@ impl RemovalPlan {
     fn new(tagged: &TaggedFile) -> Option<Self> {
         let mut pictures = embedded_pictures(tagged);
         let shown = pick_cover(&pictures)?.pic_type();
+        if tagged.file_type() == FileType::Mp4 {
+            // MP4 pictures have no type: the first one is the cover, and the next takes over.
+            let left = pictures.iter().flatten().nth(1).map(|p| p.data().to_vec());
+            return Some(Self {
+                types: vec![shown],
+                left,
+            });
+        }
         // Many taggers store the front cover as "Other", so the two go together. Artist photos,
         // back covers and booklets stay.
         let types = if matches!(shown, PictureType::CoverFront | PictureType::Other) {
@@ -444,11 +455,25 @@ fn edit_file(
         SEQ.fetch_add(1, Ordering::Relaxed)
     )));
 
-    fs::copy(&target, &temp.0)?;
+    let attempt = |id3: Id3Version| -> Result<()> {
+        fs::copy(&target, &temp.0)?;
+        write_pictures(&temp.0, before, remove, add, id3).map_err(|err| {
+            Error::CoverWrite(format!("this file's tags can't be changed ({err})"))
+        })?;
+        verify(path, original_state, before, &temp.0, expected_cover)
+    };
+    let result = attempt(Id3Version::Keep);
+    let uses_id3 = matches!(
+        before.file_type(),
+        FileType::Mpeg | FileType::Aac | FileType::Aiff | FileType::Wav
+    );
+    if result.is_err() && uses_id3 {
+        // Many taggers put 2.4 fields such as sort names in a 2.3 tag. Only 2.4 can hold them.
+        attempt(Id3Version::V4)?;
+    } else {
+        result?;
+    }
     copy_xattrs(&target, &temp.0);
-    write_pictures(&temp.0, before, remove, add)
-        .map_err(|err| Error::CoverWrite(format!("this file's tags can't be changed ({err})")))?;
-    verify(path, original_state, before, &temp.0, expected_cover)?;
     OpenOptions::new().write(true).open(&temp.0)?.sync_all()?;
 
     if read_file_state(&target)? != original_state {
@@ -462,6 +487,14 @@ fn edit_file(
         let _ = dir.sync_all();
     }
     Ok(())
+}
+
+/// The ID3v2 version to write.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Id3Version {
+    /// The version the file has, or 2.3 for a new tag.
+    Keep,
+    V4,
 }
 
 /// Keeps extended attributes such as Dolphin's ratings and tags, where supported.
@@ -499,8 +532,14 @@ fn verify(
         return Err(failed("the cover couldn't be changed in this file"));
     }
     // Same path for both, since missing tags fall back to file and folder names.
-    if track_from_tagged(path, state, &after, None) != track_from_tagged(path, state, before, None)
+    let old = track_from_tagged(path, state, before, None);
+    let mut new = track_from_tagged(path, state, &after, None);
+    if before.file_type() == FileType::Aac
+        && new.duration_ms.abs_diff(old.duration_ms) <= AAC_DURATION_DRIFT_MS
     {
+        new.duration_ms = old.duration_ms;
+    }
+    if new != old {
         return Err(failed("the song's details would have changed"));
     }
     for tag in before.tags() {
@@ -508,11 +547,24 @@ fn verify(
         let lost = tag
             .items()
             .any(|item| !kept.is_some_and(|t| t.items().any(|i| i == item)));
-        if lost {
+        if lost || (tag.tag_type() == TagType::Id3v2 && !keeps_id3_frames(tag, kept)) {
             return Err(failed("some of the song's tags would have been lost"));
         }
     }
     Ok(())
+}
+
+/// Whether every ID3v2 frame but the pictures is still there, including those that lofty's generic
+/// tag has no field for, such as volume adjustments.
+fn keeps_id3_frames(before: &Tag, after: Option<&Tag>) -> bool {
+    let frames = |tag: &Tag| -> Vec<Frame<'static>> {
+        Id3v2Tag::from(tag.clone())
+            .into_iter()
+            .filter(|frame| !matches!(frame, Frame::Picture(_)))
+            .collect()
+    };
+    let after = after.map(frames).unwrap_or_default();
+    frames(before).iter().all(|frame| after.contains(frame))
 }
 
 type LoftyResult<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -523,6 +575,7 @@ fn write_pictures(
     before: &TaggedFile,
     remove: &[PictureType],
     add: Option<&CoverData>,
+    id3: Id3Version,
 ) -> LoftyResult<()> {
     let mut file = OpenOptions::new().read(true).write(true).open(path)?;
     let parse = ParseOptions::new();
@@ -538,6 +591,10 @@ fn write_pictures(
                 edit_ogg_pictures(comments, remove, None)?;
             }
             edit_ogg_pictures(&mut flac, remove, add)?;
+            if flac.vorbis_comments().is_none() && flac.pictures().is_empty() {
+                // With neither, lofty writes nothing at all and the removed picture would stay.
+                flac.set_vorbis_comments(VorbisComments::new());
+            }
             rewind(&mut file)?;
             flac.save_to(&mut file, options)?;
         }
@@ -563,16 +620,13 @@ fn write_pictures(
             let mut mp4 = Mp4File::read_from(&mut file, parse)?;
             let mut ilst = mp4.remove_ilst().unwrap_or_else(Ilst::new);
             // MP4 pictures have no type: the first one is the cover.
-            let kept: Vec<Picture> = match add {
-                Some(_) => ilst
-                    .pictures()
-                    .into_iter()
-                    .flatten()
-                    .skip(1)
-                    .cloned()
-                    .collect(),
-                None => Vec::new(),
-            };
+            let kept: Vec<Picture> = ilst
+                .pictures()
+                .into_iter()
+                .flatten()
+                .skip(1)
+                .cloned()
+                .collect();
             ilst.remove_pictures();
             for picture in add.map(CoverData::picture).into_iter().chain(kept) {
                 ilst.insert_picture(picture);
@@ -593,22 +647,22 @@ fn write_pictures(
                 &mut file,
                 remove,
                 add,
-                options,
+                (id3, options),
             )?;
         }
         FileType::Aac => {
             let tag = lofty::aac::AacFile::read_from(&mut file, parse)?
                 .id3v2()
                 .cloned();
-            save_id3v2(tag, before, &mut file, remove, add, options)?;
+            save_id3v2(tag, before, &mut file, remove, add, (id3, options))?;
         }
         FileType::Aiff => {
             let tag = AiffFile::read_from(&mut file, parse)?.id3v2().cloned();
-            save_id3v2(tag, before, &mut file, remove, add, options)?;
+            save_id3v2(tag, before, &mut file, remove, add, (id3, options))?;
         }
         FileType::Wav => {
             let tag = WavFile::read_from(&mut file, parse)?.id3v2().cloned();
-            save_id3v2(tag, before, &mut file, remove, add, options)?;
+            save_id3v2(tag, before, &mut file, remove, add, (id3, options))?;
         }
         FileType::WavPack => {
             let tag = WavPackFile::read_from(&mut file, parse)?.ape().cloned();
@@ -679,15 +733,22 @@ fn save_id3v2(
     file: &mut File,
     remove: &[PictureType],
     add: Option<&CoverData>,
-    mut options: WriteOptions,
+    (id3, mut options): (Id3Version, WriteOptions),
 ) -> LoftyResult<()> {
-    if tag.is_none() && add.is_none() {
+    let has_removed = tag.as_ref().is_some_and(|t| {
+        t.into_iter().any(
+            |frame| matches!(frame, Frame::Picture(p) if remove.contains(&p.picture.pic_type())),
+        )
+    });
+    if add.is_none() && !has_removed {
         return Ok(());
     }
-    // Keep the file's ID3 version. Older players and Windows only read 2.3, so new tags use it.
+    // Older players and Windows only read 2.3, so new tags use it.
     options.use_id3v23(
-        tag.as_ref()
-            .is_none_or(|t| t.original_version() != Id3v2Version::V4),
+        id3 == Id3Version::Keep
+            && tag
+                .as_ref()
+                .is_none_or(|t| t.original_version() != Id3v2Version::V4),
     );
     let mut tag = tag.unwrap_or_else(|| seed_tag(before, TagType::Id3v2));
     for picture_type in remove {

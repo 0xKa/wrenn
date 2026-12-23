@@ -115,8 +115,8 @@ only that track. The app and the CLI both use them.
 - **Shape:** `CoverFit::Crop { position }` keeps a square; `CoverFit::Whole` keeps the image's own
   shape. Square images are the same either way.
 - **What gets embedded:** a JPEG or PNG that needs no change is embedded byte for byte. Anything
-  cropped, rotated, longer than 2000 px on a side, or WebP is encoded again: JPEG at quality 92, or
-  PNG when it has transparency. No tag format has reliable WebP cover support in other players.
+  cropped, rotated, longer than 2000 px on a side, or WebP is encoded again: as PNG if it was an
+  upright PNG or has transparency (and stays under 10 MB), otherwise as JPEG at quality 92. No tag format has reliable WebP cover support in other players.
 - **Which picture:** setting replaces the front cover. Removing takes the picture Wrenn shows and
   keeps other pictures, such as a back cover. Folder images are never touched.
   `preview_cover_removal` reports what would show afterwards. A song without a picture of its own
@@ -130,7 +130,11 @@ playing carries on, because the player still holds the old file.
 
 `write_pictures` goes through each format's own `lofty` tag type (`FlacFile`, `Id3v2Tag`, `Ilst`,
 `VorbisComments`, `ApeTag`) rather than the generic `Tag`, which drops fields it has no name for.
-APE files (`.ape`) use the same path as WavPack but are untested: `ffmpeg` can't generate one.
+An ID3v2.3 tag stays 2.3 unless it holds fields only 2.4 can store, such as sort names, which many
+taggers write into 2.3 tags anyway. `lofty` drops those when writing 2.3, so `edit_file` tries again
+with 2.4. If fields would still be lost, the song is refused and left unchanged.
+MP4 pictures have no type, so the first one is the cover and the next one takes over when it's
+removed. APE files (`.ape`) use the same path as WavPack but are untested: `ffmpeg` can't generate one.
 
 ## Play queue (`queue`)
 
