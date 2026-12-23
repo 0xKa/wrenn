@@ -15,6 +15,8 @@ designing or styling any UI, and update it when a decision changes.
 | Density | **Compact:** 13 px body, 32 px track rows. | Fits large local libraries cleanly without wasting vertical space. |
 | Narrow windows | **Push-docked side rail ↔ 88 px peeking strip** (680–1080 px). | Keeps the two-column paper-sheets mental model with zero overlays or scrims, while letting the track table reclaim full 5-column width whenever the rail is tucked. |
 | Small windows | **Stacked sheets** (< 680 px, down to ~380 px). | Rotates the same two-sheet paper model from side-by-side into top-to-bottom with zero overlays or scrims. |
+| Covers that aren't square | **Natural shape:** centred in the square slot with the usual rounded corners, and no bars, border or background. | Shows the picture as it is, without frames that look like part of it. |
+| Changing a cover | **A preview dialog, then Save cover** (below). | The image is written into the user's file and can't be undone, so nothing happens on a menu click or a drop alone. |
 | UI icons | **Sharp origami** — custom minimal SVGs (`1.75 px` stroke, square caps, miter joins, solid transport). | Echoes the faceted isometric paper wren and crisp 3 px sheet corners; embeds directly via `rune::Icon::svg`. |
 
 ## Layout: paper sheets
@@ -93,6 +95,21 @@ Below 680 px wide, the two sheets stack vertically with no overlays or scrims (w
   clicking the artist name in the Now Playing sheet, via right-click → *Go to artist* (whose back
   button opens the full Artists list), or through live desk search; resizing below 680 px while
   already viewing `Artists` or an artist detail preserves that view in the bottom sheet.
+
+## Changing a song's cover
+
+- **Where:** *Set cover…* and *Remove cover…* are in a song's context menu, and are the whole menu
+  when right-clicking the now-playing cover, in every layout. *Remove cover…* is red, and disabled
+  when the song has no cover. Dropping an image on a song or on the now-playing cover is the same
+  as *Set cover…*. The target gets an amber outline, and the big cover says "Drop to set cover".
+- **Set dialog:** Current → New, the song, one sentence on what gets saved, Cancel and **Save
+  cover**. Only when the image isn't square, a **Crop | Show whole image** switch appears. Crop is
+  the default, and dragging the new cover moves the crop.
+- **Remove dialog:** Current → After, where After shows the folder's cover if one takes over, and a
+  red **Remove**.
+- **One song only.** There is no whole-album version.
+- The dialog closes at once and a toast reports the result. Unreadable images show a toast and
+  never open the dialog.
 
 ## Color scheme: Graphite, Neutral and deep amber
 

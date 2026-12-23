@@ -11,9 +11,9 @@ use rune_kit::{Kit, Placement, Popover, SortableItem, SortableList, SortableMove
 use wrenn_core::{PlaylistEntry, PlaylistId, format_duration};
 
 use super::artists::back_button;
-use super::menu;
+use super::{cover_dialog, menu};
 use crate::icons;
-use crate::state::{State, View};
+use crate::state::{DropTarget, State, View};
 use crate::theme::{self, Tokens};
 
 /// Playlists tab list view with "New playlist", "Import playlist", inline rename, and per-row
@@ -1184,5 +1184,11 @@ fn render_entry_row(
             s.menu_playlist_sub = false;
             s.menu = Some(p);
         });
+    if let Some(id) = tid {
+        if s.drop_target == Some(DropTarget::Track(id)) {
+            r = cover_dialog::drop_outline(r, tk);
+        }
+        r = cover_dialog::accept_cover_drop(r, id, DropTarget::Track(id));
+    }
     r
 }

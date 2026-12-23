@@ -6,12 +6,21 @@ and Removed. See docs/releasing.md.
 
 ## Unreleased
 
+### Added
+
+- Set a song's cover image. Right-click a song or the now-playing cover and choose "Set cover…", or
+  drop a JPEG, PNG or WebP image on either one. You see the old and new covers before anything
+  changes, and can crop an image that isn't square or keep all of it. The cover is saved inside the
+  music file, so other players show it too.
+- Remove the cover stored in a song with "Remove cover…".
+
 ### Changed
 
 - When an album's songs have different covers, the album now shows the most common one.
 
 ### Fixed
 
+- Covers that aren't square are no longer stretched.
 - Covers stored in WavPack files now show.
 
 ## 0.2.0 - 2026-12-22

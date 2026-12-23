@@ -115,6 +115,17 @@ entry in the same commit.
   `<table-key>-col-<col_id>`. Use `rt.find("header/album")` in headless tests when checking column
   visibility. *Confirmed at `ebcbdc9`.*
 
+- **`Dialog` paints with `layer_01`**, which is Wrenn's desk color. Set `metrics.dialog.fill` on the
+  `Kit`. *Confirmed at `ebcbdc9`.*
+
+### Focus and keys
+
+- **`on_press` alone doesn't make an element focusable.** `autofocus` and Tab skip it, and focus
+  goes to the next focusable element, such as a dialog's close button. Add `.focusable(true)`.
+  *Confirmed at `ebcbdc9`.*
+- **Enter doesn't press a focused element; only Space does.** Give buttons in a dialog their own
+  Enter handler, as `button` in `ui/cover_dialog.rs` does. *Confirmed at `ebcbdc9`.*
+
 ### Layout
 
 - **`El::center_y()` sets cross-axis alignment (`AlignItems::CENTER`) and there is no `center_x()`.**
@@ -164,6 +175,9 @@ entry in the same commit.
   so tiles decode to their exact displayed size and release CPU pixels after GPU upload.
   *Confirmed at `ebcbdc9`.*
 
+- **`El::pixels(..)` stretches the image to the element.** Use `pixels_fit(.., SurfaceFit::Fit)` to
+  keep its shape. *Confirmed at `ebcbdc9`.*
+
 ### Colors and theming
 
 - **`Color::srgb(u32)` is not `const`** (it converts to linear), so theme tokens are functions or
@@ -188,6 +202,9 @@ entry in the same commit.
   README at `ebcbdc9`.*
 - **A `type` step types into whatever has focus.** It ignores a `key` field. Focus the field first
   with a `tap` or a `focus_key` step. *From Rune's README at `ebcbdc9`.*
+- **In `Runtime` tests, changing `rt.state` directly doesn't rebuild the view.** Drive changes with
+  input events. File drops also need a few extra frames before their result shows. *Confirmed at
+  `ebcbdc9`.*
 - **`on_frame_presented` never fires under X11/Xvfb with the CPU painter.** It does fire on a real
   Wayland session. `on_frame_drawn` fires in both. *Confirmed at `ebcbdc9`.*
 
@@ -215,7 +232,7 @@ approach. Add a pattern when it first appears in the code.
 - **Covers (`crates/wrenn/src/ui/cover.rs`):** lazy decoding from `covers_dir/<hash>.jpg` via
   `ImageCache::file_scaled_with_limits` (`max_side = 256`, `mips = false`, `gpu_only = true`,
   scaled to `size * cx.env().scale`) with a 64-entry LRU cache trimmed in `App::on_rest` and
-  `App::on_memory_warning`, falling back to deterministic 135° `El::linear_gradient` placeholders
+  `App::on_memory_warning`, drawn in their own shape with `SurfaceFit::Fit`, falling back to deterministic 135° `El::linear_gradient` placeholders
   derived from `AlbumId`.
 - **Virtualized views:** `rune_kit::Table` for track lists, `El::virtual_rows` for Artists and
   Playlists, `El::virtual_grid` for the Albums cover grid, and `rune_kit::SortableList` with
@@ -228,6 +245,8 @@ approach. Add a pattern when it first appears in the code.
   `FileDialogOptions::filter(...)`, and export uses `Tx::save_file_with_filter` (`SaveFileChoice`
   with `filter_index`) so `.wrenn` and `.m3u8` format selection works across platforms and headless
   tests.
+- **Cover dialog (`crates/wrenn/src/ui/cover_dialog.rs`):** a kit `Dialog` over raw decoded pixels.
+  `on_key` in `main.rs` leaves all keys to the dialog while it is open.
 - **Scenes:** `SCENES` in `crates/wrenn/src/main.rs` is a `&[Scene]`, where
   `Scene = (&'static str, fn(&mut State))` is what `AppSpec::scenes` takes. The alias keeps clippy's
   `type_complexity` lint quiet.

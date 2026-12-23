@@ -10,8 +10,8 @@ use std::sync::mpsc::Sender;
 use rune::Tx;
 use wrenn_cli::control::{
     ControlCommand, ControlReply, ForwardedFolderAddJson, ForwardedFolderRemoveJson,
-    ForwardedScanJson, QueueClearJson, QueueMutateJson, QueueRemoveJson, QuitJson, RepeatJson,
-    ShowJson, ShuffleJson, ShuffleMode, VolumeJson,
+    ForwardedScanJson, LibraryChangedJson, QueueClearJson, QueueMutateJson, QueueRemoveJson,
+    QuitJson, RepeatJson, ShowJson, ShuffleJson, ShuffleMode, VolumeJson,
 };
 use wrenn_cli::resolve_playlist_in;
 use wrenn_core::{AlbumId, TrackId, decode_cli_path_arg};
@@ -707,6 +707,12 @@ pub fn apply_control_command(
         }
         ControlCommand::LibraryChanged => {
             state.request_reload_playlists(reply);
+            false
+        }
+        ControlCommand::TracksChanged => {
+            // The reload follows in the background; the CLI has nothing to wait for.
+            state.request_reload_library();
+            let _ = reply.send(ControlReply::ok(&LibraryChangedJson { reloaded: false }));
             false
         }
         ControlCommand::Scan => {

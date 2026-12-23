@@ -14,9 +14,10 @@ use std::time::{Duration, Instant};
 use rune::Waker;
 use wrenn_audio::{MpvConfig, MpvPlayer, Player, PlayerEvent};
 use wrenn_core::{
-    Album, AlbumId, Artist, ImportReport, Library, NewPlaylistEntry, Playlist, PlaylistEntry,
-    PlaylistId, ScanReport, SearchIndex, Track, TrackId, export_playlist_file, fold_for_search,
-    format_duration, import_playlist_file, scan_cancellable,
+    Album, AlbumId, Artist, CoverFit, CoverRemoval, CoverSource, ImportReport, Library,
+    NewPlaylistEntry, Playlist, PlaylistEntry, PlaylistId, ScanReport, SearchIndex, Track, TrackId,
+    export_playlist_file, fold_for_search, format_duration, import_playlist_file,
+    preview_cover_removal, remove_track_cover, scan_cancellable, set_track_cover,
 };
 use wrenn_platform::{Config as MediaControlsConfig, ControlEvent, MediaControls};
 
@@ -150,6 +151,46 @@ pub struct PlaylistsSnapshot {
     pub playlist_entries: HashMap<PlaylistId, Vec<PlaylistEntry>>,
 }
 
+/// A decoded cover image shared between the dialog and the worker that saves it.
+#[derive(Clone)]
+pub struct SharedCover(pub Arc<CoverSource>);
+
+impl PartialEq for SharedCover {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl std::fmt::Debug for SharedCover {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (w, h) = self.0.dimensions();
+        write!(f, "SharedCover({w}x{h})")
+    }
+}
+
+/// Longest side of the preview shown in the "Set cover" dialog.
+const COVER_PREVIEW_SIDE: u32 = 1024;
+
+/// An image picked as a cover, decoded, with a smaller RGBA copy for the dialog's preview.
+pub struct LoadedCover {
+    pub source: SharedCover,
+    pub preview: (u32, u32, Vec<u8>),
+}
+
+impl LoadedCover {
+    pub fn open(path: &Path) -> Result<Self, String> {
+        let source = CoverSource::open(path).map_err(|err| err.to_string())?;
+        Ok(Self::new(source))
+    }
+
+    pub fn new(source: CoverSource) -> Self {
+        Self {
+            preview: source.preview_rgba(COVER_PREVIEW_SIDE),
+            source: SharedCover(Arc::new(source)),
+        }
+    }
+}
+
 /// Messages delivered from background threads (`wrenn-library`, `wrenn-mpv`, `wrenn-audio-init`,
 /// `wrenn-media-init`, and the OS media controls service) to `AppSpec::poll` on the UI thread.
 pub enum BgEvent {
@@ -173,6 +214,26 @@ pub enum BgEvent {
     FoldersUpdated {
         snapshot: LibrarySnapshot,
         playlist_seq: u64,
+    },
+    /// A song's cover was changed in its file, or Wrenn was told the library changed.
+    TracksUpdated {
+        snapshot: LibrarySnapshot,
+        playlist_seq: u64,
+        toast: Option<String>,
+    },
+    /// Saving or removing a cover failed; the song is unchanged.
+    CoverFailed(String),
+    /// An image picked as a new cover was decoded, or couldn't be.
+    CoverLoaded {
+        request: u64,
+        track: TrackId,
+        result: Result<LoadedCover, String>,
+    },
+    /// What removing a song's cover would leave.
+    CoverRemovalReady {
+        request: u64,
+        track: TrackId,
+        result: Result<CoverRemoval, String>,
     },
     PlaylistsUpdated {
         playlists: PlaylistsSnapshot,
@@ -247,6 +308,14 @@ pub enum LibraryCommand {
         path: PathBuf,
     },
     ReloadPlaylists,
+    /// Reloads everything from SQLite after another process changed tracks.
+    ReloadLibrary,
+    SetCover {
+        track: TrackId,
+        source: SharedCover,
+        fit: CoverFit,
+    },
+    RemoveCover(TrackId),
     Shutdown,
 }
 
@@ -294,6 +363,38 @@ impl BackendHandles {
     /// Returns a clone of the outbound background event sender (used by `wrenn-control`).
     pub fn bg_tx(&self) -> Sender<BgEvent> {
         self.bg_tx.clone()
+    }
+
+    /// Decodes a picked image on its own thread, so a large one never blocks the UI or a scan.
+    pub fn load_cover(&self, request: u64, track: TrackId, path: PathBuf) {
+        self.spawn_cover_task(move || BgEvent::CoverLoaded {
+            request,
+            track,
+            result: LoadedCover::open(&path),
+        });
+    }
+
+    /// Reads a song off the UI thread to find out what removing its cover would leave.
+    pub fn preview_cover_removal(
+        &self,
+        request: u64,
+        track: TrackId,
+        path: PathBuf,
+        covers_dir: PathBuf,
+    ) {
+        self.spawn_cover_task(move || BgEvent::CoverRemovalReady {
+            request,
+            track,
+            result: preview_cover_removal(&path, &covers_dir).map_err(|err| err.to_string()),
+        });
+    }
+
+    fn spawn_cover_task(&self, task: impl FnOnce() -> BgEvent + Send + 'static) {
+        let bg_tx = self.bg_tx.clone();
+        let waker = self.waker.clone();
+        let _ = thread::Builder::new()
+            .name("wrenn-cover".to_owned())
+            .spawn(move || send_event(&bg_tx, &waker, task()));
     }
 
     /// Lazily spawns `wrenn-audio-init` (libmpv) off the UI thread on first playback demand.
@@ -934,9 +1035,73 @@ fn run_library_worker(
             LibraryCommand::ReloadPlaylists => {
                 emit_playlists_updated(&lib, &bg_tx, &waker, None, None, applied_playlist_seq);
             }
+            LibraryCommand::ReloadLibrary => {
+                emit_tracks_updated(&lib, &bg_tx, &waker, &cancel, None, applied_playlist_seq);
+            }
+            LibraryCommand::SetCover { track, source, fit } => {
+                let result = source
+                    .0
+                    .prepare(fit)
+                    .and_then(|data| set_track_cover(&mut lib, &paths.covers_dir, track, &data));
+                match result {
+                    Ok(_) => emit_tracks_updated(
+                        &lib,
+                        &bg_tx,
+                        &waker,
+                        &cancel,
+                        Some("Cover saved"),
+                        applied_playlist_seq,
+                    ),
+                    Err(err) => send_event(
+                        &bg_tx,
+                        &waker,
+                        BgEvent::CoverFailed(format!("Couldn't save cover: {err}")),
+                    ),
+                }
+            }
+            LibraryCommand::RemoveCover(track) => {
+                match remove_track_cover(&mut lib, &paths.covers_dir, track) {
+                    Ok(_) => emit_tracks_updated(
+                        &lib,
+                        &bg_tx,
+                        &waker,
+                        &cancel,
+                        Some("Cover removed"),
+                        applied_playlist_seq,
+                    ),
+                    Err(err) => send_event(
+                        &bg_tx,
+                        &waker,
+                        BgEvent::CoverFailed(format!("Couldn't remove cover: {err}")),
+                    ),
+                }
+            }
             LibraryCommand::Shutdown => break,
         }
     }
+}
+
+fn emit_tracks_updated(
+    lib: &Library,
+    bg_tx: &Sender<BgEvent>,
+    waker: &Waker,
+    cancel: &AtomicBool,
+    toast: Option<&str>,
+    playlist_seq: u64,
+) {
+    // Quitting: the change is stored, and nobody is left to show it to.
+    if cancel.load(Ordering::Relaxed) {
+        return;
+    }
+    let event = match load_snapshot(lib) {
+        Ok(snapshot) => BgEvent::TracksUpdated {
+            snapshot,
+            playlist_seq,
+            toast: toast.map(str::to_owned),
+        },
+        Err(err) => BgEvent::LibraryError(format!("Couldn't reload library: {err}")),
+    };
+    send_event(bg_tx, waker, event);
 }
 
 fn emit_playlists_updated(

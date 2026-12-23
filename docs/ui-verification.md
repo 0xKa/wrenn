@@ -73,6 +73,16 @@ Current scenes in `SCENES`:
 | `small-songs` | Graphite dark small window (`420×620`), stacked sheets on the `Songs` tab |
 | `small-light` | Neutral light small window (`420×620`), stacked sheets on the `Up next` tab |
 | `small-songs-light` | Neutral light small window (`420×620`), stacked sheets on the `Songs` tab |
+| `cover-menu` | Now-playing cover's context menu open (follows `--theme`) |
+| `cover-set` | Set cover dialog with a square image (follows `--theme`) |
+| `cover-crop` | Set cover dialog with a wide image, on Crop (follows `--theme`) |
+| `cover-whole` | Set cover dialog with a wide image, on Show whole image (follows `--theme`) |
+| `cover-remove` | Remove cover dialog (follows `--theme`) |
+| `cover-drop` | An image dragged over the now-playing cover (follows `--theme`) |
+| `cover-drop-row` | An image dragged over a song row (follows `--theme`) |
+| `narrow-cover-crop` | `cover-crop` in a narrow window (`900×600`) (follows `--theme`) |
+| `small-cover-crop` | `cover-crop` in a small window (`420×620`) (follows `--theme`) |
+| `small-cover-crop-light` | `small-cover-crop` in the light theme |
 
 Named scenes always reset `State` to isolated demo/empty data and never touch the real XDG data
 directory or start real audio. Headless runs without `--data-dir` likewise stay on demo data; pass

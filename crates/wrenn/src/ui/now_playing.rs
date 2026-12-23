@@ -4,7 +4,10 @@ use rune::shape::{LineCap, Shape};
 use rune::{Align, Cursor, Drag, El, Icon, Phase, Tx, col, el, icon, row, text};
 use wrenn_core::{Repeat, format_duration};
 
+use rune_kit::Kit;
+
 use super::cover::cover;
+use super::cover_dialog::now_playing_target;
 use crate::icons;
 use crate::state::{State, View};
 use crate::theme::{self, Tokens};
@@ -14,7 +17,7 @@ const FOLD_NARROW: f32 = 24.0;
 const FOLD_SMALL: f32 = 22.0;
 
 /// Desktop now-playing sheet (≥ 1080 px): big cover, metadata, seek, transport, and volume bar.
-pub fn sheet(s: &State, t: &Tokens, cover_size: f32) -> El {
+pub fn sheet(s: &State, k: &Kit, t: &Tokens, cover_size: f32, layer: &mut Vec<El>) -> El {
     let current = s.current_track.and_then(|id| s.track(id));
     let album_id = s.current_track.and_then(|id| s.album_for_track(id));
 
@@ -22,13 +25,20 @@ pub fn sheet(s: &State, t: &Tokens, cover_size: f32) -> El {
         .key("np-cover-wrap")
         .w_full()
         .justify_center()
-        .child(cover(
+        .child(now_playing_target(
             s,
-            album_id,
-            current.and_then(|tr| tr.cover.as_ref()),
-            cover_size,
-            2.0,
+            k,
             t,
+            cover(
+                s,
+                album_id,
+                current.and_then(|tr| tr.cover.as_ref()),
+                cover_size,
+                2.0,
+                t,
+            ),
+            cover_size,
+            layer,
         ));
 
     let (title, subtitle) = match current {
@@ -142,7 +152,7 @@ pub fn sheet(s: &State, t: &Tokens, cover_size: f32) -> El {
 
 /// Narrow-window expanded now-playing sheet (264 px rail): 168 px cover, tuck chevron, full seek
 /// and all five transport controls.
-pub fn narrow_expanded(s: &State, t: &Tokens, cover_size: f32) -> El {
+pub fn narrow_expanded(s: &State, k: &Kit, t: &Tokens, cover_size: f32, layer: &mut Vec<El>) -> El {
     let current = s.current_track.and_then(|id| s.track(id));
     let album_id = s.current_track.and_then(|id| s.album_for_track(id));
 
@@ -152,14 +162,27 @@ pub fn narrow_expanded(s: &State, t: &Tokens, cover_size: f32) -> El {
         .key("np-cover-wrap")
         .w_full()
         .h(cover_size)
-        .child(row().w_full().h_full().justify_center().child(cover(
-            s,
-            album_id,
-            current.and_then(|tr| tr.cover.as_ref()),
-            cover_size,
-            2.0,
-            t,
-        )))
+        .child(
+            row()
+                .w_full()
+                .h_full()
+                .justify_center()
+                .child(now_playing_target(
+                    s,
+                    k,
+                    t,
+                    cover(
+                        s,
+                        album_id,
+                        current.and_then(|tr| tr.cover.as_ref()),
+                        cover_size,
+                        2.0,
+                        t,
+                    ),
+                    cover_size,
+                    layer,
+                )),
+        )
         .child(tuck_btn);
 
     let (title, subtitle) = match current {
@@ -234,7 +257,7 @@ pub fn narrow_expanded(s: &State, t: &Tokens, cover_size: f32) -> El {
 }
 
 /// Narrow-window tucked peeking now-playing strip (88 px wide, flush on right edge).
-pub fn narrow_tucked(s: &State, t: &Tokens) -> El {
+pub fn narrow_tucked(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> El {
     let current = s.current_track.and_then(|id| s.track(id));
     let album_id = s.current_track.and_then(|id| s.album_for_track(id));
 
@@ -353,13 +376,20 @@ pub fn narrow_tucked(s: &State, t: &Tokens) -> El {
             el().key("np-peek-cover")
                 .cursor(Cursor::Pointer)
                 .on_press(|s: &mut State| s.toggle_narrow_rail())
-                .child(cover(
+                .child(now_playing_target(
                     s,
-                    album_id,
-                    current.and_then(|tr| tr.cover.as_ref()),
-                    62.0,
-                    2.0,
+                    k,
                     t,
+                    cover(
+                        s,
+                        album_id,
+                        current.and_then(|tr| tr.cover.as_ref()),
+                        62.0,
+                        2.0,
+                        t,
+                    ),
+                    62.0,
+                    layer,
                 )),
         )
         .child(
@@ -423,7 +453,7 @@ pub fn narrow_tucked(s: &State, t: &Tokens) -> El {
 
 /// Small-window (< 680 px) stacked top now-playing sheet: folded corner, 74 px cover beside
 /// title/artist/album, full seek bar, and all five transport controls.
-pub fn small_sheet(s: &State, t: &Tokens) -> El {
+pub fn small_sheet(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> El {
     let current = s.current_track.and_then(|id| s.track(id));
     let album_id = s.current_track.and_then(|id| s.album_for_track(id));
 
@@ -500,13 +530,20 @@ pub fn small_sheet(s: &State, t: &Tokens) -> El {
         .w_full()
         .gap(13.0)
         .center_y()
-        .child(cover(
+        .child(now_playing_target(
             s,
-            album_id,
-            current.and_then(|tr| tr.cover.as_ref()),
-            74.0,
-            2.0,
+            k,
             t,
+            cover(
+                s,
+                album_id,
+                current.and_then(|tr| tr.cover.as_ref()),
+                74.0,
+                2.0,
+                t,
+            ),
+            74.0,
+            layer,
         ))
         .child(meta);
 

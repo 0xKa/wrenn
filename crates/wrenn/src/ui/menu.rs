@@ -3,6 +3,7 @@
 use rune::{El, Tx};
 use rune_kit::{Kit, MenuEntry, MenuItem, context_menu};
 
+use super::cover_dialog;
 use crate::state::{State, View};
 use crate::theme::Tokens;
 
@@ -111,6 +112,12 @@ pub fn wrap_with_track_menu(
             );
         }
 
+        let has_cover = s
+            .menu_track
+            .and_then(|id| s.track(id))
+            .is_some_and(|tr| tr.cover.is_some());
+        let [set_cover, remove_cover] = cover_dialog::menu_items("ctx", has_cover, take_track);
+
         menu = menu
             .separator()
             .item(MenuItem::new("Go to album").key("ctx-go-album").on_select(
@@ -133,7 +140,10 @@ pub fn wrap_with_track_menu(
                             s.set_view(View::Artist(artist));
                         }
                     }),
-            );
+            )
+            .separator()
+            .item(set_cover)
+            .item(remove_cover);
     } else if let Some((pid, pos)) = playlist_entry {
         menu = menu.item(
             MenuItem::new("Remove from playlist")

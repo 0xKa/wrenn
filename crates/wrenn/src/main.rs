@@ -15,11 +15,11 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use rune::{App, AppSpec, ImageCache, Key, KeyEvent, PointerPress, TextEdit, Tx};
-use wrenn_core::{AlbumId, PlaylistId, Repeat};
+use wrenn_core::{AlbumId, CoverId, CoverSource, PlaylistId, Repeat};
 
 use paths::{DataPaths, parse_data_dir_arg, parse_launch_paths};
-use state::{ScanStatus, State, View};
-use worker::{AudioBackendMode, BackendConfig};
+use state::{CoverDialog, DropTarget, ScanStatus, State, View};
+use worker::{AudioBackendMode, BackendConfig, LoadedCover};
 
 /// Provisional application ID reported to Wayland/X11 so KDE Plasma groups Wrenn's window and
 /// matches its `.desktop` entry.
@@ -61,6 +61,16 @@ pub const SCENES: &[Scene] = &[
     ("small-songs", scene_small_songs),
     ("small-light", scene_small_light),
     ("small-songs-light", scene_small_songs_light),
+    ("cover-menu", scene_cover_menu),
+    ("cover-set", scene_cover_set),
+    ("cover-crop", scene_cover_crop),
+    ("cover-whole", scene_cover_whole),
+    ("cover-remove", scene_cover_remove),
+    ("cover-drop", scene_cover_drop),
+    ("cover-drop-row", scene_cover_drop_row),
+    ("narrow-cover-crop", scene_cover_crop),
+    ("small-cover-crop", scene_cover_crop),
+    ("small-cover-crop-light", scene_cover_crop_light),
 ];
 
 fn app_spec() -> AppSpec<State> {
@@ -408,6 +418,10 @@ fn main() {
 /// Window-wide keyboard shortcuts. Runs before focused controls, so typing keys stay untouched
 /// while the search field has focus.
 fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    // A modal dialog owns the keyboard: Space presses its focused button, not Play.
+    if s.cover_dialog.is_some() {
+        return false;
+    }
     let typing = tx.text_focused();
     match &ev.key {
         Key::Command('f') => {
@@ -668,6 +682,88 @@ fn scene_small_songs_light(s: &mut State) {
     s.dark_override = Some(false);
     s.small_show_queue = false;
     s.set_view(View::Songs);
+}
+
+/// A generated picture (a sun over a sea) to stand in for an image the user picked.
+fn scene_picture(w: u32, h: u32) -> LoadedCover {
+    let (fw, fh) = (w as f32, h as f32);
+    let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let (px, py) = (x as f32, y as f32);
+            let sun = (px - fw * 0.62).hypot(py - fh * 0.4) < fh.min(fw) * 0.17;
+            let color = if py > fh * 0.64 {
+                [0x15, 0x2A, 0x38]
+            } else if sun {
+                [0xF2, 0xB8, 0x80]
+            } else if py > fh * 0.64 - (px / fw * 9.0).sin().abs() * fh * 0.16 {
+                [0x2F, 0x5A, 0x6E]
+            } else {
+                [0x1F, 0x3A, 0x4D]
+            };
+            rgba.extend_from_slice(&[color[0], color[1], color[2], 255]);
+        }
+    }
+    LoadedCover::new(CoverSource::from_rgba(w, h, rgba).expect("the buffer matches its size"))
+}
+
+/// Showcase playback with "Set cover" open for the playing song.
+fn setup_set_cover(s: &mut State, w: u32, h: u32) {
+    setup_showcase_playback(s);
+    if let Some(id) = s.current_track {
+        s.open_set_cover(id, Ok(scene_picture(w, h)));
+    }
+}
+
+fn scene_cover_menu(s: &mut State) {
+    setup_showcase_playback(s);
+    if let Some(id) = s.current_track {
+        // Pretend the song has a cover, so "Remove cover…" is available.
+        let row = s.track_index[&id];
+        s.tracks[row].cover = Some(CoverId("demo".to_owned()));
+        s.cover_menu = Some((
+            PointerPress {
+                x: 1010.0,
+                y: 190.0,
+            },
+            id,
+        ));
+    }
+}
+
+fn scene_cover_set(s: &mut State) {
+    setup_set_cover(s, 600, 600);
+}
+
+fn scene_cover_crop(s: &mut State) {
+    setup_set_cover(s, 900, 500);
+}
+
+fn scene_cover_crop_light(s: &mut State) {
+    setup_set_cover(s, 900, 500);
+    s.dark_override = Some(false);
+}
+
+fn scene_cover_whole(s: &mut State) {
+    setup_set_cover(s, 900, 500);
+    s.set_cover_whole(true);
+}
+
+fn scene_cover_remove(s: &mut State) {
+    setup_showcase_playback(s);
+    s.cover_dialog = s
+        .current_track
+        .map(|track| CoverDialog::Remove { track, after: None });
+}
+
+fn scene_cover_drop(s: &mut State) {
+    setup_showcase_playback(s);
+    s.drop_target = Some(DropTarget::NowPlaying);
+}
+
+fn scene_cover_drop_row(s: &mut State) {
+    setup_showcase_playback(s);
+    s.drop_target = Some(DropTarget::Track(s.tracks[6].id));
 }
 
 // ---- Headless Runtime Tests ----------------------------------------------------------------
@@ -3838,5 +3934,404 @@ mod tests {
             Ok(_) => panic!("expected oversized socket path to fail"),
         };
         assert!(err.to_string().contains("byte limit"), "err={err}");
+    }
+
+    // ---- Covers ------------------------------------------------------------------------------
+
+    fn wide_image() -> PathBuf {
+        fixtures_dir().join("folder-cover/cover.jpg")
+    }
+
+    fn square_image() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/icons/png/wrenn-256.png")
+    }
+
+    /// Starts the real library worker on a scratch folder holding copies of `songs`.
+    fn cover_rt(
+        tmp: &Path,
+        songs: &[PathBuf],
+        audio: AudioBackendMode,
+        socket: bool,
+    ) -> (Runtime<State>, PathBuf) {
+        let music = tmp.join("music");
+        let data = tmp.join("data");
+        fs::create_dir_all(&music).unwrap();
+        fs::create_dir_all(&data).unwrap();
+        for song in songs {
+            fs::copy(song, music.join(song.file_name().unwrap())).unwrap();
+        }
+        let paths = DataPaths::from_data_dir(&data);
+        let mut lib = Library::open(&paths.db_path).unwrap();
+        lib.add_folder(&music).unwrap();
+        scan(
+            std::slice::from_ref(&music),
+            &mut lib,
+            &paths.covers_dir,
+            |_| {},
+        )
+        .unwrap();
+        drop(lib);
+        let mut state = State::for_backend(BackendConfig {
+            paths,
+            audio,
+            media_controls: false,
+        });
+        if socket {
+            let path = data.join("control.sock");
+            state =
+                state.with_control_socket(control::BoundControlSocket::bind_path(&path).unwrap());
+        }
+        let mut rt = headless_rt(state);
+        let count = songs.len();
+        wait_until(&mut rt, Duration::from_secs(5), move |s| {
+            !s.loading && s.tracks.len() == count && s.scan_progress.is_none()
+        });
+        (rt, data)
+    }
+
+    fn cover_song(name: &str) -> PathBuf {
+        fixtures_dir().join("../cover-fixtures").join(name)
+    }
+
+    fn toast(s: &State) -> &str {
+        s.toast.as_ref().map_or("", |t| t.message.as_str())
+    }
+
+    #[test]
+    fn set_cover_from_the_song_menu_crops_and_saves_while_playing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let tone =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../wrenn-audio/tests/fixtures/tone-3s.ogg");
+        let (mut rt, _) = cover_rt(tmp.path(), &[tone], AudioBackendMode::Null, false);
+        let id = rt.state.tracks[0].id;
+        rt.state.replace_queue(vec![id], 0);
+        wait_until(&mut rt, Duration::from_secs(5), |s| s.position_ms > 0);
+
+        let row = rt.state.track_keys[0].clone();
+        let (x, y) = rt.find(&row).unwrap();
+        rt.secondary_down(x, y);
+        rt.secondary_up(x, y);
+        rt.frame(10.0);
+        rt.click("ctx-set-cover");
+        rt.frame(10.1);
+        assert_eq!(rt.file_dialog().unwrap().1.title, "Set cover");
+        rt.resolve_file_dialog(Some(wide_image())).unwrap();
+        wait_until(&mut rt, Duration::from_secs(5), |s| {
+            s.cover_dialog.is_some()
+        });
+        assert!(rt.state.menu.is_none());
+
+        // Drag the picture to the right until its left edge shows.
+        rt.settle_all();
+        let (x, y) = rt.find("cover-new").unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_move(x + 20.0, y);
+        rt.frame(10.3);
+        match &rt.state.cover_dialog {
+            Some(CoverDialog::Set(set)) => assert!(set.position > 0.0 && set.position < 0.5),
+            _ => panic!("the dialog should stay open"),
+        }
+        rt.pointer_move(x + 300.0, y);
+        rt.pointer_up(x + 300.0, y);
+        rt.frame(10.4);
+
+        let before = rt.state.position_ms;
+        rt.click("cover-save");
+        assert!(rt.state.cover_dialog.is_none(), "the dialog closes at once");
+        wait_until(&mut rt, Duration::from_secs(5), |s| {
+            toast(s) == "Cover saved"
+        });
+        assert!(rt.state.tracks[0].cover.is_some());
+
+        // Playback carries on from the same place, without reloading the song.
+        assert!(rt.state.playing);
+        assert!(rt.state.position_ms >= before);
+        let after = rt.state.position_ms;
+        wait_until(&mut rt, Duration::from_secs(5), move |s| {
+            s.position_ms > after
+        });
+        wait_until(&mut rt, Duration::from_secs(6), |s| !s.playing);
+        assert!(!rt.state.toast.as_ref().is_some_and(|t| t.is_error));
+        rt.state.flush_on_quit();
+    }
+
+    #[test]
+    fn show_whole_image_saves_the_original_and_escape_cancels() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut rt, _) = cover_rt(
+            tmp.path(),
+            &[cover_song("song.flac")],
+            AudioBackendMode::Disabled,
+            false,
+        );
+        let id = rt.state.tracks[0].id;
+        let path = rt.state.tracks[0].path.clone();
+        let original = fs::read(&path).unwrap();
+
+        rt.state.load_cover_image(id, wide_image());
+        wait_until(&mut rt, Duration::from_secs(5), |s| {
+            s.cover_dialog.is_some()
+        });
+        rt.settle_all();
+        rt.click("cover-fit-whole");
+        rt.settle_all();
+        assert!(matches!(&rt.state.cover_dialog, Some(CoverDialog::Set(set)) if set.whole));
+        rt.key(key(Key::Escape));
+        rt.frame(20.0);
+        assert!(rt.state.cover_dialog.is_none());
+        assert_eq!(fs::read(&path).unwrap(), original);
+
+        rt.state.load_cover_image(id, wide_image());
+        wait_until(&mut rt, Duration::from_secs(5), |s| {
+            s.cover_dialog.is_some()
+        });
+        rt.state.set_cover_whole(true);
+        rt.frame(22.0);
+        rt.settle_all();
+        rt.key(key(Key::Enter));
+        wait_until(&mut rt, Duration::from_secs(5), |s| {
+            toast(s) == "Cover saved"
+        });
+        let image = fs::read(wide_image()).unwrap();
+        let saved = fs::read(&path).unwrap();
+        assert!(saved.windows(image.len()).any(|w| w == image));
+        rt.state.flush_on_quit();
+    }
+
+    #[test]
+    fn remove_cover_from_the_playing_cover_asks_first() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut rt, _) = cover_rt(
+            tmp.path(),
+            &[cover_song("song.mp3")],
+            AudioBackendMode::Disabled,
+            false,
+        );
+        let id = rt.state.tracks[0].id;
+        rt.state.load_cover_image(id, square_image());
+        wait_until(&mut rt, Duration::from_secs(5), |s| {
+            s.cover_dialog.is_some()
+        });
+        rt.state.confirm_cover_dialog();
+        wait_until(&mut rt, Duration::from_secs(5), |s| {
+            toast(s) == "Cover saved"
+        });
+
+        rt.state.replace_queue(vec![id], 0);
+        rt.frame(30.0);
+        rt.settle_all();
+        let (x, y) = rt.find("np-cover").unwrap();
+        rt.secondary_down(x, y);
+        rt.secondary_up(x, y);
+        rt.frame(30.1);
+        rt.settle_all();
+        rt.click("np-remove-cover");
+        wait_until(&mut rt, Duration::from_secs(5), |s| {
+            s.cover_dialog.is_some()
+        });
+        assert!(rt.state.cover_menu.is_none());
+        assert!(rt.state.tracks[0].cover.is_some());
+        // Enter on a focused Cancel cancels rather than confirming.
+        rt.settle_all();
+        rt.focus_by_role("button", "Cancel");
+        rt.key(key(Key::Enter));
+        rt.frame(0.05);
+        assert!(rt.state.cover_dialog.is_none());
+        assert!(rt.state.intents.is_empty() && rt.state.tracks[0].cover.is_some());
+        rt.state.request_remove_cover(id);
+        wait_until(&mut rt, Duration::from_secs(5), |s| {
+            s.cover_dialog.is_some()
+        });
+        rt.settle_all();
+        rt.click("cover-remove");
+        wait_until(&mut rt, Duration::from_secs(5), |s| {
+            toast(s) == "Cover removed"
+        });
+        assert_eq!(rt.state.tracks[0].cover, None);
+        rt.state.flush_on_quit();
+    }
+
+    #[test]
+    fn folder_covers_and_bad_images_explain_themselves() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut rt, _) = cover_rt(
+            tmp.path(),
+            &[cover_song("song.mp3")],
+            AudioBackendMode::Disabled,
+            false,
+        );
+        let id = rt.state.tracks[0].id;
+        rt.state.request_remove_cover(id);
+        wait_until(&mut rt, Duration::from_secs(5), |s| s.toast.is_some());
+        assert!(toast(&rt.state).contains("song's folder"));
+        assert!(rt.state.cover_dialog.is_none());
+
+        let broken = tmp.path().join("broken.png");
+        fs::write(&broken, b"\x89PNG\r\n\x1a\nnope").unwrap();
+        rt.state.toast = None;
+        rt.state.load_cover_image(id, broken);
+        wait_until(&mut rt, Duration::from_secs(5), |s| s.toast.is_some());
+        assert!(rt.state.toast.as_ref().unwrap().is_error);
+        assert!(toast(&rt.state).contains("the image is damaged"));
+        assert!(rt.state.cover_dialog.is_none());
+
+        // The song became read-only: the reason is shown and the song keeps its bytes.
+        let path = rt.state.tracks[0].path.clone();
+        let original = fs::read(&path).unwrap();
+        let mut permissions = fs::metadata(&path).unwrap().permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(&path, permissions).unwrap();
+        rt.state.toast = None;
+        rt.state.load_cover_image(id, square_image());
+        wait_until(&mut rt, Duration::from_secs(5), |s| {
+            s.cover_dialog.is_some()
+        });
+        rt.state.confirm_cover_dialog();
+        wait_until(&mut rt, Duration::from_secs(5), |s| s.toast.is_some());
+        assert_eq!(
+            toast(&rt.state),
+            "Couldn't save cover: the file is read-only"
+        );
+        assert_eq!(fs::read(&path).unwrap(), original);
+        rt.state.flush_on_quit();
+    }
+
+    #[test]
+    fn quitting_right_after_save_still_saves() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut rt, _) = cover_rt(
+            tmp.path(),
+            &[cover_song("song.m4a")],
+            AudioBackendMode::Disabled,
+            false,
+        );
+        let id = rt.state.tracks[0].id;
+        let path = rt.state.tracks[0].path.clone();
+        rt.state.load_cover_image(id, square_image());
+        wait_until(&mut rt, Duration::from_secs(5), |s| {
+            s.cover_dialog.is_some()
+        });
+        rt.state.confirm_cover_dialog();
+        rt.state.flush_on_quit();
+        let image = fs::read(square_image()).unwrap();
+        let saved = fs::read(&path).unwrap();
+        assert!(saved.windows(image.len()).any(|w| w == image));
+    }
+
+    #[test]
+    fn dropped_images_open_the_dialog_only_on_songs_and_the_playing_cover() {
+        let mut s = State::demo();
+        setup_showcase_playback(&mut s);
+        let playing = s.current_track.unwrap();
+        let row_id = s.tracks[6].id;
+        let row_key = s.track_keys[6].clone();
+        let mut rt = headless_rt(s);
+        let track = |rt: &Runtime<State>| rt.state.cover_dialog.as_ref().map(CoverDialog::track_id);
+
+        // The first frame after a drop finds the target, the next ones deliver it and open the dialog.
+        let drop_at = |rt: &mut Runtime<State>, paths, at| {
+            rt.drop_files(paths, at);
+            for _ in 0..3 {
+                rt.frame(0.02);
+            }
+        };
+
+        // Over a row and the cover, the target lights up; leaving clears it.
+        let row = rt.find(&row_key).unwrap();
+        let cover = rt.find("np-cover").unwrap();
+        rt.drag_files(vec![wide_image()], Some(row));
+        rt.frame(0.1);
+        assert_eq!(rt.state.drop_target, Some(DropTarget::Track(row_id)));
+        rt.drag_files(vec![wide_image()], Some(cover));
+        rt.frame(0.2);
+        assert_eq!(rt.state.drop_target, Some(DropTarget::NowPlaying));
+        assert!(rt.find("np-cover-drop").is_some());
+        rt.drag_files_leave();
+        rt.frame(0.3);
+        assert_eq!(rt.state.drop_target, None);
+
+        drop_at(&mut rt, vec![wide_image()], Some(row));
+        assert_eq!(track(&rt), Some(row_id));
+        rt.key(key(Key::Escape));
+        rt.frame(0.5);
+        rt.settle_all();
+        drop_at(&mut rt, vec![wide_image()], Some(cover));
+        assert_eq!(track(&rt), Some(playing));
+        assert_eq!(rt.state.drop_target, None);
+        rt.key(key(Key::Escape));
+        rt.frame(0.7);
+        rt.settle_all();
+
+        // Elsewhere, it only explains where to drop it, and adds no music folder.
+        for at in [None, Some((600.0, 20.0))] {
+            rt.state.toast = None;
+            drop_at(&mut rt, vec![wide_image()], at);
+            assert!(toast(&rt.state).starts_with("To set a cover"));
+            assert!(rt.state.cover_dialog.is_none());
+            assert!(rt.state.music_folders.is_empty());
+        }
+
+        // Songs dropped together with their cover image are a library drop, even on a row.
+        let song = fixtures_dir().join("tagged/01-sunrise.flac");
+        drop_at(&mut rt, vec![song.clone(), wide_image()], Some(row));
+        assert!(rt.state.cover_dialog.is_none());
+        assert_eq!(rt.state.music_folders, [song.parent().unwrap()]);
+    }
+
+    #[test]
+    fn cover_menu_opens_in_every_layout_only_while_a_song_is_loaded() {
+        for (w, h, expanded) in [
+            (1280.0, 800.0, false),
+            (900.0, 600.0, true),
+            (900.0, 600.0, false),
+            (420.0, 620.0, false),
+        ] {
+            let mut s = State::demo();
+            setup_showcase_playback(&mut s);
+            s.narrow_rail_expanded = expanded;
+            let env = Env {
+                system_dark: true,
+                scale: 1.0,
+            };
+            let mut rt = App::new(app_spec())
+                .with_state(s)
+                .headless_runtime((w, h), env);
+            rt.frame(0.1);
+            rt.settle_all();
+            let (x, y) = rt.find("np-cover").unwrap();
+            rt.secondary_down(x, y);
+            rt.secondary_up(x, y);
+            rt.frame(0.2);
+            assert!(rt.state.cover_menu.is_some(), "{w}x{h} expanded={expanded}");
+            assert!(rt.find("np-set-cover").is_some());
+        }
+        let rt = headless_rt(State::demo());
+        assert!(rt.find("np-cover").is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cli_cover_commands_show_up_in_the_open_window() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut rt, data) = cover_rt(
+            tmp.path(),
+            &[cover_song("song.opus")],
+            AudioBackendMode::Disabled,
+            true,
+        );
+        let id = rt.state.tracks[0].id.0.to_string();
+        let image = square_image();
+        let args = ["cover", "set", &id, image.to_str().unwrap()];
+        let (code, _, err) = drive_cli(&mut rt, &data, &args);
+        assert_eq!(code, wrenn_cli::EXIT_OK, "{err}");
+        wait_until(&mut rt, Duration::from_secs(5), |s| {
+            s.tracks[0].cover.is_some()
+        });
+        let (code, _, err) = drive_cli(&mut rt, &data, &["cover", "remove", &id]);
+        assert_eq!(code, wrenn_cli::EXIT_OK, "{err}");
+        wait_until(&mut rt, Duration::from_secs(5), |s| {
+            s.tracks[0].cover.is_none()
+        });
+        rt.state.flush_on_quit();
     }
 }

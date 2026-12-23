@@ -156,6 +156,7 @@ pub enum ControlCommand {
     Show,
     Quit,
     LibraryChanged,
+    TracksChanged,
     Scan,
     FolderAdd {
         path: String,
@@ -409,6 +410,7 @@ pub fn parse_request_line(raw: &[u8]) -> Result<ControlCommand, String> {
             | "show"
             | "quit"
             | "library-changed"
+            | "tracks-changed"
             | "scan"
             | "folder-add"
             | "folder-remove"
@@ -517,6 +519,7 @@ fn validate_command(cmd: &ControlCommand) -> Result<(), String> {
         | ControlCommand::Show
         | ControlCommand::Quit
         | ControlCommand::LibraryChanged
+        | ControlCommand::TracksChanged
         | ControlCommand::Scan => {}
     }
     Ok(())
@@ -761,6 +764,7 @@ mod tests {
             ControlCommand::Show,
             ControlCommand::Quit,
             ControlCommand::LibraryChanged,
+            ControlCommand::TracksChanged,
             ControlCommand::Scan,
             ControlCommand::FolderAdd {
                 path: "/music/Jazz".to_owned(),

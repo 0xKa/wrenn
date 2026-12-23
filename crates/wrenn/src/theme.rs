@@ -5,7 +5,7 @@
 use std::sync::OnceLock;
 
 use rune::{Color, El, Shadow, TextStyle};
-use rune_kit::{Kit, PaletteSeed};
+use rune_kit::{DialogMetrics, Kit, PaletteSeed};
 
 /// Bundled primary UI font (Bricolage Grotesque variable TTF, OFL).
 pub const FONT_BRICOLAGE: &[u8] =
@@ -282,6 +282,13 @@ fn build_kit(dark: bool) -> Kit {
     k.ty.text_small_medium = BODY_MEDIUM;
     k.ty.small = HEADER_LABEL;
     k.ty.mono = MONO;
+    // Pitfall: like context menus, dialogs paint with `layer_01`, which matches the paper sheet.
+    k.metrics.dialog = Some(DialogMetrics {
+        fill: Some(t.menu_bg),
+        border_width: 1.0,
+        title: Some(BODY_SEMIBOLD),
+        ..DialogMetrics::kit(&k)
+    });
     // Pitfall: Kit::popover_escape defaults to false; enable so Escape dismisses popovers.
     k.popover_escape = true;
     // Pitfall: kit form fields (TextInput, TextArea, Select, Combobox) default to a fixed 280 pt

@@ -4,6 +4,7 @@
 pub mod albums;
 pub mod artists;
 pub mod cover;
+pub mod cover_dialog;
 pub mod desk;
 pub mod empty;
 pub mod folders;
@@ -93,7 +94,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                     .h_full()
                     .min_h(0.0)
                     .gap(18.0)
-                    .child(now_playing::sheet(s, &t, cover_size))
+                    .child(now_playing::sheet(s, k, &t, cover_size, &mut layer))
                     .child(queue::sheet(s, k, &t));
 
                 row()
@@ -134,7 +135,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                         .transition(Transition::opacity())
                         .transition_motion(fade_in, fade_out)
                         .enter_delay(0.06)
-                        .child(now_playing::narrow_expanded(s, &t, cover_size))
+                        .child(now_playing::narrow_expanded(
+                            s, k, &t, cover_size, &mut layer,
+                        ))
                         .child(queue::narrow_expanded(s, k, &t))
                 } else {
                     col()
@@ -146,7 +149,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                         .transition(Transition::opacity())
                         .transition_motion(fade_in, fade_out)
                         .enter_delay(0.06)
-                        .child(now_playing::narrow_tucked(s, &t))
+                        .child(now_playing::narrow_tucked(s, k, &t, &mut layer))
                         .child(queue::narrow_tucked(s, &t))
                 };
 
@@ -182,13 +185,14 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .px(outer_x)
                 .pb(16.0)
                 .gap(12.0)
-                .child(now_playing::small_sheet(s, &t))
+                .child(now_playing::small_sheet(s, k, &t, &mut layer))
                 .child(library::small_sheet(s, k, &t, win_w, &mut layer)),
         }
     };
 
     folders::popover(s, k, &t, win_w, &mut layer);
     playlists::delete_popover(s, k, &t, win_w, &mut layer);
+    cover_dialog::dialog(s, k, &t, win_w, &mut layer);
 
     if let Some(notice) = &s.toast {
         let toast = Toast::new("wrenn-toast", notice.message.clone())

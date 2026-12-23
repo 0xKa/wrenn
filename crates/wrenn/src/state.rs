@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Duration;
 
-use rune::{FileDialogOptions, Image, ImageCache, ImageLimits, PointerPress, TextEdit, Tx, Waker};
+use rune::{
+    FileDialogOptions, Image, ImageCache, ImageLimits, Pixels, PointerPress, TextEdit, Tx, Waker,
+};
 use rune_kit::{SortDir, SortableState, TableState};
 use wrenn_audio::{Player, PlayerEvent};
 use wrenn_cli::TrackJson;
@@ -16,9 +18,10 @@ use wrenn_cli::control::{
     ScanProgressJson, StatusJson,
 };
 use wrenn_core::{
-    Album, AlbumId, Artist, CoverId, ImportReport, NewPlaylistEntry, Playlist, PlaylistEntry,
-    PlaylistId, Queue, Repeat, SearchIndex, Track, TrackId, TrackSortColumn, fold_for_search,
-    is_supported_audio_path, is_supported_playlist_path, sort_track_indices,
+    Album, AlbumId, Artist, CoverFit, CoverId, CoverRemoval, ImportReport, NewPlaylistEntry,
+    Playlist, PlaylistEntry, PlaylistId, Queue, Repeat, SUPPORTED_COVER_EXTENSIONS, SearchIndex,
+    Track, TrackId, TrackSortColumn, fold_for_search, is_supported_audio_path,
+    is_supported_cover_path, is_supported_playlist_path, preview_cover_removal, sort_track_indices,
 };
 use wrenn_platform::{
     ControlEvent, MediaControls, Metadata as MediaMetadata, Playback as MediaPlayback,
@@ -29,8 +32,8 @@ use crate::demo;
 use crate::paths::{dropped_paths_to_folders, short_folder_label, tilde_path};
 use crate::persistence::PersistedPlayback;
 use crate::worker::{
-    BackendConfig, BackendHandles, BgEvent, LibraryCommand, LibrarySnapshot, PlaylistsSnapshot,
-    PreparedLibrary, spawn_backend,
+    BackendConfig, BackendHandles, BgEvent, LibraryCommand, LibrarySnapshot, LoadedCover,
+    PlaylistsSnapshot, PreparedLibrary, SharedCover, spawn_backend,
 };
 
 /// Bounded timeout when joining `wrenn-library` on quit so pending saves/edits finish without
@@ -105,7 +108,7 @@ pub enum PlayerCommand {
 }
 
 /// Non-playback UI intents queued for the host integration layer.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum AppIntent {
     AddFolderRequested,
     AddFolders(Vec<PathBuf>),
@@ -155,6 +158,71 @@ pub enum AppIntent {
         to: usize,
     },
     ReloadPlaylists,
+    ReloadLibrary,
+    /// Opens the system file picker for a song's new cover.
+    PickCover(TrackId),
+    SetCover {
+        track: TrackId,
+        source: SharedCover,
+        fit: CoverFit,
+    },
+    RemoveCover(TrackId),
+}
+
+/// The open cover dialog.
+pub enum CoverDialog {
+    Set(SetCover),
+    Remove {
+        track: TrackId,
+        /// The cover shown once the embedded one is gone.
+        after: Option<CoverId>,
+    },
+}
+
+impl CoverDialog {
+    pub fn track_id(&self) -> TrackId {
+        match self {
+            Self::Set(set) => set.track,
+            Self::Remove { track, .. } => *track,
+        }
+    }
+}
+
+/// A picked image waiting for "Save cover".
+pub struct SetCover {
+    pub track: TrackId,
+    pub source: SharedCover,
+    /// Preview of the whole image.
+    pub pixels: Pixels,
+    pub width: u32,
+    pub height: u32,
+    /// Where the square crop sits along the longer side, `0.0..=1.0`.
+    pub position: f32,
+    /// Show the whole image instead of cropping it.
+    pub whole: bool,
+}
+
+impl SetCover {
+    pub fn is_square(&self) -> bool {
+        self.width == self.height
+    }
+
+    fn fit(&self) -> CoverFit {
+        if self.whole {
+            CoverFit::Whole
+        } else {
+            CoverFit::Crop {
+                position: self.position,
+            }
+        }
+    }
+}
+
+/// What an image dragged from another app is over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DropTarget {
+    Track(TrackId),
+    NowPlaying,
 }
 
 /// Background scan progress displayed on the desk while indexing music folders.
@@ -318,6 +386,12 @@ pub struct State {
     pub menu_track: Option<TrackId>,
     pub menu_playlist_sub: bool,
     pub menu_playlist_entry: Option<(PlaylistId, usize)>,
+    /// The now-playing cover's context menu, and the song it was opened for.
+    pub cover_menu: Option<(PointerPress, TrackId)>,
+    pub cover_dialog: Option<CoverDialog>,
+    /// Bumped per image or removal preview requested, so only the latest one opens a dialog.
+    cover_request: u64,
+    pub drop_target: Option<DropTarget>,
     pub creating_playlist: bool,
     pub new_playlist_edit: TextEdit,
     pub new_playlist_seed_tracks: Vec<TrackId>,
@@ -441,6 +515,10 @@ impl State {
             menu_track: None,
             menu_playlist_sub: false,
             menu_playlist_entry: None,
+            cover_menu: None,
+            cover_dialog: None,
+            cover_request: 0,
+            drop_target: None,
             creating_playlist: false,
             new_playlist_edit: TextEdit::new(""),
             new_playlist_seed_tracks: Vec::new(),
@@ -866,6 +944,18 @@ impl State {
             _ => {}
         }
 
+        // A menu or dialog for a song that is gone has nothing left to act on.
+        if let Some(open) = &self.cover_dialog
+            && !self.track_index.contains_key(&open.track_id())
+        {
+            self.cover_dialog = None;
+        }
+        if let Some((_, id)) = self.cover_menu
+            && !self.track_index.contains_key(&id)
+        {
+            self.cover_menu = None;
+        }
+
         // Preserve table selection by TrackId key (`t<id>`) if the selected track still exists.
         if let Some(sel) = selected_keys.first() {
             let still_exists = sel
@@ -1068,6 +1158,118 @@ impl State {
         self.menu_track = None;
         self.menu_playlist_sub = false;
         self.menu_playlist_entry = None;
+        self.cover_menu = None;
+    }
+
+    // ---- Covers ----------------------------------------------------------------------------
+
+    /// Asks for an image file to use as the cover of `track`.
+    pub fn request_set_cover(&mut self, track: TrackId) {
+        self.intents.push(AppIntent::PickCover(track));
+    }
+
+    /// Reads the picked or dropped image at `path`, then opens the "Set cover" dialog.
+    pub fn load_cover_image(&mut self, track: TrackId, path: PathBuf) {
+        self.cover_request += 1;
+        match &self.backend {
+            Some(backend) => backend.load_cover(self.cover_request, track, path),
+            None => self.open_set_cover(track, LoadedCover::open(&path)),
+        }
+    }
+
+    pub fn open_set_cover(&mut self, track: TrackId, loaded: Result<LoadedCover, String>) {
+        match loaded {
+            Ok(cover) if self.track_index.contains_key(&track) => {
+                self.close_menu();
+                let (width, height) = cover.source.0.dimensions();
+                let (w, h, rgba) = cover.preview;
+                self.cover_dialog = Some(CoverDialog::Set(SetCover {
+                    track,
+                    source: cover.source,
+                    pixels: Pixels::from_rgba(w, h, rgba),
+                    width,
+                    height,
+                    position: 0.5,
+                    whole: false,
+                }));
+            }
+            Ok(_) => {}
+            Err(reason) => self.show_toast(format!("Couldn't use that image: {reason}"), true),
+        }
+    }
+
+    /// Finds out what removing the cover of `track` would leave, then asks for confirmation.
+    pub fn request_remove_cover(&mut self, track: TrackId) {
+        let Some(path) = self.track(track).map(|tr| tr.path.clone()) else {
+            return;
+        };
+        let Some(covers_dir) = self.covers_dir.clone() else {
+            return;
+        };
+        self.cover_request += 1;
+        match &self.backend {
+            Some(backend) => {
+                backend.preview_cover_removal(self.cover_request, track, path, covers_dir);
+            }
+            None => {
+                let result =
+                    preview_cover_removal(&path, &covers_dir).map_err(|err| err.to_string());
+                self.open_remove_cover(track, result);
+            }
+        }
+    }
+
+    fn open_remove_cover(&mut self, track: TrackId, removal: Result<CoverRemoval, String>) {
+        match removal {
+            Ok(removal) if removal.embedded => {
+                if self.track_index.contains_key(&track) {
+                    self.close_menu();
+                    self.cover_dialog = Some(CoverDialog::Remove {
+                        track,
+                        after: removal.after,
+                    });
+                }
+            }
+            Ok(_) => self.show_toast(
+                "This cover is an image in the song's folder. There's nothing in the song to remove.",
+                false,
+            ),
+            Err(reason) => self.show_toast(format!("Couldn't read the song: {reason}"), true),
+        }
+    }
+
+    /// Switches a wide or tall image between cropping and showing all of it.
+    pub fn set_cover_whole(&mut self, whole: bool) {
+        if let Some(CoverDialog::Set(set)) = &mut self.cover_dialog {
+            set.whole = whole;
+        }
+    }
+
+    pub fn close_cover_dialog(&mut self) {
+        self.cover_dialog = None;
+    }
+
+    /// Saves or removes the cover in the background and closes the dialog.
+    pub fn confirm_cover_dialog(&mut self) {
+        let intent = match self.cover_dialog.take() {
+            Some(CoverDialog::Set(set)) => AppIntent::SetCover {
+                track: set.track,
+                fit: set.fit(),
+                source: set.source,
+            },
+            Some(CoverDialog::Remove { track, .. }) => AppIntent::RemoveCover(track),
+            None => return,
+        };
+        // Both run on the library thread, which a scan keeps busy.
+        if self.scan_progress.is_some() {
+            self.show_toast("The cover will be updated after the scan", false);
+        }
+        self.intents.push(intent);
+    }
+
+    /// Reloads the whole library after another process, such as the CLI, changed tracks.
+    pub fn request_reload_library(&mut self) {
+        self.intents.push(AppIntent::ReloadLibrary);
     }
 
     /// Switches to `view`, clears table selection and open overlays, and refreshes cached rows
@@ -2150,13 +2352,21 @@ impl State {
 
     /// Handles OS files/folders dropped onto the window: playlist files (`.wrenn`, `.m3u`,
     /// `.m3u8`) are imported, while audio files and folders add their directories and scan them.
+    /// Images only do something on a song or the playing cover, which handle them themselves.
     pub fn handle_dropped_paths(&mut self, paths: &[PathBuf]) {
+        if !paths.is_empty() && paths.iter().all(|p| is_supported_cover_path(p)) {
+            self.show_toast(
+                "To set a cover, drop the image on a song or on the playing cover",
+                false,
+            );
+            return;
+        }
         let mut playlist_files = Vec::new();
         let mut other_paths = Vec::new();
         for path in paths {
             if is_supported_playlist_path(path) {
                 playlist_files.push(path.clone());
-            } else {
+            } else if !is_supported_cover_path(path) {
                 other_paths.push(path.clone());
             }
         }
@@ -2676,6 +2886,42 @@ impl State {
                     self.refresh_library_inner(snapshot, preserve_playlists);
                     changed = true;
                 }
+                BgEvent::TracksUpdated {
+                    snapshot,
+                    playlist_seq,
+                    toast,
+                } => {
+                    let preserve_playlists = playlist_seq < self.playlist_seq;
+                    self.refresh_library_inner(snapshot, preserve_playlists);
+                    if let Some(msg) = toast {
+                        self.show_toast(msg, false);
+                    }
+                    changed = true;
+                }
+                BgEvent::CoverFailed(msg) => {
+                    self.show_toast(msg, true);
+                    changed = true;
+                }
+                BgEvent::CoverLoaded {
+                    request,
+                    track,
+                    result,
+                } => {
+                    if request == self.cover_request {
+                        self.open_set_cover(track, result);
+                        changed = true;
+                    }
+                }
+                BgEvent::CoverRemovalReady {
+                    request,
+                    track,
+                    result,
+                } => {
+                    if request == self.cover_request {
+                        self.open_remove_cover(track, result);
+                        changed = true;
+                    }
+                }
                 BgEvent::PlaylistsUpdated {
                     playlists,
                     open_playlist,
@@ -2931,6 +3177,43 @@ impl State {
                         let _ = backend.lib_tx.send(LibraryCommand::ReloadPlaylists);
                     }
                 }
+                AppIntent::ReloadLibrary => {
+                    if let Some(backend) = &self.backend {
+                        let _ = backend.lib_tx.send(LibraryCommand::ReloadLibrary);
+                    }
+                }
+                AppIntent::PickCover(track) => {
+                    let opts = FileDialogOptions {
+                        title: "Set cover".to_owned(),
+                        confirm_label: Some("Choose".to_owned()),
+                        ..FileDialogOptions::default()
+                    }
+                    .filter("Images", SUPPORTED_COVER_EXTENSIONS);
+                    tx.open_file(opts, move |s: &mut State, result, _tx| match result {
+                        Ok(Some(path)) => s.load_cover_image(track, path),
+                        Ok(None) => {}
+                        Err(err) => {
+                            s.show_toast(format!("Couldn't open file picker: {err}"), true);
+                        }
+                    });
+                }
+                AppIntent::SetCover { track, source, fit } => {
+                    if let Some(backend) = &self.backend {
+                        let _ =
+                            backend
+                                .lib_tx
+                                .send(LibraryCommand::SetCover { track, source, fit });
+                    } else {
+                        self.show_toast("Setting a cover requires a library database", true);
+                    }
+                }
+                AppIntent::RemoveCover(track) => {
+                    if let Some(backend) = &self.backend {
+                        let _ = backend.lib_tx.send(LibraryCommand::RemoveCover(track));
+                    } else {
+                        self.show_toast("Removing a cover requires a library database", true);
+                    }
+                }
             }
         }
 
@@ -3074,7 +3357,18 @@ impl State {
                             to,
                         });
                     }
+                    AppIntent::SetCover { track, source, fit } => {
+                        let _ =
+                            backend
+                                .lib_tx
+                                .send(LibraryCommand::SetCover { track, source, fit });
+                    }
+                    AppIntent::RemoveCover(track) => {
+                        let _ = backend.lib_tx.send(LibraryCommand::RemoveCover(track));
+                    }
                     AppIntent::AddFolderRequested
+                    | AppIntent::PickCover(_)
+                    | AppIntent::ReloadLibrary
                     | AppIntent::RescanRequested
                     | AppIntent::ImportPlaylistRequested
                     | AppIntent::ExportPlaylistRequested(_)

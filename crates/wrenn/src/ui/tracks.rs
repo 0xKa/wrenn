@@ -9,9 +9,9 @@ use rune::{
 use rune_kit::{Cell, Kit, Table, TableColumn, TableStyle};
 use wrenn_core::TrackId;
 
-use super::menu;
+use super::{cover_dialog, menu};
 use crate::icons;
-use crate::state::{State, View};
+use crate::state::{DropTarget, State, View};
 use crate::theme::{self, Tokens};
 
 pub fn table(
@@ -160,6 +160,10 @@ pub fn table(
                     inset: true,
                 });
             }
+            if s.drop_target == Some(DropTarget::Track(tr_id)) {
+                r = cover_dialog::drop_outline(r, &tk);
+            }
+            r = cover_dialog::accept_cover_drop(r, tr_id, DropTarget::Track(tr_id));
             r.on_secondary_press(move |s: &mut State, p: PointerPress, _tx: &mut Tx| {
                 if let Some(&tidx) = s.track_index.get(&tr_id) {
                     let row_key = &s.track_keys[tidx];
@@ -329,7 +333,10 @@ pub fn compact_list(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> El {
                         inset: true,
                     });
                 }
-                r
+                if s.drop_target == Some(DropTarget::Track(tr_id)) {
+                    r = cover_dialog::drop_outline(r, &tk);
+                }
+                cover_dialog::accept_cover_drop(r, tr_id, DropTarget::Track(tr_id))
             },
         );
 
