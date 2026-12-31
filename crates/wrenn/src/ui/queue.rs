@@ -1,7 +1,7 @@
 //! Queue paper sheets across Desktop, Narrow (tucked & expanded), and Small bottom-sheet tab.
 
 use rune::{Align, Cursor, El, Shadow, col, el, icon, row, text};
-use rune_kit::{Kit, SortableItem, SortableList, SortableMove};
+use rune_kit::{Kit, ScrollBar, SortableItem, SortableList, SortableMove};
 
 use super::cover::cover;
 use crate::icons;
@@ -347,7 +347,7 @@ fn sortable_queue_body(
                     .w_full()
                     .h(row_h)
                     .pl(pad_l)
-                    .pr(6.0)
+                    .pr(theme::SCROLL_BAR_ROOM)
                     .gap(9.0)
                     .center_y()
                     .corners(if is_current {
@@ -403,6 +403,7 @@ fn sortable_queue_body(
                     .on_press(move |s: &mut State| s.jump_to_queue_index(i))
             },
         )
+        .decorate_scroll_viewport(move |list| list.scroll_bar_styled(theme::scroll_bar(&tk)))
         .on_move(|s: &mut State, mv: SortableMove| {
             s.move_queue_item(mv.from_index, mv.to_index);
         })

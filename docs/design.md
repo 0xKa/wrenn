@@ -56,6 +56,11 @@ Every panel is a sheet of paper resting on a desk. At the default 1280×800 wind
   small stack of sheets.
 - **No bottom bar.** The player lives in the now-playing sheet.
 
+- **Scroll bars:** every list that is longer than its sheet has one, always visible: a 3 px line in
+  see-through ink at the right edge. It grows to 7 px and gets stronger when the pointer is within
+  14 px of the edge, and can be dragged or clicked above and below. It is never amber, which marks
+  what is playing. Buttons at the end of a row stay clear of it.
+
 Rules for the paper look:
 
 - **Restraint.** The metaphor lives in shape, layering and shadow. No paper textures, grain or

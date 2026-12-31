@@ -5067,6 +5067,35 @@ mod tests {
     }
 
     #[test]
+    fn dragging_the_scroll_bar_scrolls_and_stays_clear_of_row_buttons() {
+        let mut rt = headless_rt(State::demo());
+        let id = rt.state.tracks[0].id;
+        rt.state.replace_queue(vec![id; 50], 0);
+        rt.invalidate();
+        rt.frame(0.1);
+        rt.settle_all();
+        let first = rt.state.track_keys[0].clone();
+        let last = rt.state.track_keys[rt.state.tracks.len() - 1].clone();
+        assert!(rt.find(&first).is_some());
+
+        // The library sheet's right edge, at the top of the list.
+        rt.pointer_down(866.0, 142.0);
+        rt.pointer_move(866.0, 400.0);
+        rt.frame(0.2);
+        rt.pointer_move(866.0, 790.0);
+        rt.pointer_up(866.0, 790.0);
+        rt.frame(0.3);
+        rt.settle_all();
+        assert!(rt.find(&first).is_none());
+        assert!(rt.find(&last).is_some(), "the end of the list is reached");
+        assert_eq!(rt.state.table.selected().count(), 0, "no row was pressed");
+
+        let uid = rt.state.queue_uids[1];
+        rt.click(&format!("q-remove-q{uid}"));
+        assert_eq!(rt.state.queue.len(), 49);
+    }
+
+    #[test]
     fn the_window_size_and_maximized_state_are_remembered() {
         fn report(rt: &mut Runtime<State>, size: (u32, u32), maximized: bool) {
             let now = WindowGeometry::from_parts(size, 1.25, true, maximized, false);

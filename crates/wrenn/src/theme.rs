@@ -5,7 +5,7 @@
 use std::sync::OnceLock;
 
 use rune::{Color, El, Shadow, TextStyle};
-use rune_kit::{DialogMetrics, Kit, PaletteSeed};
+use rune_kit::{DialogMetrics, Kit, PaletteSeed, ScrollBarStyle};
 
 /// Bundled primary UI font (Bricolage Grotesque variable TTF, OFL).
 pub const FONT_BRICOLAGE: &[u8] =
@@ -29,6 +29,8 @@ pub const CONTROL_RADIUS: f32 = 6.0;
 pub const SEARCH_RADIUS: f32 = 8.0;
 /// Standard track row height (compact density).
 pub const ROW_HEIGHT: f32 = 32.0;
+/// Room at the end of a row whose last part is a button, so the scroll bar isn't over it.
+pub const SCROLL_BAR_ROOM: f32 = 16.0;
 
 // Typography scale from `docs/design.md`.
 pub const WORDMARK: TextStyle = TextStyle::new(16.0, 700.0).tracking(-0.32);
@@ -241,6 +243,19 @@ pub fn kit(dark: bool) -> &'static Kit {
     } else {
         LIGHT.get_or_init(|| build_kit(false))
     }
+}
+
+/// The scroll bar of every list: a faint line while there is more to see, which grows as soon as the
+/// pointer is within 14 points of the edge.
+pub fn scroll_bar(t: &Tokens) -> ScrollBarStyle {
+    ScrollBarStyle::from_kit(kit(t.dark))
+        .always_visible()
+        .width(3.0)
+        .hover_width(7.0)
+        .min_thumb(32.0)
+        .thumb(t.ink.alpha(0.22))
+        .thumb_hover(t.ink.alpha(0.45))
+        .thumb_press(t.ink.alpha(0.6))
 }
 
 fn build_kit(dark: bool) -> Kit {

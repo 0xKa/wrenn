@@ -243,6 +243,10 @@ approach. Add a pattern when it first appears in the code.
   `virtual_rows` for both the reorderable Queue sheet and Playlist detail view (using
   `SortableItem::on_double_press` for playback and `on_secondary_press` on the inner row for the
   context menu).
+- **Scroll bars:** every scroll viewport ends in `.scroll_bar_styled(theme::scroll_bar(t))`, after its
+  children, because it wraps the viewport. `Table` has a builder method of the same name, and
+  `SortableList` takes it through `decorate_scroll_viewport`. The bar takes presses 14 px in from the
+  edge, so rows that end in a button use `theme::SCROLL_BAR_ROOM` as their end padding.
 - **Context menu submenus & native file dialogs:** `MenuItem::submenu(entries, open)` +
   `.on_submenu(...)` inside `rune_kit::context_menu` powers the "Add to playlist" submenu (which
   flips cleanly to the left inside small windows). Playlist import uses `Tx::open_file` with

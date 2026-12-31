@@ -1,7 +1,7 @@
 //! Music folders popover anchored to the desk's folders icon button.
 
 use rune::{Cursor, El, ScrollSpec, col, el, icon, row, text};
-use rune_kit::{Kit, Placement, Popover};
+use rune_kit::{Kit, Placement, Popover, ScrollBar};
 
 use crate::icons;
 use crate::paths::{folder_name, tilde_path};
@@ -42,7 +42,8 @@ pub fn popover(s: &State, k: &Kit, t: &Tokens, win_w: f32, layer: &mut Vec<El>) 
             let item = row()
                 .key(format!("folder-row-{i}"))
                 .w_full()
-                .px(8.0)
+                .pl(8.0)
+                .pr(theme::SCROLL_BAR_ROOM)
                 .py(7.0)
                 .gap(10.0)
                 .center_y()
@@ -81,6 +82,7 @@ pub fn popover(s: &State, k: &Kit, t: &Tokens, win_w: f32, layer: &mut Vec<El>) 
             .max_h(240.0)
             .scroll(ScrollSpec::default())
             .child(rows)
+            .scroll_bar_styled(theme::scroll_bar(t))
     };
 
     let add_btn = row()

@@ -3,6 +3,7 @@
 use std::borrow::Cow;
 
 use rune::{Cursor, El, GrowthSpec, ScrollSpec, col, el, icon, row, text};
+use rune_kit::ScrollBar;
 
 use crate::icons;
 use crate::state::{State, View, format_count};
@@ -109,7 +110,8 @@ pub fn list(s: &State, t: &Tokens) -> El {
                 .min_h(0.0)
                 .py(4.0)
                 .scroll(ScrollSpec::default())
-                .child(rows),
+                .child(rows)
+                .scroll_bar_styled(theme::scroll_bar(&tk)),
         )
 }
 

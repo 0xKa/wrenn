@@ -15,6 +15,8 @@ and Removed. See docs/releasing.md.
   "Go to album", and album names under songs. Searching for an album's name still finds its songs, and
   the terminal commands for albums still work.
 - Small windows have an Artists tab, where the Albums tab was.
+- Long lists have a scroll bar: a thin line at the right edge that grows when you point near it. Drag
+  it, or click above or below it.
 - Once this version has opened your library, Wrenn 1.0.0 can't open it anymore.
 
 ## 1.0.0 - 2026-12-31

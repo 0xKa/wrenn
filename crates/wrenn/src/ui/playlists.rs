@@ -7,7 +7,9 @@ use rune::{
     Align, Color, Cursor, El, GrowthSpec, Key, KeyEvent, PointerPress, ScrollSpec, Shadow, Tx, col,
     el, icon, row, text,
 };
-use rune_kit::{Kit, Placement, Popover, SortableItem, SortableList, SortableMove, TextInput};
+use rune_kit::{
+    Kit, Placement, Popover, ScrollBar, SortableItem, SortableList, SortableMove, TextInput,
+};
 use wrenn_core::{PlaylistEntry, PlaylistId, format_duration};
 
 use super::artists::back_button;
@@ -449,7 +451,8 @@ pub fn list(s: &State, k: &Kit, t: &Tokens, small: bool) -> El {
             .min_h(0.0)
             .py(4.0)
             .scroll(ScrollSpec::default())
-            .child(rows),
+            .child(rows)
+            .scroll_bar_styled(theme::scroll_bar(t)),
     )
 }
 
@@ -868,6 +871,7 @@ fn sortable_entries_body(s: &State, pid: PlaylistId, k: &Kit, t: &Tokens, small:
                 item
             },
         )
+        .decorate_scroll_viewport(move |list| list.scroll_bar_styled(theme::scroll_bar(&tk)))
         .on_move(move |s: &mut State, mv: SortableMove| {
             s.move_playlist_entry(pid, mv.from_index, mv.to_index);
         })
@@ -919,6 +923,7 @@ fn filtered_entries_body(s: &State, pid: PlaylistId, t: &Tokens, small: bool) ->
         .py(4.0)
         .scroll(ScrollSpec::default())
         .child(entry_rows)
+        .scroll_bar_styled(theme::scroll_bar(t))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1000,7 +1005,7 @@ fn render_entry_row(
             .w_full()
             .h(row_h)
             .pl(12.0)
-            .pr(6.0)
+            .pr(theme::SCROLL_BAR_ROOM)
             .gap(8.0)
             .center_y()
             .hover_group()
@@ -1083,7 +1088,7 @@ fn render_entry_row(
             .w_full()
             .h(theme::ROW_HEIGHT)
             .pl(12.0)
-            .pr(6.0)
+            .pr(theme::SCROLL_BAR_ROOM)
             .gap(12.0)
             .center_y()
             .hover_group()

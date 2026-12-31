@@ -6,7 +6,7 @@ use rune::{
     Align, Color, Cursor, El, GrowthSpec, Key, KeyEvent, PointerPress, ScrollSpec, Shadow, Tx, col,
     icon, row, text,
 };
-use rune_kit::{Cell, Kit, Table, TableColumn, TableStyle};
+use rune_kit::{Cell, Kit, ScrollBar, Table, TableColumn, TableStyle};
 use wrenn_core::TrackId;
 
 use super::{cover_dialog, menu};
@@ -50,6 +50,7 @@ pub fn table(s: &State, k: &Kit, t: &Tokens, compact_cols: bool, layer: &mut Vec
     )
     .name("Tracks")
     .style(style)
+    .scroll_bar_styled(theme::scroll_bar(t))
     .column(
         TableColumn::new("num", "#")
             .label("Track number")
@@ -321,7 +322,8 @@ pub fn compact_list(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> El {
             false
         })
         .scroll(ScrollSpec::default())
-        .child(rows);
+        .child(rows)
+        .scroll_bar_styled(theme::scroll_bar(t));
 
     menu::wrap_with_track_menu(s, k, t, scroll, layer)
 }

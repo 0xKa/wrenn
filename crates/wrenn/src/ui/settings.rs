@@ -8,7 +8,7 @@ use std::borrow::Cow;
 use rune::{
     Align, Cursor, El, GrowthSpec, Key, KeyEvent, ScrollSpec, Tx, col, el, icon, row, text,
 };
-use rune_kit::{Kit, Placement, Popover, SegmentedControl, TextInput};
+use rune_kit::{Kit, Placement, Popover, ScrollBar, SegmentedControl, TextInput};
 use wrenn_core::{MAX_PREVIOUS_COVER_DAYS, unix_now};
 
 use super::cover::cover;
@@ -64,13 +64,18 @@ pub fn sheet(
 
     let body = match page {
         SettingsPage::Index => index(t),
-        SettingsPage::Appearance => {
-            scrolling("settings-appearance", small, appearance(s, k, t, stacked))
+        SettingsPage::Appearance => scrolling(
+            "settings-appearance",
+            small,
+            appearance(s, k, t, stacked),
+            t,
+        ),
+        SettingsPage::Playback => {
+            scrolling("settings-playback", small, playback(s, k, t, stacked), t)
         }
-        SettingsPage::Playback => scrolling("settings-playback", small, playback(s, k, t, stacked)),
-        SettingsPage::Covers => scrolling("settings-covers", small, covers(s, k, t, stacked)),
+        SettingsPage::Covers => scrolling("settings-covers", small, covers(s, k, t, stacked), t),
         SettingsPage::SavedCovers => saved_covers(s, t, small, stacked),
-        SettingsPage::About => scrolling("settings-about", small, about(s, t)),
+        SettingsPage::About => scrolling("settings-about", small, about(s, t), t),
     };
     delete_all_popover(s, k, t, sheet_w, layer);
 
@@ -224,7 +229,7 @@ fn index(t: &Tokens) -> El {
     list
 }
 
-fn scrolling(key: &'static str, small: bool, content: El) -> El {
+fn scrolling(key: &'static str, small: bool, content: El, t: &Tokens) -> El {
     col()
         .key(key)
         .w_full()
@@ -233,6 +238,7 @@ fn scrolling(key: &'static str, small: bool, content: El) -> El {
         .px(if small { 18.0 } else { 22.0 })
         .scroll(ScrollSpec::default())
         .child(content.pb(16.0))
+        .scroll_bar_styled(theme::scroll_bar(t))
 }
 
 /// One setting: its name, an explanation, and its control at the right, or below when `stacked`.
@@ -507,6 +513,7 @@ fn saved_covers(s: &State, t: &Tokens, small: bool, compact: bool) -> El {
         .py(4.0)
         .scroll(ScrollSpec::default())
         .child(rows)
+        .scroll_bar_styled(theme::scroll_bar(t))
 }
 
 fn saved_cover_row(s: &State, i: usize, compact: bool, t: &Tokens) -> El {
