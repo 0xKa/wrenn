@@ -521,7 +521,7 @@ fn saved_cover_row(s: &State, i: usize, compact: bool, t: &Tokens) -> El {
     let about = if gone {
         "No longer in your library".to_owned()
     } else {
-        format!("{} · {}", saved.artist, saved.album)
+        saved.artist.clone()
     };
     let about = if compact {
         format!("{left} · {about}")

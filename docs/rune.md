@@ -111,8 +111,8 @@ entry in the same commit.
   nested submenu paths automatically.) *Confirmed at `ebcbdc9`.*
 - **`Kit::popover_escape` defaults to `false`.** `Popover` ignores `Escape` unless
   `kit.popover_escape = true` is explicitly set when building the `Kit`. *Confirmed at `ebcbdc9`.*
-- **`rune_kit::Table` column header keys are `header/<col_id>`** (for example `header/album`), not
-  `<table-key>-col-<col_id>`. Use `rt.find("header/album")` in headless tests when checking column
+- **`rune_kit::Table` column header keys are `header/<col_id>`** (for example `header/artist`), not
+  `<table-key>-col-<col_id>`. Use `rt.find("header/artist")` in headless tests when checking column
   visibility. *Confirmed at `ebcbdc9`.*
 
 - **`Dialog` paints with `layer_01`**, which is Wrenn's desk color. Set `metrics.dialog.fill` on the
@@ -138,7 +138,7 @@ entry in the same commit.
 - **A `grow(1.0)` row seems to get a zero flex basis**, so it is the first thing to shrink. Give
   rows that must keep their content (such as a title) a non-zero `min_w`. *Confirmed at `ebcbdc9`.*
 - **Virtual-row keys replace the row element's own `.key()`.** The key function's return value is
-  what scripts and `--tree` see. Keys must be unique: repeated keys (for example album titles) get
+  what scripts and `--tree` see. Keys must be unique: repeated keys (for example song titles) get
   a runtime warning and are renamed. Build keys from IDs, such as `a{id}`. *Confirmed at `ebcbdc9`.*
 - **Without `.virtual_rows_version(version)`, `El::virtual_rows`, `El::virtual_grid`, and
   `SortableList::virtual_rows` call the key closure for every item on every commit.** On a
@@ -239,7 +239,7 @@ approach. Add a pattern when it first appears in the code.
   `App::on_memory_warning`, drawn in their own shape with `SurfaceFit::Fit`, falling back to deterministic 135° `El::linear_gradient` placeholders
   derived from `AlbumId`.
 - **Virtualized views:** `rune_kit::Table` for track lists, `El::virtual_rows` for Artists and
-  Playlists, `El::virtual_grid` for the Albums cover grid, and `rune_kit::SortableList` with
+  Playlists, and `rune_kit::SortableList` with
   `virtual_rows` for both the reorderable Queue sheet and Playlist detail view (using
   `SortableItem::on_double_press` for playback and `on_secondary_press` on the inner row for the
   context menu).

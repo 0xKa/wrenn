@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use rune::{Cursor, El, GrowthSpec, ScrollSpec, col, el, icon, row, text};
 
 use crate::icons;
-use crate::state::{State, View};
+use crate::state::{State, View, format_count};
 use crate::theme::{self, Tokens};
 
 pub fn list(s: &State, t: &Tokens) -> El {
@@ -38,7 +38,7 @@ pub fn list(s: &State, t: &Tokens) -> El {
                 .color(t.muted)
                 .grow(1.0),
         )
-        .child(text("CATALOG").font(theme::HEADER_LABEL).color(t.muted));
+        .child(text("SONGS").font(theme::HEADER_LABEL).color(t.muted));
 
     let rows = col()
         .key("artist-rows")
@@ -60,18 +60,6 @@ pub fn list(s: &State, t: &Tokens) -> El {
                     .unwrap_or('?')
                     .to_uppercase()
                     .to_string();
-                let albums_label = if a.album_count == 1 {
-                    "1 album".to_owned()
-                } else {
-                    format!("{} albums", a.album_count)
-                };
-                let songs_label = if a.track_count == 1 {
-                    "1 song".to_owned()
-                } else {
-                    format!("{} songs", a.track_count)
-                };
-                let meta = format!("{albums_label} · {songs_label}");
-
                 row()
                     .w_full()
                     .h(42.0)
@@ -99,7 +87,11 @@ pub fn list(s: &State, t: &Tokens) -> El {
                             .min_w(0.0)
                             .help_when_truncated(a.name.clone()),
                     )
-                    .child(text(meta).font(theme::MONO_SM).color(tk.muted))
+                    .child(
+                        text(format_count(a.track_count as usize))
+                            .font(theme::MONO_SM)
+                            .color(tk.muted),
+                    )
             },
         );
 
@@ -124,10 +116,8 @@ pub fn list(s: &State, t: &Tokens) -> El {
 pub fn artist_header(s: &State, artist_name: &str, t: &Tokens, small: bool) -> El {
     let info = s.artists.iter().find(|a| a.name == artist_name);
     let track_count = info.map_or(s.visible_tracks.len() as u32, |a| a.track_count);
-    let album_count = info.map_or(0, |a| a.album_count);
     let meta = format!(
-        "{album_count} {} · {track_count} {}",
-        if album_count == 1 { "album" } else { "albums" },
+        "{track_count} {}",
         if track_count == 1 { "song" } else { "songs" }
     );
 
@@ -176,7 +166,7 @@ pub fn artist_header(s: &State, artist_name: &str, t: &Tokens, small: bool) -> E
     header
 }
 
-/// Shared back chevron button used by Artist, Album, and Playlist drill-down views.
+/// Shared back chevron button used by Artist and Playlist drill-down views.
 pub fn back_button(key: &'static str, help: &'static str, target: View, t: &Tokens) -> El {
     el().key(key)
         .size(30.0, 30.0)

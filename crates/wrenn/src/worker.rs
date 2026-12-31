@@ -47,8 +47,6 @@ pub struct PreparedLibrary {
     pub track_index: HashMap<TrackId, usize>,
     pub track_album: HashMap<TrackId, AlbumId>,
     pub albums: Vec<Album>,
-    pub album_keys: Vec<String>,
-    pub album_search_keys: Vec<String>,
     pub album_index: HashMap<AlbumId, usize>,
     pub album_tracks: HashMap<AlbumId, Vec<usize>>,
     pub artists: Vec<Artist>,
@@ -79,17 +77,9 @@ impl PreparedLibrary {
             track_index.insert(t.id, i);
         }
 
-        let mut album_keys = Vec::with_capacity(albums.len());
-        let mut album_search_keys = Vec::with_capacity(albums.len());
         let mut album_index = HashMap::with_capacity(albums.len());
         let mut album_lookup: HashMap<(&str, &str), AlbumId> = HashMap::with_capacity(albums.len());
         for (i, a) in albums.iter().enumerate() {
-            album_keys.push(format!("alb{}", a.id.0));
-            album_search_keys.push(format!(
-                "{}\0{}",
-                fold_for_search(&a.title),
-                fold_for_search(&a.album_artist)
-            ));
             album_index.insert(a.id, i);
             album_lookup.insert((a.title.as_str(), a.album_artist.as_str()), a.id);
         }
@@ -134,8 +124,6 @@ impl PreparedLibrary {
             track_index,
             track_album,
             albums,
-            album_keys,
-            album_search_keys,
             album_index,
             album_tracks,
             artists,

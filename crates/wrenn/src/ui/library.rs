@@ -1,10 +1,10 @@
 //! Library paper sheet with folder tabs along its top edge and view routing inside.
-//! Supports Desktop/Narrow (4 library tabs) and Small (< 680 px, `Up next` + library tabs).
+//! Supports Desktop/Narrow (3 library tabs) and Small (< 680 px, `Up next` + library tabs).
 
 use rune::{Cursor, El, Shadow, col, el, row, text};
 use rune_kit::Kit;
 
-use super::{LayoutMode, albums, artists, playlists, queue, settings, tracks};
+use super::{LayoutMode, artists, playlists, queue, settings, tracks};
 use crate::state::{SettingsPage, State, Tab, View, format_count};
 use crate::theme::{self, Tokens};
 
@@ -12,13 +12,12 @@ const TAB_HEIGHT_DESKTOP: f32 = 34.0;
 const TAB_HEIGHT_NARROW: f32 = 32.0;
 const TAB_HEIGHT_SMALL: f32 = 28.0;
 
-/// Desktop and Narrow library sheet with `Songs`, `Artists`, `Albums`, and `Playlists` folder tabs.
+/// Desktop and Narrow library sheet with `Songs`, `Artists`, and `Playlists` folder tabs.
 pub fn sheet(
     s: &State,
     k: &Kit,
     t: &Tokens,
     mode: LayoutMode,
-    show_album: bool,
     sheet_w: f32,
     layer: &mut Vec<El>,
 ) -> El {
@@ -37,7 +36,7 @@ pub fn sheet(
         _ if let Some(page) = s.settings_page => {
             settings::sheet(s, page, k, t, false, sheet_w, layer)
         }
-        View::Songs => tracks::table(s, k, t, show_album, narrow, layer),
+        View::Songs => tracks::table(s, k, t, narrow, layer),
         View::Artists => artists::list(s, t),
         View::Artist(name) => col()
             .key("artist-detail")
@@ -45,17 +44,9 @@ pub fn sheet(
             .grow(1.0)
             .min_h(0.0)
             .child(artists::artist_header(s, name, t, false))
-            .child(tracks::table(s, k, t, show_album, narrow, layer)),
-        View::Albums => albums::grid(s, t, sheet_w),
-        View::Album(aid) => col()
-            .key("album-detail")
-            .w_full()
-            .grow(1.0)
-            .min_h(0.0)
-            .child(albums::album_header(s, *aid, t, false))
-            .child(tracks::table(s, k, t, show_album, narrow, layer)),
+            .child(tracks::table(s, k, t, narrow, layer)),
         View::Playlists => playlists::list(s, k, t, false),
-        View::Playlist(pid) => playlists::detail(s, *pid, k, t, show_album, false, layer),
+        View::Playlist(pid) => playlists::detail(s, *pid, k, t, false, layer),
     };
 
     // Square off the sheet's top-left corner when the leftmost tab (Songs) is active so the
@@ -109,16 +100,6 @@ pub fn sheet(
             |s: &mut State| s.set_tab(Tab::Artists),
         ))
         .child(folder_tab(
-            "tab-albums",
-            "Albums",
-            tab_h,
-            tab_px,
-            false,
-            active_tab == Some(Tab::Albums),
-            t,
-            |s: &mut State| s.set_tab(Tab::Albums),
-        ))
-        .child(folder_tab(
             "tab-playlists",
             "Playlists",
             tab_h,
@@ -160,7 +141,7 @@ pub fn settings_sheet(
     )
 }
 
-/// Small-window (< 680 px) bottom sheet with `Up next`, `Songs`, `Albums`, and `Playlists` tabs.
+/// Small-window (< 680 px) bottom sheet with `Up next`, `Songs`, `Artists`, and `Playlists` tabs.
 pub fn small_sheet(s: &State, k: &Kit, t: &Tokens, win_w: f32, layer: &mut Vec<El>) -> El {
     let show_queue = s.small_show_queue && s.settings_page.is_none();
     let active_tab = s.settings_page.is_none().then(|| s.view.tab());
@@ -183,16 +164,8 @@ pub fn small_sheet(s: &State, k: &Kit, t: &Tokens, win_w: f32, layer: &mut Vec<E
                 .min_h(0.0)
                 .child(artists::artist_header(s, name, t, true))
                 .child(tracks::compact_list(s, k, t, layer)),
-            View::Albums => albums::grid(s, t, sheet_w),
-            View::Album(aid) => col()
-                .key("album-detail")
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .child(albums::album_header(s, *aid, t, true))
-                .child(tracks::compact_list(s, k, t, layer)),
             View::Playlists => playlists::list(s, k, t, true),
-            View::Playlist(pid) => playlists::detail(s, *pid, k, t, false, true, layer),
+            View::Playlist(pid) => playlists::detail(s, *pid, k, t, true, layer),
         }
     };
 
@@ -232,14 +205,14 @@ pub fn small_sheet(s: &State, k: &Kit, t: &Tokens, win_w: f32, layer: &mut Vec<E
             |s: &mut State| s.set_tab(Tab::Songs),
         ))
         .child(folder_tab(
-            "tab-albums",
-            "Albums",
+            "tab-artists",
+            "Artists",
             TAB_HEIGHT_SMALL,
             tab_px,
             true,
-            !show_queue && active_tab == Some(Tab::Albums),
+            !show_queue && active_tab == Some(Tab::Artists),
             t,
-            |s: &mut State| s.set_tab(Tab::Albums),
+            |s: &mut State| s.set_tab(Tab::Artists),
         ))
         .child(folder_tab(
             "tab-playlists",

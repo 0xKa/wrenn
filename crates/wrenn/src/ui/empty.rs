@@ -63,7 +63,7 @@ pub fn view(s: &State, t: &Tokens, win_w: f32) -> El {
                     .align(rune::Align::Center),
             )
             .child(
-                text("Choose a folder on disk to index your local tracks, albums, and playlists.")
+                text("Choose a folder on disk to index your local tracks, artists, and playlists.")
                     .font(theme::BODY)
                     .color(t.muted)
                     .w_full()

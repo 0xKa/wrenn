@@ -42,7 +42,7 @@ pub fn sheet(s: &State, k: &Kit, t: &Tokens, cover_size: f32, layer: &mut Vec<El
         ));
 
     let (title, subtitle) = match current {
-        Some(tr) => (tr.title.clone(), format!("{} · {}", tr.artist, tr.album)),
+        Some(tr) => (tr.title.clone(), tr.artist.clone()),
         None => (
             "Nothing playing".to_owned(),
             "Double-click a song or press Enter".to_owned(),
@@ -194,7 +194,7 @@ pub fn narrow_expanded(s: &State, k: &Kit, t: &Tokens, cover_size: f32, layer: &
         .child(tuck_btn);
 
     let (title, subtitle) = match current {
-        Some(tr) => (tr.title.clone(), format!("{} · {}", tr.artist, tr.album)),
+        Some(tr) => (tr.title.clone(), tr.artist.clone()),
         None => (
             "Nothing playing".to_owned(),
             "Double-click a song or press Enter".to_owned(),
@@ -460,17 +460,16 @@ pub fn narrow_tucked(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> El 
 }
 
 /// Small-window (< 680 px) stacked top now-playing sheet: folded corner, 74 px cover beside
-/// title/artist/album, full seek bar, and all five transport controls.
+/// title/artist, full seek bar, and all five transport controls.
 pub fn small_sheet(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> El {
     let current = s.current_track.and_then(|id| s.track(id));
     let album_id = s.current_track.and_then(|id| s.album_for_track(id));
 
-    let (title, artist, album) = match current {
-        Some(tr) => (tr.title.clone(), tr.artist.clone(), tr.album.clone()),
+    let (title, artist) = match current {
+        Some(tr) => (tr.title.clone(), tr.artist.clone()),
         None => (
             "Nothing playing".to_owned(),
             "Double-click a song or press Enter".to_owned(),
-            String::new(),
         ),
     };
 
@@ -494,7 +493,7 @@ pub fn small_sheet(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> El {
             .w_full()
     };
 
-    let mut meta = col()
+    let meta = col()
         .key("np-meta")
         .grow(1.0)
         .min_w(0.0)
@@ -510,28 +509,6 @@ pub fn small_sheet(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> El {
                 .help_when_truncated(title),
         )
         .child(artist_el);
-
-    if !album.is_empty() {
-        let album_el = if let Some(aid) = album_id {
-            text(album.clone())
-                .key("np-album")
-                .font(theme::SECONDARY_SM)
-                .color(t.muted.alpha(0.78))
-                .truncate()
-                .w_full()
-                .cursor(Cursor::Pointer)
-                .help("Go to album")
-                .on_press(move |s: &mut State| s.set_view(View::Album(aid)))
-        } else {
-            text(album)
-                .key("np-album")
-                .font(theme::SECONDARY_SM)
-                .color(t.muted.alpha(0.78))
-                .truncate()
-                .w_full()
-        };
-        meta = meta.child(album_el);
-    }
 
     let header_row = row()
         .key("np-header")

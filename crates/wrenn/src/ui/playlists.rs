@@ -546,7 +546,6 @@ pub fn detail(
     pid: PlaylistId,
     k: &Kit,
     t: &Tokens,
-    show_album: bool,
     small: bool,
     layer: &mut Vec<El>,
 ) -> El {
@@ -777,9 +776,9 @@ pub fn detail(
                     .align(Align::Center),
             )
     } else if s.search.text.trim().is_empty() {
-        sortable_entries_body(s, pid, k, t, show_album, small)
+        sortable_entries_body(s, pid, k, t, small)
     } else {
-        filtered_entries_body(s, pid, t, show_album, small)
+        filtered_entries_body(s, pid, t, small)
     };
 
     let mut content = col()
@@ -790,7 +789,7 @@ pub fn detail(
         .child(header_row);
 
     if !small && !entries.is_empty() {
-        let mut col_header = row()
+        let col_header = row()
             .key("playlist-col-header")
             .w_full()
             .h(30.0)
@@ -813,25 +812,17 @@ pub fn detail(
                     .w(0.0)
                     .grow(1.3),
             );
-        if show_album {
-            col_header = col_header.child(
-                text("ALBUM")
-                    .font(theme::HEADER_LABEL)
-                    .color(t.muted)
-                    .w(0.0)
-                    .grow(1.3),
-            );
-        }
-        col_header = col_header
-            .child(
-                text("TIME")
-                    .font(theme::HEADER_LABEL)
-                    .color(t.muted)
-                    .w(56.0)
-                    .align(Align::End),
-            )
-            .child(el().w(24.0));
-        content = content.child(col_header);
+        content = content.child(
+            col_header
+                .child(
+                    text("TIME")
+                        .font(theme::HEADER_LABEL)
+                        .color(t.muted)
+                        .w(56.0)
+                        .align(Align::End),
+                )
+                .child(el().w(24.0)),
+        );
     }
 
     let content = content.child(list_body);
@@ -839,14 +830,7 @@ pub fn detail(
     menu::wrap_with_track_menu(s, k, t, content, layer)
 }
 
-fn sortable_entries_body(
-    s: &State,
-    pid: PlaylistId,
-    k: &Kit,
-    t: &Tokens,
-    show_album: bool,
-    small: bool,
-) -> El {
+fn sortable_entries_body(s: &State, pid: PlaylistId, k: &Kit, t: &Tokens, small: bool) -> El {
     let tk = *t;
     let row_h = if small { 42.0 } else { theme::ROW_HEIGHT };
     let count = s.playlist_entries.get(&pid).map_or(0, Vec::len);
@@ -875,7 +859,7 @@ fn sortable_entries_body(
                     .unwrap_or_else(|| format!("ple{}-{i}", pid.0));
                 let title_for_a11y = e.title.clone();
                 let track_id = e.track_id;
-                let row_el = render_entry_row(s, pid, i, e, &uid, &tk, show_album, small, row_h);
+                let row_el = render_entry_row(s, pid, i, e, &uid, &tk, small, row_h);
                 let mut item = SortableItem::new(uid, title_for_a11y, row_el);
                 if let Some(tid) = track_id {
                     item =
@@ -901,13 +885,7 @@ fn sortable_entries_body(
         .child(sortable)
 }
 
-fn filtered_entries_body(
-    s: &State,
-    pid: PlaylistId,
-    t: &Tokens,
-    show_album: bool,
-    small: bool,
-) -> El {
+fn filtered_entries_body(s: &State, pid: PlaylistId, t: &Tokens, small: bool) -> El {
     let tk = *t;
     let row_h = if small { 42.0 } else { theme::ROW_HEIGHT };
 
@@ -925,8 +903,7 @@ fn filtered_entries_body(
                 let entry_idx = s.visible_playlist_entries[i];
                 let e = &s.playlist_entries[&pid][entry_idx];
                 let uid = format!("f{}-{}", pid.0, entry_idx);
-                let mut r =
-                    render_entry_row(s, pid, entry_idx, e, &uid, &tk, show_album, small, row_h);
+                let mut r = render_entry_row(s, pid, entry_idx, e, &uid, &tk, small, row_h);
                 if let Some(tid) = e.track_id {
                     r = r.on_double_press(move |s: &mut State| s.play_from_playlist(pid, tid));
                 }
@@ -952,7 +929,6 @@ fn render_entry_row(
     e: &PlaylistEntry,
     uid: &str,
     tk: &Tokens,
-    show_album: bool,
     small: bool,
     row_h: f32,
 ) -> El {
@@ -1020,11 +996,6 @@ fn render_entry_row(
                     ),
             );
         }
-        let sub = if e.album.is_empty() {
-            e.artist.clone()
-        } else {
-            format!("{} · {}", e.artist, e.album)
-        };
         row()
             .w_full()
             .h(row_h)
@@ -1041,7 +1012,7 @@ fn render_entry_row(
             .child(num_cell)
             .child(
                 col().grow(1.0).min_w(0.0).gap(1.0).child(title_line).child(
-                    text(sub)
+                    text(e.artist.clone())
                         .font(theme::SECONDARY_SM)
                         .color(if missing {
                             tk.muted.alpha(0.5)
@@ -1108,7 +1079,7 @@ fn render_entry_row(
             );
         }
 
-        let mut r_wide = row()
+        let r_wide = row()
             .w_full()
             .h(theme::ROW_HEIGHT)
             .pl(12.0)
@@ -1132,17 +1103,6 @@ fn render_entry_row(
                     .grow(1.3)
                     .min_w(0.0),
             );
-        if show_album {
-            r_wide = r_wide.child(
-                text(e.album.clone())
-                    .font(theme::BODY)
-                    .color(meta_color)
-                    .truncate()
-                    .w(0.0)
-                    .grow(1.3)
-                    .min_w(0.0),
-            );
-        }
         r_wide
             .child(
                 text(format_duration(e.duration_ms))

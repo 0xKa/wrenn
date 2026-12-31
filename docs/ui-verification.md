@@ -51,8 +51,6 @@ Current scenes in `SCENES`:
 | `search` | Songs tab filtered by `"harbor"` |
 | `artists` | Artists tab |
 | `artist` | Artist drill-down ("The Lanterns") |
-| `albums` | Albums virtualized cover grid |
-| `album` | Album drill-down ("Harbor") with header and tracks |
 | `playlists` | Playlists tab with New playlist, Import playlist, and per-row actions (follows `--theme`) |
 | `playlist` | Playlist drill-down ("Late Night Paper") showing header actions, reorderable entries, and dimmed missing entries (follows `--theme`) |
 | `playlist-menu` | Songs tab with track context menu and "Add to playlist" submenu open (follows `--theme`) |
@@ -65,12 +63,13 @@ Current scenes in `SCENES`:
 | `paused` | Same as `library`, paused (Play icon shown) |
 | `folders` | Songs tab with the desk Music folders popover open (follows `--theme`) |
 | `scanning` | Songs tab with desk scanning progress (`Scanning 1,234 / 5,000`, follows `--theme`) |
-| `narrow` | Graphite dark narrow window (`900×600`), tucked 88 px right rail, 5-column table |
-| `narrow-expanded` | Graphite dark narrow window (`900×600`), expanded 264 px right rail, Album column hidden |
+| `narrow` | Graphite dark narrow window (`900×600`), tucked 88 px right rail |
+| `narrow-expanded` | Graphite dark narrow window (`900×600`), expanded 264 px right rail |
 | `narrow-light` | Neutral light narrow window (`900×600`), tucked right rail |
 | `narrow-expanded-light` | Neutral light narrow window (`900×600`), expanded right rail |
 | `small` | Graphite dark small window (`420×620`), stacked sheets on the `Up next` tab |
 | `small-songs` | Graphite dark small window (`420×620`), stacked sheets on the `Songs` tab |
+| `small-artists` | Graphite dark small window (`420×620`), stacked sheets on the `Artists` tab |
 | `small-light` | Neutral light small window (`420×620`), stacked sheets on the `Up next` tab |
 | `small-songs-light` | Neutral light small window (`420×620`), stacked sheets on the `Songs` tab |
 | `cover-menu` | Now-playing cover's context menu open (follows `--theme`) |

@@ -132,6 +132,8 @@ on a 30 s generated OGG track), wait 1.5 s for startup to settle, then diff
 | 50k Albums: scroll all 1,000 covers (594 frames) | Max frame / over 16.67 ms | 40.62 ms / 1 of 594 | **11.43 ms / 0 of 594** | **3.55×** |
 | 50k Albums: scroll all 1,000 covers | Peak RSS (delta over 50k idle) | 253.3 MB (**+69.5 MB**) | **188.3 MB (+10.1 MB)** | **-65.0 MB** |
 
+The Albums tab measured above has since been removed.
+
 > Headless RSS includes ~127 MB baseline process + Vulkan/Mesa driver + shader cache overhead
 > (`--scene empty` measured 127.3 MB without `libmpv`). On a real desktop session with a warm
 > compositor, resident memory is lower (the earlier prototype measured ~73 MB on 10k tracks).
@@ -172,7 +174,7 @@ on a 30 s generated OGG track), wait 1.5 s for startup to settle, then diff
    reloading 50k tracks.
 4. **Versioned virtualized lists (`virtual_rows_version`):** monotonic version counters on `State`
    skip O(N) per-commit row-key scans on `SortableList` (queue & playlist entries) and
-   `El::virtual_rows`/`virtual_grid` (artists, albums, playlists, compact tracks).
+   `El::virtual_rows` (artists, playlists, compact tracks).
 5. **Lazy audio & deferred MPRIS startup (`crates/wrenn/src/worker.rs`, `crates/wrenn-audio/src/mpv.rs`):**
    `libmpv` initializes only on first playback demand (`Load`/`Play`/`Seek`), built-in `libmpv`
    Lua/OSD script threads are disabled (removing 6 idle threads), and MPRIS registration starts

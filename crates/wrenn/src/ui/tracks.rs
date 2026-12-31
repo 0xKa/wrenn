@@ -11,17 +11,10 @@ use wrenn_core::TrackId;
 
 use super::{cover_dialog, menu};
 use crate::icons;
-use crate::state::{DropTarget, State, View};
+use crate::state::{DropTarget, State};
 use crate::theme::{self, Tokens};
 
-pub fn table(
-    s: &State,
-    k: &Kit,
-    t: &Tokens,
-    show_album: bool,
-    compact_cols: bool,
-    layer: &mut Vec<El>,
-) -> El {
+pub fn table(s: &State, k: &Kit, t: &Tokens, compact_cols: bool, layer: &mut Vec<El>) -> El {
     if s.tracks.is_empty() {
         return super::empty::inline_prompt(s, t);
     }
@@ -48,9 +41,8 @@ pub fn table(
     style.stripe = Color::TRANSPARENT;
 
     let tk = *t;
-    let in_album = matches!(s.view, View::Album(_));
 
-    let mut builder = Table::new(
+    let table_el = Table::new(
         |s: &State| &s.table,
         |s: &mut State| &mut s.table,
         |s: &State| s.visible_tracks.len(),
@@ -78,116 +70,98 @@ pub fn table(
             .flex(1.3)
             .min(80.0)
             .sortable(),
-    );
-
-    if show_album {
-        builder = builder.column(
-            TableColumn::new("album", "ALBUM")
-                .label("Album")
-                .flex(1.3)
-                .min(80.0)
-                .sortable(),
-        );
-    }
-
-    let table_el = builder
-        .column(
-            TableColumn::new("time", "TIME")
-                .label("Time")
-                .width(if compact_cols { 56.0 } else { 68.0 })
-                .align(Align::End)
-                .resizable(false)
-                .sortable(),
-        )
-        .cell(move |s: &State, i, col_id| {
-            let idx = s.visible_tracks[i];
-            let tr = &s.tracks[idx];
-            let is_playing = s.current_track == Some(tr.id);
-            match col_id {
-                "num" => {
-                    if is_playing {
-                        Cell::el(icon(&icons::VOLUME, 14.0).color(tk.accent_text))
-                    } else {
-                        let n = if in_album {
-                            tr.track_no.unwrap_or((i + 1) as u32)
-                        } else {
-                            (i + 1) as u32
-                        };
-                        Cell::text(n.to_string()).mono().muted()
-                    }
+    )
+    .column(
+        TableColumn::new("time", "TIME")
+            .label("Time")
+            .width(if compact_cols { 56.0 } else { 68.0 })
+            .align(Align::End)
+            .resizable(false)
+            .sortable(),
+    )
+    .cell(move |s: &State, i, col_id| {
+        let idx = s.visible_tracks[i];
+        let tr = &s.tracks[idx];
+        let is_playing = s.current_track == Some(tr.id);
+        match col_id {
+            "num" => {
+                if is_playing {
+                    Cell::el(icon(&icons::VOLUME, 14.0).color(tk.accent_text))
+                } else {
+                    Cell::text((i + 1).to_string()).mono().muted()
                 }
-                "title" => {
-                    if is_playing {
-                        // Per docs/design.md: playing row uses bold primary ink in both themes
-                        // (no amber body text in light mode).
-                        Cell::el(
-                            text(tr.title.clone())
-                                .font(theme::BODY_BOLD)
-                                .color(tk.ink)
-                                .truncate()
-                                .shrink()
-                                .min_w(0.0)
-                                .help_when_truncated(tr.title.clone()),
-                        )
-                    } else {
-                        Cell::text(&tr.title)
-                    }
-                }
-                "artist" => Cell::text(&tr.artist),
-                "album" => Cell::text(&tr.album),
-                _ => Cell::text(&s.track_durations[idx]).mono().muted(),
             }
-        })
-        .row(move |s: &State, i, row_el: El| {
-            let idx = s.visible_tracks[i];
-            let tr_id = s.tracks[idx].id;
-            let is_selected = s.table.is_selected(&s.track_keys[idx]);
-            let is_playing = s.current_track == Some(tr_id);
+            "title" => {
+                if is_playing {
+                    // Per docs/design.md: playing row uses bold primary ink in both themes
+                    // (no amber body text in light mode).
+                    Cell::el(
+                        text(tr.title.clone())
+                            .font(theme::BODY_BOLD)
+                            .color(tk.ink)
+                            .truncate()
+                            .shrink()
+                            .min_w(0.0)
+                            .help_when_truncated(tr.title.clone()),
+                    )
+                } else {
+                    Cell::text(&tr.title)
+                }
+            }
+            "artist" => Cell::text(&tr.artist),
+            _ => Cell::text(&s.track_durations[idx]).mono().muted(),
+        }
+    })
+    .row(move |s: &State, i, row_el: El| {
+        let idx = s.visible_tracks[i];
+        let tr_id = s.tracks[idx].id;
+        let is_selected = s.table.is_selected(&s.track_keys[idx]);
+        let is_playing = s.current_track == Some(tr_id);
 
-            // Pitfall: override kit table hover color (stripe.mix(selected, 0.5)) with Wrenn's hover token.
-            let mut r = if is_selected {
-                row_el
-            } else {
-                row_el.hover(tk.hover)
-            };
-            if is_playing {
-                r = r.box_shadow(Shadow {
-                    x: 3.0,
-                    y: 0.0,
-                    blur: 0.0,
-                    spread: 0.0,
-                    color: tk.accent,
-                    inset: true,
-                });
-            }
-            if s.drop_target == Some(DropTarget::Track(tr_id)) {
-                r = cover_dialog::drop_outline(r, &tk);
-            }
-            r = cover_dialog::accept_cover_drop(r, tr_id, DropTarget::Track(tr_id));
-            r.on_secondary_press(move |s: &mut State, p: PointerPress, _tx: &mut Tx| {
-                if let Some(&tidx) = s.track_index.get(&tr_id) {
-                    let row_key = &s.track_keys[tidx];
-                    if !s.table.is_selected(row_key) {
-                        s.table.select(row_key.clone());
-                    }
+        // Pitfall: override kit table hover color (stripe.mix(selected, 0.5)) with Wrenn's hover token.
+        let mut r = if is_selected {
+            row_el
+        } else {
+            row_el.hover(tk.hover)
+        };
+        if is_playing {
+            r = r.box_shadow(Shadow {
+                x: 3.0,
+                y: 0.0,
+                blur: 0.0,
+                spread: 0.0,
+                color: tk.accent,
+                inset: true,
+            });
+        }
+        if s.drop_target == Some(DropTarget::Track(tr_id)) {
+            r = cover_dialog::drop_outline(r, &tk);
+        }
+        r = cover_dialog::accept_cover_drop(r, tr_id, DropTarget::Track(tr_id));
+        r.on_secondary_press(move |s: &mut State, p: PointerPress, _tx: &mut Tx| {
+            if let Some(&tidx) = s.track_index.get(&tr_id) {
+                let row_key = &s.track_keys[tidx];
+                if !s.table.is_selected(row_key) {
+                    s.table.select(row_key.clone());
                 }
-                s.menu_track = Some(tr_id);
-                s.menu_playlist_entry = None;
-                s.menu_playlist_sub = false;
-                s.menu = Some(p);
-            })
-        })
-        .on_sort(|s: &mut State, col_id: &str, dir, _tx: &mut Tx| {
-            s.set_sort(col_id.to_owned(), dir);
-        })
-        .on_open(|s: &mut State, key: &str, _tx: &mut Tx| {
-            if let Some(id) = parse_track_key(key) {
-                s.play_from_visible(id);
             }
+            s.menu_track = Some(tr_id);
+            s.menu_playlist_entry = None;
+            s.menu_playlist_sub = false;
+            s.menu = Some(p);
         })
-        .build(s, k)
-        .grow(1.0)
-        .min_h(0.0);
+    })
+    .on_sort(|s: &mut State, col_id: &str, dir, _tx: &mut Tx| {
+        s.set_sort(col_id.to_owned(), dir);
+    })
+    .on_open(|s: &mut State, key: &str, _tx: &mut Tx| {
+        if let Some(id) = parse_track_key(key) {
+            s.play_from_visible(id);
+        }
+    })
+    .build(s, k)
+    .grow(1.0)
+    .min_h(0.0);
 
     let frame = col()
         .key("tracks-frame")
@@ -211,7 +185,6 @@ pub fn compact_list(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> El {
     }
 
     let tk = *t;
-    let in_album = matches!(s.view, View::Album(_));
 
     let rows = col()
         .key("tracks-compact-rows")
@@ -236,21 +209,11 @@ pub fn compact_list(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> El {
                         .center()
                         .child(icon(&icons::VOLUME, 13.0).color(tk.accent_text))
                 } else {
-                    let n = if in_album {
-                        tr.track_no.unwrap_or((i + 1) as u32)
-                    } else {
-                        (i + 1) as u32
-                    };
-                    row()
-                        .w(20.0)
-                        .center()
-                        .child(text(n.to_string()).font(theme::MONO_SM).color(tk.muted))
-                };
-
-                let subtitle = if tr.album.is_empty() {
-                    tr.artist.clone()
-                } else {
-                    format!("{} · {}", tr.artist, tr.album)
+                    row().w(20.0).center().child(
+                        text((i + 1).to_string())
+                            .font(theme::MONO_SM)
+                            .color(tk.muted),
+                    )
                 };
 
                 let mut r = row()
@@ -310,7 +273,7 @@ pub fn compact_list(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> El {
                                     .help_when_truncated(tr.title.clone()),
                             )
                             .child(
-                                text(subtitle)
+                                text(tr.artist.clone())
                                     .font(theme::SECONDARY_SM)
                                     .color(tk.muted)
                                     .truncate()
@@ -381,7 +344,7 @@ fn empty_search(t: &Tokens) -> El {
                 .align(Align::Center),
         )
         .child(
-            text("Try a different title, artist, or album.")
+            text("Try a different title or artist.")
                 .font(theme::SECONDARY)
                 .color(t.muted)
                 .w_full()

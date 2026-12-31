@@ -1,7 +1,6 @@
 //! Root paper-sheets responsive layout: Desktop (≥ 1080 px), Narrow (680–1080 px push-docked rail),
 //! and Small (< 680 px stacked sheets).
 
-pub mod albums;
 pub mod artists;
 pub mod cover;
 pub mod cover_dialog;
@@ -128,7 +127,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                     .px(outer_x)
                     .pb(24.0)
                     .gap(col_gap)
-                    .child(library::sheet(s, k, &t, mode, true, lib_w, &mut layer))
+                    .child(library::sheet(s, k, &t, mode, lib_w, &mut layer))
                     .child(right_col)
             }
             LayoutMode::Narrow => {
@@ -184,7 +183,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                     .frame_motion(rail_anim)
                     .child(rail_content);
 
-                let lib_sheet = library::sheet(s, k, &t, mode, !expanded, lib_w, &mut layer)
+                let lib_sheet = library::sheet(s, k, &t, mode, lib_w, &mut layer)
                     .frame_motion(rail_anim)
                     .hold_landing_width();
 

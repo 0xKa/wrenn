@@ -18,6 +18,7 @@ designing or styling any UI, and update it when a decision changes.
 | Covers that aren't square | **Natural shape:** centred in the square slot with the usual rounded corners, and no bars, border or background. | Shows the picture as it is, without frames that look like part of it. |
 | Changing a cover | **A preview dialog, then Save cover** (below). | The image is written into the user's file, so nothing happens on a menu click or a drop alone. |
 | Undoing a cover change | **Undo in the toast, and Restore previous cover…** for 30 days (below). | A wrong picture or a wrong song is noticed right away or much later, and both should be fixable. |
+| Albums | **Not shown anywhere in the app:** no tab, pages, column or album names. | The user doesn't browse by album. The library still stores them, and the terminal commands still list and play them. |
 | Settings | **A page in the library sheet** (below), opened by a gear on the desk. | No second window and no overlay, and it has room to grow. |
 | UI icons | **Sharp origami** — custom minimal SVGs (`1.75 px` stroke, square caps, miter joins, solid transport). | Echoes the faceted isometric paper wren and crisp 3 px sheet corners; embeds directly via `rune::Icon::svg`. |
 
@@ -28,10 +29,10 @@ Every panel is a sheet of paper resting on a desk. At the default 1280×800 wind
 ```
 ┌───────────────────────────────────────────────────────────────────────┐
 │ Desk: wren + "Wrenn"                                    search field  │
-│ ┌Songs┐ Artists  Albums  Playlists                ┌─────────────────◸ │
+│ ┌Songs┐ Artists  Playlists                        ┌─────────────────◸ │
 │ ┌──────────────────────────────────────────────┐  │ Now playing     │ │
 │ │ Library sheet                                │  │ big cover       │ │
-│ │  track table, artist list, album grid or     │  │ title · artist  │ │
+│ │  track table, artist list or                 │  │ title · artist  │ │
 │ │  playlist, depending on the tab              │  │ seek, controls  │ │
 │ │                                              │  └─────────────────┘ │
 │ │                                              │  ┌─────────────────┐ │
@@ -45,8 +46,8 @@ Every panel is a sheet of paper resting on a desk. At the default 1280×800 wind
 - **Desk:** the window background. It holds the wordmark, the Settings and Music folders buttons, and
   the search field.
 - **Library sheet:** the largest sheet, on the left. Folder-style tabs on its top edge switch
-  between Songs, Artists, Albums and Playlists. The active tab is joined to the sheet.
-- **Now-playing sheet:** top right, with the big cover, title, artist · album, seek bar, transport
+  between Songs, Artists and Playlists. The active tab is joined to the sheet.
+- **Now-playing sheet:** top right, with the big cover, title, artist, seek bar, transport
   controls, and a compact volume bar (mute toggle, slider, and mono percentage) below a hairline
   divider. Its top-right corner is folded. On desktop widths between 1080 and 1160 px, the right
   column tightens from 336 px to 312 px and the cover scales to keep both controls and three queue
@@ -73,12 +74,12 @@ with a 200 ms ease-out width animation and sequential content fade):
 - **Tucked (88 px peeking sheets, default below 1080 px):** the right sheets narrow to a pair of
   peeking edges flush against the right side of the window (amber left edge on Now Playing, cover
   thumbnail, progress bar and timestamps, play/pause + prev/next; upcoming cover stack on Queue).
-  The library sheet expands to show all 5 track-table columns (`#`, `Title`, `Artist`, `Album`,
-  `Time`).
+  The library sheet expands into the freed width.
 - **Expanded (264 px tightened rail):** the right sheets widen into a compact two-sheet stack
-  (up to 168 px cover, full title/artist/album, full seek bar and shuffle/repeat controls, 3-item
+  (up to 168 px cover, full title/artist, full seek bar and shuffle/repeat controls, 3-item
   Up Next queue, omitting the volume row so all controls and queue rows fit at 600 px height),
-  while the library sheet narrows cleanly beside them and hides the `Album` column.
+  while the library sheet narrows cleanly beside them. Both states show all 4 track-table columns
+  (`#`, `Title`, `Artist`, `Time`).
 - **Desk header:** stays full-width (`24 px` side margins, `48 px` tall) so the folders button and
   search field stay stationary when toggling the rail and never collide with the wordmark at 680 px.
 
@@ -90,16 +91,13 @@ Below 680 px wide, the two sheets stack vertically with no overlays or scrims (w
 - **Desk header:** tightens to `42 px` tall with `16 px` margins, a shrinkable search field, and a
   compact scan counter (`1,234/5,000` with full tooltip) below 540 px so all controls fit at 380 px.
 - **Top sheet (Now playing):** folded top-right corner (`22 px`), compact horizontal header
-  (`74 px` cover beside title, clickable artist and album, full seek bar, and all five transport
+  (`74 px` cover beside title and clickable artist, full seek bar, and all five transport
   controls underneath).
 - **Bottom sheet (Queue / Library):** folder tabs along its top edge switch between `Up next`
-  (queue with count), `Songs`, `Albums` (2-column cover grid), and `Playlists`, using compact
-  two-line rows (`42 px` height: title + artist/album, right-aligned mono duration).
-- **Artists in small windows:** kept out of the 4-tab strip because adding a fifth folder tab would
-  overflow a 380 px window once queue counts reach four or five digits. Artists remain reachable by
-  clicking the artist name in the Now Playing sheet, via right-click → *Go to artist* (whose back
-  button opens the full Artists list), or through live desk search; resizing below 680 px while
-  already viewing `Artists` or an artist detail preserves that view in the bottom sheet.
+  (queue with count), `Songs`, `Artists`, and `Playlists`, using compact
+  two-line rows (`42 px` height: title + artist, right-aligned mono duration).
+- **No fifth tab in small windows:** it would overflow a 380 px window once queue counts reach four
+  or five digits.
 
 ## Changing a song's cover
 
@@ -199,7 +197,7 @@ Starting scale and density (compact):
 | Folder tabs | Bricolage Grotesque | 13 px | 500 / 700 | 700 on the active tab. |
 | Body / table cells | Bricolage Grotesque | 13 px | 400 / 700 | 700 on the playing track title; 32 px row height. |
 | Section & column headers | Bricolage Grotesque | 11 px | 600 | Uppercase, `+0.05 em` tracking, muted ink. |
-| Secondary metadata | Bricolage Grotesque | 11.5–13 px | 400 | Artist/album subtitles, muted ink. |
+| Secondary metadata | Bricolage Grotesque | 11.5–13 px | 400 | Artist subtitles, muted ink. |
 | Numbers & durations | Spline Sans Mono | 11.5–12 px | 400 | Tabular alignment (`'tnum' 1`); right-aligned in time columns. |
 
 ## UI icons: sharp origami

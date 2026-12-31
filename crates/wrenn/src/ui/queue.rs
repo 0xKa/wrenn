@@ -38,7 +38,7 @@ pub fn sheet(s: &State, k: &Kit, t: &Tokens) -> El {
         header = header.child(save_queue_button(t, false));
     }
 
-    let list_body = sortable_queue_body(s, k, t, 46.0, 34.0, 12.0, false);
+    let list_body = sortable_queue_body(s, k, t, 46.0, 34.0, 12.0);
 
     // Underlying slightly rotated paper sheet giving the "top of a small stack" silhouette.
     let back_sheet = theme::paper_sheet(
@@ -95,7 +95,7 @@ pub fn narrow_expanded(s: &State, k: &Kit, t: &Tokens) -> El {
         header = header.child(save_queue_button(t, true));
     }
 
-    let list_body = sortable_queue_body(s, k, t, 42.0, 32.0, 8.0, false);
+    let list_body = sortable_queue_body(s, k, t, 42.0, 32.0, 8.0);
 
     let back_sheet = theme::paper_sheet(
         el().key("queue-back-sheet")
@@ -207,7 +207,7 @@ pub fn narrow_tucked(s: &State, t: &Tokens) -> El {
 
 /// Queue list embedded directly inside the Small (< 680 px) bottom sheet's `Up next` tab.
 pub fn small_list(s: &State, k: &Kit, t: &Tokens) -> El {
-    let body = sortable_queue_body(s, k, t, 42.0, 30.0, 12.0, true);
+    let body = sortable_queue_body(s, k, t, 42.0, 30.0, 12.0);
     if s.queue.is_empty() {
         return body;
     }
@@ -273,7 +273,6 @@ fn sortable_queue_body(
     row_h: f32,
     cover_size: f32,
     pad_l: f32,
-    show_album_in_sub: bool,
 ) -> El {
     if s.queue.is_empty() {
         return col()
@@ -313,14 +312,9 @@ fn sortable_queue_body(
                     match s.track_index.get(&tid).copied() {
                         Some(tidx) => {
                             let tr = &s.tracks[tidx];
-                            let sub = if show_album_in_sub && !tr.album.is_empty() {
-                                format!("{} · {}", tr.artist, tr.album)
-                            } else {
-                                tr.artist.clone()
-                            };
                             (
                                 tr.title.clone(),
-                                sub,
+                                tr.artist.clone(),
                                 s.track_durations[tidx].as_str(),
                                 s.album_for_track(tid),
                                 tr.cover.as_ref(),

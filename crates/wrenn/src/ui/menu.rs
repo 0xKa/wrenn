@@ -124,15 +124,6 @@ pub fn wrap_with_track_menu(
 
         menu = menu
             .separator()
-            .item(MenuItem::new("Go to album").key("ctx-go-album").on_select(
-                move |s: &mut State| {
-                    if let Some(id) = take_track(s)
-                        && let Some(aid) = s.album_for_track(id)
-                    {
-                        s.set_view(View::Album(aid));
-                    }
-                },
-            ))
             .item(
                 MenuItem::new("Go to artist")
                     .key("ctx-go-artist")

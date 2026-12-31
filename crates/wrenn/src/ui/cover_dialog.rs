@@ -282,7 +282,7 @@ fn track_label(track: &Track, t: &Tokens) -> El {
                 .w_full(),
         )
         .child(
-            text(format!("{} · {}", track.artist, track.album))
+            text(track.artist.clone())
                 .font(theme::SECONDARY)
                 .color(t.muted)
                 .truncate()

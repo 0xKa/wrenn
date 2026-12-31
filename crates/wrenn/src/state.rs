@@ -46,7 +46,7 @@ use crate::worker::{
 /// ever hanging app exit.
 const QUIT_JOIN_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// Maximum number of cover image handles retained in memory at once (~4 album-grid viewports).
+/// Maximum number of cover image handles retained in memory at once (more than any view shows).
 const COVER_BUDGET: usize = 64;
 
 /// Decode/upload policy for cover thumbnails: cap at 256 px, skip extra mipmaps (tiles decode
@@ -73,7 +73,6 @@ pub const PREVIOUS_COVER_DAY_PRESETS: [u32; 3] = [7, 30, 90];
 pub enum Tab {
     Songs,
     Artists,
-    Albums,
     Playlists,
 }
 
@@ -83,8 +82,6 @@ pub enum View {
     Songs,
     Artists,
     Artist(String),
-    Albums,
-    Album(AlbumId),
     Playlists,
     Playlist(PlaylistId),
 }
@@ -95,7 +92,6 @@ impl View {
         match self {
             View::Songs => Tab::Songs,
             View::Artists | View::Artist(_) => Tab::Artists,
-            View::Albums | View::Album(_) => Tab::Albums,
             View::Playlists | View::Playlist(_) => Tab::Playlists,
         }
     }
@@ -325,8 +321,6 @@ pub struct State {
     pub track_index: HashMap<TrackId, usize>,
     pub track_album: HashMap<TrackId, AlbumId>,
     pub albums: Vec<Album>,
-    pub album_keys: Vec<String>,
-    pub album_search_keys: Vec<String>,
     pub album_index: HashMap<AlbumId, usize>,
     pub album_tracks: HashMap<AlbumId, Vec<usize>>,
     pub artists: Vec<Artist>,
@@ -351,14 +345,12 @@ pub struct State {
     pub table: TableState,
     pub visible_tracks: Vec<usize>,
     pub visible_artists: Vec<usize>,
-    pub visible_albums: Vec<usize>,
     pub visible_playlists: Vec<usize>,
     pub visible_playlist_entries: Vec<usize>,
     /// Monotonic versions bumped whenever the corresponding visible list or order changes, so
     /// Rune's `virtual_rows_version` skips scanning all row keys on unrelated commits.
     pub tracks_version: u64,
     pub artists_version: u64,
-    pub albums_version: u64,
     pub playlists_version: u64,
 
     // Play queue & now-playing state
@@ -516,8 +508,6 @@ impl State {
             track_index: HashMap::new(),
             track_album: HashMap::new(),
             albums: Vec::new(),
-            album_keys: Vec::new(),
-            album_search_keys: Vec::new(),
             album_index: HashMap::new(),
             album_tracks: HashMap::new(),
             artists: Vec::new(),
@@ -538,12 +528,10 @@ impl State {
             table: TableState::new().key("tracks"),
             visible_tracks: Vec::new(),
             visible_artists: Vec::new(),
-            visible_albums: Vec::new(),
             visible_playlists: Vec::new(),
             visible_playlist_entries: Vec::new(),
             tracks_version: 1,
             artists_version: 1,
-            albums_version: 1,
             playlists_version: 1,
             queue: Queue::with_seed(0x0057_5245_4E4E),
             queue_uids: Vec::new(),
@@ -759,8 +747,6 @@ impl State {
         self.track_index = prepared.track_index;
         self.track_album = prepared.track_album;
         self.albums = prepared.albums;
-        self.album_keys = prepared.album_keys;
-        self.album_search_keys = prepared.album_search_keys;
         self.album_index = prepared.album_index;
         self.album_tracks = prepared.album_tracks;
         self.artists = prepared.artists;
@@ -1036,12 +1022,8 @@ impl State {
 
         self.apply_prepared_library_inner(snapshot.prepared, preserve_playlists);
 
-        // Fall back gracefully if a drilled-in artist/album/playlist disappeared.
+        // Fall back gracefully if a drilled-in artist/playlist disappeared.
         match &self.view {
-            View::Album(aid) if !self.album_index.contains_key(aid) => {
-                self.view = View::Albums;
-                self.recompute();
-            }
             View::Artist(name) if !self.artist_tracks.contains_key(name) => {
                 self.view = View::Artists;
                 self.recompute();
@@ -1635,7 +1617,6 @@ impl State {
         let target = match tab {
             Tab::Songs => View::Songs,
             Tab::Artists => View::Artists,
-            Tab::Albums => View::Albums,
             Tab::Playlists => View::Playlists,
         };
         self.set_view(target);
@@ -1653,11 +1634,10 @@ impl State {
         let folded_q = fold_for_search(&raw_q);
         let tokens: Vec<&str> = folded_q.split_whitespace().collect();
         match self.view {
-            View::Songs | View::Artist(_) | View::Album(_) => {
+            View::Songs | View::Artist(_) => {
                 self.recompute_tracks(&raw_q, tokens.is_empty());
             }
             View::Artists => self.recompute_artists(&tokens),
-            View::Albums => self.recompute_albums(&tokens),
             View::Playlists => self.recompute_playlists(&tokens),
             View::Playlist(_) => self.recompute_playlist_entries(&tokens),
         }
@@ -1672,7 +1652,6 @@ impl State {
 
         self.recompute_tracks(&raw_q, tokens.is_empty());
         self.recompute_artists(&tokens);
-        self.recompute_albums(&tokens);
         self.recompute_playlists(&tokens);
         self.recompute_playlist_entries(&tokens);
     }
@@ -1690,17 +1669,7 @@ impl State {
                     base.into_iter().filter(|i| hits.contains(i)).collect()
                 }
             }
-            View::Album(id) => {
-                let base = self.album_tracks.get(id).cloned().unwrap_or_default();
-                if empty_query {
-                    base
-                } else {
-                    let hits: HashSet<usize> =
-                        self.search_index.filter(raw_q).into_iter().collect();
-                    base.into_iter().filter(|i| hits.contains(i)).collect()
-                }
-            }
-            View::Artists | View::Albums | View::Playlists | View::Playlist(_) => Vec::new(),
+            View::Artists | View::Playlists | View::Playlist(_) => Vec::new(),
         };
         self.visible_tracks = rows;
         self.tracks_version = self.tracks_version.wrapping_add(1);
@@ -1715,7 +1684,6 @@ impl State {
             "num" => TrackSortColumn::Number,
             "title" => TrackSortColumn::Title,
             "artist" => TrackSortColumn::Artist,
-            "album" => TrackSortColumn::Album,
             "time" => TrackSortColumn::Duration,
             _ => return,
         };
@@ -1736,20 +1704,6 @@ impl State {
                 .collect()
         };
         self.artists_version = self.artists_version.wrapping_add(1);
-    }
-
-    fn recompute_albums(&mut self, tokens: &[&str]) {
-        self.visible_albums = if tokens.is_empty() {
-            (0..self.albums.len()).collect()
-        } else {
-            self.album_search_keys
-                .iter()
-                .enumerate()
-                .filter(|(_, hay)| tokens.iter().all(|tok| hay.contains(tok)))
-                .map(|(i, _)| i)
-                .collect()
-        };
-        self.albums_version = self.albums_version.wrapping_add(1);
     }
 
     fn recompute_playlists(&mut self, tokens: &[&str]) {

@@ -11,6 +11,10 @@ and Removed. See docs/releasing.md.
   playing, and that song plays at the same volume every time. All other songs play at "Volume for
   other songs", under Playback in Settings, which starts at the volume you have now. To have one volume
   for all songs again, turn off "Remember volume for each song" there.
+- Albums are gone from the app: the Albums tab and pages, the Album column in Songs and playlists,
+  "Go to album", and album names under songs. Searching for an album's name still finds its songs, and
+  the terminal commands for albums still work.
+- Small windows have an Artists tab, where the Albums tab was.
 - Once this version has opened your library, Wrenn 1.0.0 can't open it anymore.
 
 ## 1.0.0 - 2026-12-31

@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use rune::{App, AppSpec, ImageCache, Key, KeyEvent, PointerPress, TextEdit, Tx, WindowGeometry};
 use wrenn_core::{
-    AlbumId, CoverId, CoverRestoration, CoverSource, PlaylistId, PreviousCover, PreviousCoverId,
+    CoverId, CoverRestoration, CoverSource, PlaylistId, PreviousCover, PreviousCoverId,
     PreviousCovers, Repeat, unix_now,
 };
 
@@ -47,8 +47,6 @@ pub const SCENES: &[Scene] = &[
     ("search", scene_search),
     ("artists", scene_artists),
     ("artist", scene_artist),
-    ("albums", scene_albums),
-    ("album", scene_album),
     ("playlists", scene_playlists),
     ("playlist", scene_playlist),
     ("playlist-menu", scene_playlist_menu),
@@ -67,6 +65,7 @@ pub const SCENES: &[Scene] = &[
     ("narrow-expanded-light", scene_narrow_expanded_light),
     ("small", scene_small),
     ("small-songs", scene_small_songs),
+    ("small-artists", scene_artists),
     ("small-light", scene_small_light),
     ("small-songs-light", scene_small_songs_light),
     ("cover-menu", scene_cover_menu),
@@ -561,18 +560,6 @@ fn scene_artist(s: &mut State) {
     setup_showcase_playback(s);
     s.dark_override = Some(true);
     s.set_view(View::Artist("The Lanterns".to_owned()));
-}
-
-fn scene_albums(s: &mut State) {
-    setup_showcase_playback(s);
-    s.dark_override = Some(true);
-    s.set_view(View::Albums);
-}
-
-fn scene_album(s: &mut State) {
-    setup_showcase_playback(s);
-    s.dark_override = Some(true);
-    s.set_view(View::Album(AlbumId(2)));
 }
 
 fn scene_playlists(s: &mut State) {
@@ -1656,7 +1643,7 @@ mod tests {
     }
 
     #[test]
-    fn responsive_resize_across_breakpoints_preserves_state_and_toggles_columns() {
+    fn responsive_resize_across_breakpoints_preserves_state() {
         let mut s = State::demo();
         setup_showcase_playback(&mut s);
         s.search = TextEdit::new("harbor");
@@ -1666,29 +1653,29 @@ mod tests {
 
         let mut rt = headless_rt(s);
 
-        // 1. Desktop (1280x800): all 5 columns and volume bar present.
-        assert!(rt.find("header/album").is_some());
+        // 1. Desktop (1280x800): all 4 columns and volume bar present.
+        assert!(rt.find("header/artist").is_some());
         assert!(rt.find("np-volume-row").is_some());
         assert!(rt.find("rail-tucked").is_none());
 
-        // 2. Resize to Narrow (900x600): tucked by default, 5 columns kept, state preserved.
+        // 2. Resize to Narrow (900x600): tucked by default, columns kept, state preserved.
         rt.set_viewport((900.0, 600.0), 1.0);
         rt.settle_all();
         rt.frame(0.05);
         assert!(rt.find("rail-tucked").is_some());
         assert!(rt.find("now-playing-peek").is_some());
-        assert!(rt.find("header/album").is_some());
+        assert!(rt.find("header/artist").is_some());
         assert!(rt.find("np-volume-row").is_none());
         assert_eq!(rt.state.search.text, "harbor");
         assert!(rt.state.table.is_selected(&selected_key));
 
-        // 3. Expand narrow rail via chevron: 264 px rail, Album column hidden, state preserved.
+        // 3. Expand narrow rail via chevron: 264 px rail, columns kept, state preserved.
         rt.click("rail-toggle");
         rt.settle_all();
         rt.frame(0.30);
         assert!(rt.state.narrow_rail_expanded);
         assert!(rt.find("rail-expanded").is_some());
-        assert!(rt.find("header/album").is_none());
+        assert!(rt.find("header/artist").is_some());
         assert_eq!(rt.state.search.text, "harbor");
         assert!(rt.state.table.is_selected(&selected_key));
 
@@ -1708,11 +1695,11 @@ mod tests {
         assert!(rt.find("tracks-compact-rows").is_some());
         assert!(rt.state.table.is_selected(&selected_key));
 
-        // 5. Resize back to Desktop (1280x800): 5-column desktop restored, state intact.
+        // 5. Resize back to Desktop (1280x800): desktop restored, state intact.
         rt.set_viewport((1280.0, 800.0), 1.0);
         rt.settle_all();
         rt.frame(0.45);
-        assert!(rt.find("header/album").is_some());
+        assert!(rt.find("header/artist").is_some());
         assert!(rt.find("np-volume-row").is_some());
         assert_eq!(rt.state.search.text, "harbor");
         assert!(rt.state.table.is_selected(&selected_key));
@@ -1734,21 +1721,53 @@ mod tests {
 
         assert!(!rt.state.narrow_rail_expanded);
         assert!(rt.find("rail-tucked").is_some());
-        assert!(rt.find("header/album").is_some());
+        assert!(rt.find("header/artist").is_some());
 
         rt.key(key(Key::Command('e')));
         rt.settle_all();
         rt.frame(0.30);
         assert!(rt.state.narrow_rail_expanded);
         assert!(rt.find("rail-expanded").is_some());
-        assert!(rt.find("header/album").is_none());
+        assert!(rt.find("header/artist").is_some());
 
         rt.key(key(Key::Command('e')));
         rt.settle_all();
         rt.frame(0.60);
         assert!(!rt.state.narrow_rail_expanded);
         assert!(rt.find("rail-tucked").is_some());
-        assert!(rt.find("header/album").is_some());
+        assert!(rt.find("header/artist").is_some());
+    }
+
+    #[test]
+    fn small_window_tabs_fit_at_380px_with_a_long_queue() {
+        let mut s = State::demo();
+        let ids: Vec<_> = s.tracks.iter().map(|tr| tr.id).collect();
+        let queue: Vec<_> = ids.iter().copied().cycle().take(99_999).collect();
+        s.replace_queue(queue, 0);
+        let env = Env {
+            system_dark: true,
+            scale: 1.0,
+        };
+        let mut rt = App::new(app_spec())
+            .with_state(s)
+            .headless_runtime((380.0, 560.0), env);
+        rt.frame(0.0);
+        rt.settle_all();
+        for tab in ["tab-queue", "tab-songs", "tab-artists", "tab-playlists"] {
+            let el = rt
+                .elements()
+                .into_iter()
+                .find(|e| e.key.as_deref() == Some(tab))
+                .unwrap_or_else(|| panic!("{tab} is missing"));
+            assert!(
+                el.rect[0] >= 16.0 && el.rect[0] + el.rect[2] <= 364.0 + 0.5,
+                "{tab} overflowed the 380 px window: {:?}",
+                el.rect
+            );
+        }
+        rt.click("tab-artists");
+        rt.frame(0.1);
+        assert_eq!(rt.state.view, View::Artists);
     }
 
     #[test]
@@ -3414,7 +3433,7 @@ mod tests {
                 "--snap",
                 "tmp/p.png",
             ],
-            &["--tree", "tmp/tree.json", "--scene", "albums"],
+            &["--tree", "tmp/tree.json", "--scene", "artists"],
             &["--scene", "search"],
             &["--size", "900x600"],
             &["--script", "crates/wrenn/scripts/search-and-play.json"],
@@ -4748,7 +4767,7 @@ mod tests {
             let small = w < 680.0;
             let mut s = State::demo();
             setup_previous_covers(&mut s);
-            s.set_view(View::Albums);
+            s.set_view(View::Artists);
             let env = Env {
                 system_dark: true,
                 scale: 1.0,
@@ -4784,14 +4803,14 @@ mod tests {
                 settle(&mut rt);
             }
             assert_eq!(rt.state.settings_page, None, "{w}x{h}");
-            assert_eq!(rt.state.view, View::Albums);
+            assert_eq!(rt.state.view, View::Artists);
 
             // The button, a tab (also the current one) and a search close it as well.
             press(&mut rt, "settings-btn");
             press(&mut rt, "settings-btn");
             assert_eq!(rt.state.settings_page, None);
             press(&mut rt, "settings-btn");
-            press(&mut rt, "tab-albums");
+            press(&mut rt, "tab-artists");
             assert_eq!(rt.state.settings_page, None);
             press(&mut rt, "settings-btn");
             rt.key(key(Key::Text("/".into())));
