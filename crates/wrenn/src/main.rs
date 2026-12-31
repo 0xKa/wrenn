@@ -4782,6 +4782,31 @@ mod tests {
     }
 
     #[test]
+    fn a_setting_changed_before_the_library_loads_leaves_the_others_alone() {
+        let (_tmp, mut rt, data) = one_song("song.flac");
+        rt.state.pick_previous_cover_days(Some(90));
+        rt.state.flush_on_quit();
+
+        let mut state = State::for_backend(BackendConfig {
+            paths: DataPaths::from_data_dir(&data),
+            audio: AudioBackendMode::Disabled,
+            media_controls: false,
+        });
+        assert!(state.loading);
+        state.set_theme(Theme::Dark);
+        let mut rt = headless_rt(state);
+        wait_until(&mut rt, SOON, |s| !s.loading && s.scan_progress.is_none());
+        assert_eq!(rt.state.settings.theme, Theme::Dark);
+        assert_eq!(rt.state.settings.previous_cover_days, 90);
+        rt.state.flush_on_quit();
+
+        let mut rt = reopen(&data);
+        assert_eq!(rt.state.settings.theme, Theme::Dark);
+        assert_eq!(rt.state.settings.previous_cover_days, 90);
+        rt.state.flush_on_quit();
+    }
+
+    #[test]
     fn previous_cover_days_accept_presets_and_whole_numbers() {
         let (_tmp, mut rt, data) = one_song("song.flac");
         rt.state.show_settings_page(SettingsPage::Covers);

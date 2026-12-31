@@ -250,7 +250,7 @@ approach. Add a pattern when it first appears in the code.
   with `filter_index`) so `.wrenn` and `.m3u8` format selection works across platforms and headless
   tests.
 - **Settings (`crates/wrenn/src/settings.rs`, `ui/settings.rs`):** `Settings` is loaded with the
-  library and saved through `AppIntent` on `wrenn-library`. Pages are `SettingsPage` values listed in
+  library, and each `SettingChange` is saved through `AppIntent` on `wrenn-library`. Pages are `SettingsPage` values listed in
   `SECTIONS`, built from `setting(..)` rows. `State::small_layout` is a `Cell` the view fills in, so
   Back and `Esc` know whether the section list is a page of its own.
 - **Toast with a button:** `Toast::custom(id, content)` takes any `El`, which is how the Undo toast is

@@ -26,7 +26,7 @@ use wrenn_platform::{Config as MediaControlsConfig, ControlEvent, MediaControls}
 
 use crate::paths::DataPaths;
 use crate::persistence::{PersistedPlayback, load_playback_state, save_playback_state};
-use crate::settings::Settings;
+use crate::settings::{SettingChange, Settings};
 
 /// Minimum interval between `ScanProgress` UI wakeups so large scans keep the UI responsive.
 const PROGRESS_EMIT_INTERVAL: Duration = Duration::from_millis(50);
@@ -344,7 +344,7 @@ pub enum LibraryCommand {
     },
     DeletePreviousCover(PreviousCoverId),
     DeleteAllPreviousCovers,
-    SaveSettings(Settings),
+    SaveSetting(SettingChange),
     Shutdown,
 }
 
@@ -1158,8 +1158,8 @@ fn run_library_worker(
                 let result = delete_all_previous_covers(&mut lib, &paths).map(|_| ());
                 emit_previous_covers_deleted(&lib, &bg_tx, &waker, result);
             }
-            LibraryCommand::SaveSettings(settings) => {
-                if let Err(err) = settings.save(&mut lib) {
+            LibraryCommand::SaveSetting(change) => {
+                if let Err(err) = change.save(&mut lib) {
                     send_event(
                         &bg_tx,
                         &waker,

@@ -34,7 +34,7 @@ use crate::control::{BoundControlSocket, ControlServer, apply_control_command};
 use crate::demo;
 use crate::paths::{dropped_paths_to_folders, short_folder_label, tilde_path};
 use crate::persistence::PersistedPlayback;
-use crate::settings::{Settings, Theme, parse_days};
+use crate::settings::{SettingChange, Settings, Theme, parse_days};
 use crate::worker::{
     BackendConfig, BackendHandles, BgEvent, LibraryCommand, LibrarySnapshot, LoadedCover,
     PlaylistsSnapshot, PreparedLibrary, SharedCover, spawn_backend,
@@ -194,7 +194,7 @@ pub enum AppIntent {
     },
     DeletePreviousCover(PreviousCoverId),
     DeleteAllPreviousCovers,
-    SaveSettings(Settings),
+    SaveSetting(SettingChange),
 }
 
 /// The open cover dialog.
@@ -411,8 +411,8 @@ pub struct State {
 
     // Settings page and the covers it lists
     pub settings: Settings,
-    /// Set once the user changes something, so loading the library doesn't bring old values back.
-    settings_changed: bool,
+    /// Changes made before the library has loaded, applied on top of the stored settings then.
+    early_settings: Vec<SettingChange>,
     pub settings_page: Option<SettingsPage>,
     /// Whether the number field for the days is shown.
     pub custom_days: bool,
@@ -567,7 +567,7 @@ impl State {
             pending_launch_wait_folders: Vec::new(),
             last_window_title: "Wrenn".to_owned(),
             settings: Settings::default(),
-            settings_changed: false,
+            early_settings: Vec::new(),
             settings_page: None,
             custom_days: false,
             days_edit: TextEdit::new(""),
@@ -815,9 +815,7 @@ impl State {
         self.loading = false;
         self.music_folders = snapshot.folders;
         self.set_previous_covers(snapshot.previous_covers);
-        if !self.settings_changed {
-            self.apply_settings(settings);
-        }
+        self.apply_settings(settings);
         self.apply_prepared_library(snapshot.prepared);
 
         let launch = std::mem::take(&mut self.pending_launch_paths);
@@ -1483,15 +1481,21 @@ impl State {
 
     // ---- Settings --------------------------------------------------------------------------
 
-    fn apply_settings(&mut self, settings: Settings) {
+    fn apply_settings(&mut self, mut settings: Settings) {
+        for change in self.early_settings.drain(..) {
+            change.apply(&mut settings);
+        }
         self.settings = settings;
         self.custom_days = !PREVIOUS_COVER_DAY_PRESETS.contains(&settings.previous_cover_days);
         self.days_edit = TextEdit::new(settings.previous_cover_days.to_string());
     }
 
-    fn save_settings(&mut self) {
-        self.settings_changed = true;
-        self.intents.push(AppIntent::SaveSettings(self.settings));
+    fn change_setting(&mut self, change: SettingChange) {
+        change.apply(&mut self.settings);
+        if self.loading {
+            self.early_settings.push(change);
+        }
+        self.intents.push(AppIntent::SaveSetting(change));
     }
 
     /// Opens Settings, or closes it when it's open.
@@ -1532,8 +1536,7 @@ impl State {
 
     pub fn set_theme(&mut self, theme: Theme) {
         if self.settings.theme != theme {
-            self.settings.theme = theme;
-            self.save_settings();
+            self.change_setting(SettingChange::Theme(theme));
         }
     }
 
@@ -1550,8 +1553,7 @@ impl State {
 
     fn set_previous_cover_days(&mut self, days: u32) {
         if self.settings.previous_cover_days != days {
-            self.settings.previous_cover_days = days;
-            self.save_settings();
+            self.change_setting(SettingChange::PreviousCoverDays(days));
         }
     }
 
@@ -3553,9 +3555,9 @@ impl State {
                         let _ = backend.lib_tx.send(LibraryCommand::DeleteAllPreviousCovers);
                     }
                 }
-                AppIntent::SaveSettings(settings) => {
+                AppIntent::SaveSetting(change) => {
                     if let Some(backend) = &self.backend {
-                        let _ = backend.lib_tx.send(LibraryCommand::SaveSettings(settings));
+                        let _ = backend.lib_tx.send(LibraryCommand::SaveSetting(change));
                     }
                 }
             }
@@ -3733,8 +3735,8 @@ impl State {
                     AppIntent::DeleteAllPreviousCovers => {
                         let _ = backend.lib_tx.send(LibraryCommand::DeleteAllPreviousCovers);
                     }
-                    AppIntent::SaveSettings(settings) => {
-                        let _ = backend.lib_tx.send(LibraryCommand::SaveSettings(settings));
+                    AppIntent::SaveSetting(change) => {
+                        let _ = backend.lib_tx.send(LibraryCommand::SaveSetting(change));
                     }
                     AppIntent::AddFolderRequested
                     | AppIntent::PickCover(_)

@@ -55,7 +55,7 @@ threads) communicate over `std::sync::mpsc` channels and Rune's `Waker`:
   writing cover thumbnails to `$XDG_CACHE_HOME/wrenn/covers/` (or `<data-dir>/covers/`). Afterwards
   it waits on `LibraryCommand` (`AddFolders`, `RemoveFolder`, `Rescan`, `SavePlayback`, playlist
   CRUD, `ImportPlaylist`, `ExportPlaylist`, `ReloadPlaylists`, `SetCover`, `RemoveCover`,
-  `RestoreCover`, `DeletePreviousCover`, `DeleteAllPreviousCovers`, `SaveSettings`, `ReloadLibrary`,
+  `RestoreCover`, `DeletePreviousCover`, `DeleteAllPreviousCovers`, `SaveSetting`, `ReloadLibrary`,
   `Shutdown`). It deletes previous covers that are due at start and once a day. While idle it wakes
   once an hour to compare the wall clock, because a day-long wait wouldn't count time spent asleep.
   Every playlist-mutating command carries a monotonic `playlist_seq` echoed back on `ScanFinished`,

@@ -81,10 +81,29 @@ impl Settings {
                 .unwrap_or(default.previous_cover_days),
         }
     }
+}
 
-    pub fn save(&self, lib: &mut Library) -> wrenn_core::Result<()> {
-        lib.set_setting(THEME_KEY, self.theme.encode())?;
-        lib.set_previous_cover_days(self.previous_cover_days)
+/// One changed setting. Settings are saved one by one, so a change made before the library has
+/// loaded can't write defaults over the others.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettingChange {
+    Theme(Theme),
+    PreviousCoverDays(u32),
+}
+
+impl SettingChange {
+    pub fn apply(self, settings: &mut Settings) {
+        match self {
+            Self::Theme(theme) => settings.theme = theme,
+            Self::PreviousCoverDays(days) => settings.previous_cover_days = days,
+        }
+    }
+
+    pub fn save(self, lib: &mut Library) -> wrenn_core::Result<()> {
+        match self {
+            Self::Theme(theme) => lib.set_setting(THEME_KEY, theme.encode()),
+            Self::PreviousCoverDays(days) => lib.set_previous_cover_days(days),
+        }
     }
 }
 
@@ -109,11 +128,12 @@ mod tests {
         let mut lib = Library::open_in_memory().unwrap();
         assert_eq!(Settings::load(&lib), Settings::default());
         for theme in Theme::ALL {
+            SettingChange::Theme(theme).save(&mut lib).unwrap();
+            SettingChange::PreviousCoverDays(45).save(&mut lib).unwrap();
             let settings = Settings {
                 theme,
                 previous_cover_days: 45,
             };
-            settings.save(&mut lib).unwrap();
             assert_eq!(Settings::load(&lib), settings);
         }
         lib.set_setting(THEME_KEY, "sepia").unwrap();
