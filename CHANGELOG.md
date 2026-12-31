@@ -6,6 +6,10 @@ and Removed. See docs/releasing.md.
 
 ## Unreleased
 
+None.
+
+## 1.0.0 - 2026-12-31
+
 ### Added
 
 - Undo a cover change. After you set, remove or restore a song's cover, the message at the bottom has
