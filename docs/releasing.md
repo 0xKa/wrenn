@@ -1,17 +1,17 @@
 # Releasing
 
-Wrenn is in development: every release is a `0.x` GitHub pre-release with a Linux tarball, for
-trying a specific build on another machine. The real launch, with a license, a final app ID,
-AppStream metadata and Flatpak, comes later.
+Every release is a GitHub release with a Linux tarball. The `0.x` releases were pre-releases. From
+`1.0.0` on they are full releases. A license, a final app ID, AppStream metadata and Flatpak are
+still to come.
 
 ## Versions
 
 - One version for the whole workspace: `[workspace.package] version` in the root `Cargo.toml`.
   Every crate inherits it.
-- While Wrenn is `0.x`:
-  - **Minor** (`0.2.0`): new features or changes users would notice.
-  - **Patch** (`0.2.1`): fixes only.
-  - No `-alpha` or `-rc` suffixes. Being below 1.0 already says "not the real release".
+- **Minor** (`1.1.0`): new features or changes users would notice.
+- **Patch** (`1.0.1`): fixes only.
+- **Major** (`2.0.0`): only when the user asks for it.
+- No `-alpha` or `-rc` suffixes.
 - Tags are annotated, named `v<version>`, and only ever on `main`.
 - Release when `main` holds a set of changes you have tried on the desktop. Not after every PR.
 - **Formats people depend on.** Once released, the SQLite library schema (the `MIGRATIONS` list in
@@ -68,7 +68,7 @@ Never move or delete a tag after it is pushed. Fix forward with the next patch v
 3. `scripts/release package <version> dist`: checks that the binary reports exactly
    `wrenn <version>`, then builds `wrenn-<version>-linux-x86_64.tar.gz` and its `.sha256`.
 4. `scripts/release notes <version> --sha256 <digest>` writes the body: the changelog section, an
-   Install section, and the SHA-256.
+   Install section, and the SHA-256. The Install section calls `0.x` versions development builds.
 5. `gh release create` titled `Wrenn <version>`, marked pre-release for every `0.x` version. It
    then downloads the uploaded tarball and checks its SHA-256.
 

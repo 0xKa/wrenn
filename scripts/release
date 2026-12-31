@@ -273,11 +273,14 @@ cmd_notes() {
   section="$(changelog_section "$heading")"
   [[ -n "$section" ]] || fail "the $heading section of $changelog is empty"
 
+  local build="build"
+  [[ "$(cargo_version)" == 0.* ]] && build="development build"
+
   printf '%s\n\n' "$section"
   cat <<EOF
 ## Install
 
-This is a development build for Linux $(uname -m). It needs mpv's library: \`sudo dnf install mpv-libs\` on Fedora, or \`sudo apt install libmpv2\` on Debian and Ubuntu.
+This is a $build for Linux $(uname -m). It needs mpv's library: \`sudo dnf install mpv-libs\` on Fedora, or \`sudo apt install libmpv2\` on Debian and Ubuntu.
 
 \`\`\`sh
 tar xf $name.tar.gz

@@ -124,7 +124,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.version.outputs.version }}
         run: |
-          # Every 0.x release is a pre-release until Wrenn's real launch.
+          # 0.x releases are pre-releases. From 1.0.0 on they are full releases.
           prerelease=()
           [[ "$VERSION" == 0.* ]] && prerelease=(--prerelease)
           gh release create "v$VERSION" dist/*.tar.gz dist/*.tar.gz.sha256 \
