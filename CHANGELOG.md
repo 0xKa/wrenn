@@ -6,6 +6,10 @@ and Removed. See docs/releasing.md.
 
 ## Unreleased
 
+None.
+
+## 1.1.0 - 2026-12-31
+
 ### Added
 
 - Rename a song: right-click it in a list, in the queue or under the big cover, and choose "Rename…".
