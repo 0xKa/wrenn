@@ -11,9 +11,9 @@ use std::time::{Duration, Instant};
 use wrenn_core::{
     AlbumId, CoverFit, CoverSource, DataPaths, Error as CoreError, Library, M3uPathMode,
     NewPlaylistEntry, Playlist, PlaylistId, ScanReport, SearchIndex, Track, TrackId,
-    build_wrenn_playlist, cmp_ignore_case, decode_cli_path_arg, export_m3u8_with_tracks,
-    import_playlist_file, remove_track_cover, resolve_absolute_path, scan_cancellable,
-    serialize_wrenn, set_track_cover,
+    build_wrenn_playlist, cmp_ignore_case, decode_cli_path_arg, delete_expired_previous_covers,
+    export_m3u8_with_tracks, import_playlist_file, remove_track_cover, resolve_absolute_path,
+    restore_cover, scan_cancellable, serialize_wrenn, set_track_cover, unix_now,
 };
 
 use crate::args::{Command, GlobalOptions, ParsedCli, SeekSpec, VolumeSpec};
@@ -23,7 +23,7 @@ use crate::control::{
     QuitJson, RepeatJson, RepeatMode, ShowJson, ShuffleJson, ShuffleMode, StatusJson, VolumeJson,
 };
 use crate::output::{
-    AlbumJson, ArtistJson, CoverRemoveJson, CoverSetJson, FolderAddJson, FolderRemoveJson,
+    AlbumJson, ArtistJson, CoverChangedJson, CoverSetJson, FolderAddJson, FolderRemoveJson,
     PlaylistAddJson, PlaylistDeletedJson, PlaylistDetailJson, PlaylistEntryJson,
     PlaylistExportJson, PlaylistImportJson, PlaylistJson, PlaylistMoveJson, PlaylistRemoveJson,
     ScanJson, TrackJson, path_string, plural, write_albums_human, write_artists_human, write_json,
@@ -163,22 +163,20 @@ pub fn execute(
             fit,
         } => {
             let mut lib = Library::open(&paths.db_path)?;
-            cmd_cover_set(
-                &mut lib,
-                &paths.covers_dir,
-                *track_id,
-                image,
-                *fit,
-                json,
-                stdout,
-            )?;
-            notify_tracks_changed(parsed.global.data_dir.as_deref());
+            cmd_cover_set(&mut lib, &paths, *track_id, image, *fit, json, stdout)?;
+            finish_cover_change(&mut lib, &paths, parsed.global.data_dir.as_deref());
             Ok(())
         }
         Command::CoverRemove { track_id } => {
             let mut lib = Library::open(&paths.db_path)?;
-            cmd_cover_remove(&mut lib, &paths.covers_dir, *track_id, json, stdout)?;
-            notify_tracks_changed(parsed.global.data_dir.as_deref());
+            cmd_cover_remove(&mut lib, &paths, *track_id, json, stdout)?;
+            finish_cover_change(&mut lib, &paths, parsed.global.data_dir.as_deref());
+            Ok(())
+        }
+        Command::CoverRestore { track_id } => {
+            let mut lib = Library::open(&paths.db_path)?;
+            cmd_cover_restore(&mut lib, &paths, *track_id, json, stdout)?;
+            finish_cover_change(&mut lib, &paths, parsed.global.data_dir.as_deref());
             Ok(())
         }
         Command::PlaylistImport { file } => {
@@ -883,14 +881,17 @@ fn notify_library_changed(data_dir: Option<&Path>) {
     let _ = control::send_command(data_dir, &ControlCommand::LibraryChanged);
 }
 
-/// Tells an open window to reload songs and covers. Ignored when Wrenn isn't running.
-fn notify_tracks_changed(data_dir: Option<&Path>) {
+/// Tells an open window to reload songs and covers, which is ignored when Wrenn isn't running, and
+/// deletes previous covers that are due, for people who never open the window.
+fn finish_cover_change(lib: &mut Library, paths: &DataPaths, data_dir: Option<&Path>) {
+    // The cover itself is done, so a failed cleanup isn't worth an error. The next one retries.
+    let _ = delete_expired_previous_covers(lib, paths, unix_now());
     let _ = control::send_command(data_dir, &ControlCommand::TracksChanged);
 }
 
 fn cmd_cover_set(
     lib: &mut Library,
-    covers_dir: &Path,
+    paths: &DataPaths,
     id: TrackId,
     image: &Path,
     fit: CoverFit,
@@ -901,7 +902,7 @@ fn cmd_cover_set(
     let cover = CoverSource::open(&image)
         .and_then(|source| source.prepare(fit))
         .map_err(|err| CliError::runtime(format!("couldn't use {}: {err}", image.display())))?;
-    let track = set_track_cover(lib, covers_dir, id, &cover)?;
+    let track = set_track_cover(lib, paths, id, &cover)?.track;
     let (width, height) = cover.dimensions();
     let format = if cover.is_png() { "png" } else { "jpeg" };
     if json {
@@ -927,16 +928,16 @@ fn cmd_cover_set(
 
 fn cmd_cover_remove(
     lib: &mut Library,
-    covers_dir: &Path,
+    paths: &DataPaths,
     id: TrackId,
     json: bool,
     stdout: &mut dyn Write,
 ) -> Result<(), CliError> {
-    let track = remove_track_cover(lib, covers_dir, id)?;
+    let track = remove_track_cover(lib, paths, id)?.track;
     if json {
         write_json(
             stdout,
-            &CoverRemoveJson {
+            &CoverChangedJson {
                 track_id: track.id.0,
                 path: path_string(&track.path),
                 has_cover: track.cover.is_some(),
@@ -944,6 +945,31 @@ fn cmd_cover_remove(
         )?;
     } else {
         writeln!(stdout, "Removed cover of #{}: {}", track.id, track.title)?;
+    }
+    Ok(())
+}
+
+fn cmd_cover_restore(
+    lib: &mut Library,
+    paths: &DataPaths,
+    id: TrackId,
+    json: bool,
+    stdout: &mut dyn Write,
+) -> Result<(), CliError> {
+    lib.track(id)?.ok_or(CoreError::TrackNotFound(id))?;
+    let previous = lib.previous_cover(id)?.ok_or(CoreError::NoPreviousCover)?;
+    let track = restore_cover(lib, paths, previous.id, false)?.track;
+    if json {
+        write_json(
+            stdout,
+            &CoverChangedJson {
+                track_id: track.id.0,
+                path: path_string(&track.path),
+                has_cover: track.cover.is_some(),
+            },
+        )?;
+    } else {
+        writeln!(stdout, "Restored cover of #{}: {}", track.id, track.title)?;
     }
     Ok(())
 }

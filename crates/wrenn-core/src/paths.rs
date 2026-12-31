@@ -4,13 +4,16 @@ use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
-/// Resolved on-disk paths for Wrenn's SQLite database and cover thumbnail cache.
+/// Resolved on-disk paths for Wrenn's SQLite database, cover thumbnail cache and replaced covers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DataPaths {
     /// Path to Wrenn's SQLite library database (`library.db`).
     pub db_path: PathBuf,
     /// Directory holding cached cover art thumbnails (`covers/`).
     pub covers_dir: PathBuf,
+    /// Directory holding the original pictures of replaced covers (`previous-covers/`). Unlike the
+    /// thumbnails these can't be made again, so they live next to the database, not in the cache.
+    pub previous_covers_dir: PathBuf,
 }
 
 impl DataPaths {
@@ -20,6 +23,7 @@ impl DataPaths {
         Self {
             db_path: dir.join("library.db"),
             covers_dir: dir.join("covers"),
+            previous_covers_dir: dir.join("previous-covers"),
         }
     }
 
@@ -37,6 +41,7 @@ impl DataPaths {
         Self {
             db_path: data_home.join("wrenn").join("library.db"),
             covers_dir: cache_home.join("wrenn").join("covers"),
+            previous_covers_dir: data_home.join("wrenn").join("previous-covers"),
         }
     }
 
@@ -393,6 +398,10 @@ mod tests {
         let paths = DataPaths::from_data_dir("/tmp/wrenn-run");
         assert_eq!(paths.db_path, PathBuf::from("/tmp/wrenn-run/library.db"));
         assert_eq!(paths.covers_dir, PathBuf::from("/tmp/wrenn-run/covers"));
+        assert_eq!(
+            paths.previous_covers_dir,
+            PathBuf::from("/tmp/wrenn-run/previous-covers")
+        );
     }
 
     #[test]

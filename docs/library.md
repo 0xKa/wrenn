@@ -10,12 +10,13 @@ audio, or platform dependencies.
 `Library::open(path)` and `Library::open_in_memory()` open SQLite with `foreign_keys = ON`,
 `journal_mode = WAL`, `synchronous = NORMAL`, and `busy_timeout = 5000`.
 
-Schema migrations live in `MIGRATIONS` and are tracked via `PRAGMA user_version` (currently `2`).
+Schema migrations live in `MIGRATIONS` and are tracked via `PRAGMA user_version` (currently `3`).
 Opening a database whose `user_version` is newer than this build returns
 `Error::UnsupportedSchemaVersion`.
 
 - **v1:** initial schema (`covers`, `albums`, `tracks`, `playlists`, `playlist_entries`, `settings`).
 - **v2:** adds nullable `mbid TEXT` (MusicBrainz recording ID) and `idx_tracks_mbid` to `tracks`.
+- **v3:** adds `previous_covers` and `previous_cover_pictures`.
 
 Tables:
 
@@ -26,7 +27,12 @@ Tables:
 | `tracks` | Indexed audio files keyed by `UNIQUE(path)` with a foreign key to `albums(id)`, optional `covers(id)`, and optional `mbid` (MusicBrainz recording ID). Upserts use `ON CONFLICT(path) DO UPDATE` so `TrackId` stays stable across rescans. |
 | `playlists` | Playlist headers (`id`, `name`, `created_at`, `updated_at`). |
 | `playlist_entries` | Ordered entries (`(playlist_id, position)`). Stores a nullable `track_id` (`ON DELETE SET NULL`) plus a metadata snapshot (`path`, `title`, `artist`, `album`, `duration_ms`) so entries remain readable if their file disappears. `Library::commit_scan` (and `upsert_covers_and_tracks`) automatically relink `track_id IS NULL` entries *after* both upserts and missing-file removals in the same transaction using Wrenn's conservative playlist matcher (exact path, configured-folder relative path, MBID captured from removed tracks, conservative ≥2-component suffix without metadata contradiction, and normalized artist + title within ±2 s with album tie-breaking). |
-| `settings` | Key/value strings. `music_folders` stores the configured root directories as a `serde_json` string array. |
+| `settings` | Key/value strings. `music_folders` stores the configured root directories as a `serde_json` string array, `previous_cover_days` how long previous covers are kept. |
+| `previous_covers` | How to undo the last cover change of a song, one row per `path`. `id` is never reused, so an Undo for one change can't undo a later one. See "Previous covers". |
+| `previous_cover_pictures` | The pictures of each `previous_covers` row to put back, and those to take out, when restoring. |
+
+`Library::peek_setting(path, key)` reads one setting read-only, without creating or upgrading the
+database. The app uses it to know the theme before its first frame.
 
 Batch writes (`upsert_tracks`, `upsert_covers_and_tracks`, `commit_scan`, `remove_missing_under`,
 `remove_missing_under_excluding`, `remove_folder`, playlist mutations) each run in a single
@@ -107,8 +113,8 @@ changing one song's cover doesn't change the album's.
 
 ### Changing a song's cover (`cover`)
 
-`set_track_cover` and `remove_track_cover` change the picture inside the song's file, then re-index
-only that track. The app and the CLI both use them.
+`set_track_cover`, `remove_track_cover` and `restore_cover` change the picture inside the song's
+file, then re-index only that track. The app and the CLI both use them.
 
 - **Input:** JPEG, PNG or WebP, detected by content, up to 100 MB and 16,384 px a side.
   `CoverSource` decodes the image upright (EXIF rotation applied) for the preview.
@@ -122,19 +128,45 @@ only that track. The app and the CLI both use them.
   `preview_cover_removal` reports what would show afterwards. A song without a picture of its own
   fails with `Error::NoEmbeddedCover`.
 
-**The song file is never edited in place.** `edit_file` copies it to `.wrenn-cover-<pid>-<n>.tmp` in
+**The song file is never edited in place.** `Song::prepare` copies it to `.wrenn-cover-<pid>-<n>.tmp` in
 the same folder, edits the copy, reads it back to check the cover, tags and duration, syncs it to
-disk, and renames it over the original. A failure at any step deletes the copy and leaves the song
+disk, and `PreparedSong::swap_in` renames it over the original. A failure at any step deletes the copy and leaves the song
 as it was. Permissions and extended attributes (Dolphin's ratings and tags) are kept. A song that is
 playing carries on, because the player still holds the old file.
 
 `write_pictures` goes through each format's own `lofty` tag type (`FlacFile`, `Id3v2Tag`, `Ilst`,
 `VorbisComments`, `ApeTag`) rather than the generic `Tag`, which drops fields it has no name for.
 An ID3v2.3 tag stays 2.3 unless it holds fields only 2.4 can store, such as sort names, which many
-taggers write into 2.3 tags anyway. `lofty` drops those when writing 2.3, so `edit_file` tries again
+taggers write into 2.3 tags anyway. `lofty` drops those when writing 2.3, so Wrenn tries again
 with 2.4. If fields would still be lost, the song is refused and left unchanged.
 MP4 pictures have no type, so the first one is the cover and the next one takes over when it's
 removed. APE files (`.ape`) use the same path as WavPack but are untested: `ffmpeg` can't generate one.
+
+### Previous covers (`previous_covers`)
+
+Every cover change can be undone for a while. Before the song is touched, Wrenn saves the pictures
+the change takes out, byte for byte, in `<data dir>/previous-covers/<blake3>`. Songs that shared a
+picture share the file. If saving fails, the song isn't changed.
+
+- **Order of a change:** prepare and check the edited copy, save the pictures and the record, swap
+  the copy in, delete files nothing refers to anymore, re-index. If the swap fails, the song's
+  earlier record comes back. `synchronous = FULL` while saving, so a power cut can't leave a changed
+  song without its record.
+- **One record per song,** by path. It lists pictures to put back and pictures to take out, so other
+  pictures in the file stay, even ones added later. Restoring writes the opposite record, which
+  makes the covers swap places and restarts the time. A song that had no cover gets a record too,
+  with nothing stored.
+- **`restore_cover(lib, paths, id, overwrite)`** compares the cover in the file with the hash the
+  last change left. If another app changed it, it fails with `Error::CoverChangedElsewhere` unless
+  `overwrite` is set. Undo and the CLI never set it. The restore dialog does, because it shows the
+  cover that would be replaced (`preview_cover_restoration`).
+- **Deleting:** `delete_expired_previous_covers` deletes records older than
+  `previous_cover_days` (1 to 3650, default 30). The app calls it at start and once a day, and the
+  CLI after a cover command. `delete_previous_cover` and `delete_all_previous_covers` are for the
+  Saved covers page.
+- **Moved, renamed and removed songs** lose the link to their previous cover. Its record stays with
+  `track: None` until it's due, and links up again if the file returns to its path.
+- `ensure_previous_cover_thumbnails` makes the thumbnails again after the cache was cleared.
 
 ## Play queue (`queue`)
 

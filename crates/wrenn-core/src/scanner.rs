@@ -39,7 +39,7 @@ const FOLDER_COVER_NAMES: &[&str] = &[
 ];
 
 /// Picture types looked up in APE tags.
-const APE_PICTURE_TYPES: &[PictureType] = &[
+pub(crate) const APE_PICTURE_TYPES: &[PictureType] = &[
     PictureType::CoverFront,
     PictureType::Other,
     PictureType::CoverBack,
@@ -632,11 +632,18 @@ pub(crate) fn embedded_pictures(tagged: &TaggedFile) -> Vec<Vec<Cow<'_, Picture>
 
 /// Picks the cover among [`embedded_pictures`]: a front cover, then an untyped picture, then any.
 pub(crate) fn pick_cover<'a>(pictures: &'a [Vec<Cow<'_, Picture>>]) -> Option<&'a Picture> {
-    let of_type = |t| pictures.iter().flatten().find(move |p| p.pic_type() == t);
+    pick_cover_by(pictures, |p| p.pic_type()).map(Cow::as_ref)
+}
+
+/// The rule of [`pick_cover`] for any list of things that have a picture type.
+pub(crate) fn pick_cover_by<T>(
+    pictures: &[Vec<T>],
+    picture_type: impl Fn(&T) -> PictureType,
+) -> Option<&T> {
+    let of_type = |t| pictures.iter().flatten().find(|p| picture_type(p) == t);
     of_type(PictureType::CoverFront)
         .or_else(|| of_type(PictureType::Other))
         .or_else(|| pictures.iter().flatten().next())
-        .map(Cow::as_ref)
 }
 
 /// Thread-safe, deduplicating cover cache shared across parallel scanner workers.

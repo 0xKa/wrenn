@@ -23,9 +23,9 @@ pub struct CoverSetJson {
     pub format: String,
 }
 
-/// Result of `wrenn cover remove`.
+/// Result of `wrenn cover remove` and `wrenn cover restore`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CoverRemoveJson {
+pub struct CoverChangedJson {
     pub track_id: i64,
     pub path: String,
     /// Whether the song still shows a cover, such as an image in its folder.

@@ -1042,7 +1042,7 @@ fn run_library_worker(
                 let result = source
                     .0
                     .prepare(fit)
-                    .and_then(|data| set_track_cover(&mut lib, &paths.covers_dir, track, &data));
+                    .and_then(|data| set_track_cover(&mut lib, &paths, track, &data));
                 match result {
                     Ok(_) => emit_tracks_updated(
                         &lib,
@@ -1060,7 +1060,7 @@ fn run_library_worker(
                 }
             }
             LibraryCommand::RemoveCover(track) => {
-                match remove_track_cover(&mut lib, &paths.covers_dir, track) {
+                match remove_track_cover(&mut lib, &paths, track) {
                     Ok(_) => emit_tracks_updated(
                         &lib,
                         &bg_tx,

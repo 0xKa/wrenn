@@ -36,7 +36,7 @@ Global options are accepted before or after the command (anywhere before `--`):
 | Option | Effect |
 |---|---|
 | `--json` | Emit one JSON document on stdout, and format errors on stderr as `{"error": "..."}`. |
-| `--data-dir <dir>` / `--data-dir=<dir>` | Store `library.db`, `covers/`, and `control.sock` directly under `<dir>` (same as the desktop app). Otherwise uses `$XDG_DATA_HOME/wrenn/library.db`, `$XDG_CACHE_HOME/wrenn/covers/`, and `$XDG_RUNTIME_DIR/wrenn/control.sock`. |
+| `--data-dir <dir>` / `--data-dir=<dir>` | Store `library.db`, `previous-covers/`, `covers/`, and `control.sock` directly under `<dir>` (same as the desktop app). Otherwise uses `$XDG_DATA_HOME/wrenn/library.db`, `$XDG_CACHE_HOME/wrenn/covers/`, and `$XDG_RUNTIME_DIR/wrenn/control.sock`. |
 | `-h`, `--help` | Print help for the CLI or the specified command/subcommand and exit `0`. |
 | `--` | Stop option parsing; remaining arguments are treated as positional values (useful for names or queries beginning with `-`). |
 
@@ -84,7 +84,7 @@ How CLI commands interact with an already-open Wrenn window:
   `{"reloaded": false}` so the CLI does not stall, and still reloads playlists as soon as the scan
   or load completes. If you have an uncommitted inline rename or edit open for the same playlist in
   the window, restart Wrenn before editing the same playlist in the window.
-- **Cover writes** (`cover set|remove`) change the song's file and SQLite directly, then send
+- **Cover writes** (`cover set|remove|restore`) change the song's file and SQLite directly, then send
   `{"v":1,"cmd":"tracks-changed"}` (ignoring "not running"). Wrenn replies `{"reloaded": false}` at
   once and reloads its tracks and albums in the background, so the new cover appears without a
   restart.
@@ -202,15 +202,21 @@ wrenn playlist export <playlist> <file> [--force]
 ```sh
 wrenn cover set <track-id> <image> [--fit crop|whole]
 wrenn cover remove <track-id>
+wrenn cover restore <track-id>
 ```
 
 - `cover set` saves a JPEG, PNG or WebP image inside the song's file, replacing its current cover.
-  The replaced cover isn't kept. When the image isn't square, `--fit crop` (the default) keeps its
+  When the image isn't square, `--fit crop` (the default) keeps its
   centre and `--fit whole` keeps all of it in its own shape. See "Changing a song's cover" in
   `docs/library.md` for how the file is written.
 - `cover remove` deletes the cover from inside the song's file, without asking first. Other
   pictures in the file and images in the folder stay, and one of them may show instead. It exits `1`
   when the song has no cover of its own.
+- `cover restore` brings back the cover from before the last change Wrenn made to the song, and
+  keeps the current one in turn, so running it again switches back. It exits `1` when there is no
+  previous cover, or when another app changed the song's cover since.
+- Previous covers are kept for the time chosen in the app's Settings, 30 days by default. Each cover
+  command also deletes the ones that are due.
 
 ### Music folders and scanning
 
@@ -395,10 +401,11 @@ Array of track objects:
 
 (`format` is `"m3u8"` for `.m3u`/`.m3u8` files and `"wrenn"` otherwise.)
 
-### `cover set` and `cover remove`
+### `cover set`, `cover remove` and `cover restore`
 
-`width`, `height` and `format` (`"jpeg"` or `"png"`) describe the image as saved. `has_cover` says
-whether the song still shows a cover from somewhere else.
+`width`, `height` and `format` (`"jpeg"` or `"png"`) describe the image as saved. `cover remove` and
+`cover restore` print the second shape, where `has_cover` says whether the song shows a cover now,
+which can also come from its folder.
 
 ```json
 {"track_id": 12, "path": "/home/user/Music/a.flac", "width": 1200, "height": 1200, "format": "jpeg"}

@@ -12,13 +12,15 @@ pub mod library;
 pub mod model;
 pub mod paths;
 pub mod playlist_format;
+pub mod previous_covers;
 pub mod queue;
 pub mod scanner;
 pub mod search;
 
 pub use cover::{
-    CoverData, CoverFit, CoverRemoval, CoverSource, SUPPORTED_COVER_EXTENSIONS,
-    is_supported_cover_path, preview_cover_removal, remove_embedded_cover, remove_track_cover,
+    CoverChange, CoverData, CoverFit, CoverRemoval, CoverRestoration, CoverSource,
+    SUPPORTED_COVER_EXTENSIONS, is_supported_cover_path, preview_cover_removal,
+    preview_cover_restoration, remove_embedded_cover, remove_track_cover, restore_cover,
     set_embedded_cover, set_track_cover,
 };
 pub use duration::format_duration;
@@ -43,6 +45,11 @@ pub use playlist_format::{
     format_rfc3339_utc, import_m3u_file, import_m3u_str, import_playlist_file, import_wrenn_file,
     import_wrenn_str, is_supported_playlist_path, match_wrenn_tracks, parse_m3u, parse_wrenn,
     serialize_wrenn,
+};
+pub use previous_covers::{
+    DEFAULT_PREVIOUS_COVER_DAYS, MAX_PREVIOUS_COVER_DAYS, PreviousCover, PreviousCoverId,
+    PreviousCovers, delete_all_previous_covers, delete_expired_previous_covers,
+    delete_previous_cover, ensure_previous_cover_thumbnails, unix_now,
 };
 pub use queue::{Queue, Repeat};
 pub use scanner::{

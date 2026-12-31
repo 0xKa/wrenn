@@ -6,7 +6,15 @@ and Removed. See docs/releasing.md.
 
 ## Unreleased
 
-None.
+### Added
+
+- Bring back the cover a song had before with `wrenn cover restore`. Previous covers are kept for 30
+  days. Covers you replaced or removed with 0.3.0 weren't kept, so they can't be restored.
+
+### Changed
+
+- This version upgrades your library when it first opens it. Wrenn 0.3.0 and older can't open the
+  library after that.
 
 ## 0.3.0 - 2026-12-23
 

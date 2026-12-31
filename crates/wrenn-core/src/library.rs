@@ -2,9 +2,9 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use rusqlite::{Connection, OptionalExtension, Row, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, params};
 
 use crate::error::{Error, Result};
 use crate::model::{
@@ -12,6 +12,7 @@ use crate::model::{
     PlaylistEntry, PlaylistId, Track, TrackId,
 };
 use crate::playlist_format::{LibraryMatcher, WrennTrack, compute_relative_path};
+use crate::previous_covers;
 
 const MUSIC_FOLDERS_KEY: &str = "music_folders";
 
@@ -85,11 +86,11 @@ CREATE INDEX idx_tracks_mbid ON tracks(mbid);
 "#;
 
 /// Ordered list of SQLite schema migrations. The 1-based index matches `PRAGMA user_version`.
-const MIGRATIONS: &[&str] = &[MIGRATION_V1, MIGRATION_V2];
+const MIGRATIONS: &[&str] = &[MIGRATION_V1, MIGRATION_V2, previous_covers::MIGRATION];
 
 /// Persistent SQLite library holding tracks, albums, covers, playlists, and settings.
 pub struct Library {
-    conn: Connection,
+    pub(crate) conn: Connection,
 }
 
 impl Library {
@@ -103,6 +104,21 @@ impl Library {
         }
         let conn = Connection::open(path)?;
         Self::init(conn)
+    }
+
+    /// Reads one setting without creating, upgrading or locking the database, for the few things
+    /// that must be known before the window opens. `None` if anything is in the way.
+    pub fn peek_setting(path: impl AsRef<Path>, key: &str) -> Option<String> {
+        let conn = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .ok()?;
+        conn.busy_timeout(Duration::from_millis(50)).ok()?;
+        conn.query_row("SELECT value FROM settings WHERE key = ?1", [key], |row| {
+            row.get(0)
+        })
+        .ok()
     }
 
     /// Opens an in-memory SQLite library database, primarily for tests.
@@ -1126,7 +1142,7 @@ fn touch_playlist(conn: &Connection, id: PlaylistId) -> Result<()> {
     Ok(())
 }
 
-fn path_to_str(path: &Path) -> Result<&str> {
+pub(crate) fn path_to_str(path: &Path) -> Result<&str> {
     path.to_str()
         .ok_or_else(|| Error::InvalidPath(path.to_path_buf()))
 }
@@ -1186,7 +1202,7 @@ mod tests {
     #[test]
     fn opens_and_migrates_in_memory() {
         let lib = Library::open_in_memory().unwrap();
-        assert_eq!(lib.schema_version().unwrap(), 2);
+        assert_eq!(lib.schema_version().unwrap(), 3);
         assert!(lib.all_tracks().unwrap().is_empty());
         assert!(lib.albums().unwrap().is_empty());
         assert!(lib.artists().unwrap().is_empty());
@@ -1224,7 +1240,7 @@ mod tests {
         }
 
         let mut lib = Library::open(&db_path).unwrap();
-        assert_eq!(lib.schema_version().unwrap(), 2);
+        assert_eq!(lib.schema_version().unwrap(), 3);
         let tracks = lib.all_tracks().unwrap();
         assert_eq!(tracks.len(), 1);
         assert_eq!(tracks[0].title, "Paper Boats");
@@ -1254,7 +1270,7 @@ mod tests {
             err,
             Error::UnsupportedSchemaVersion {
                 found: 999,
-                supported: 2
+                supported: 3
             }
         ));
     }

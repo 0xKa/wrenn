@@ -67,6 +67,7 @@ pub enum HelpTopic {
     Cover,
     CoverSet,
     CoverRemove,
+    CoverRestore,
     Folders,
     Folder,
     FolderAdd,
@@ -167,6 +168,9 @@ pub enum Command {
         fit: CoverFit,
     },
     CoverRemove {
+        track_id: TrackId,
+    },
+    CoverRestore {
         track_id: TrackId,
     },
     Folders,
@@ -474,6 +478,7 @@ fn parse_help(args: &[String], global: &mut GlobalOptions) -> Result<Command, St
         ["cover"] => HelpTopic::Cover,
         ["cover", "set"] => HelpTopic::CoverSet,
         ["cover", "remove"] => HelpTopic::CoverRemove,
+        ["cover", "restore"] => HelpTopic::CoverRestore,
         ["folders"] => HelpTopic::Folders,
         ["folder"] => HelpTopic::Folder,
         ["folder", "add"] => HelpTopic::FolderAdd,
@@ -640,7 +645,7 @@ fn parse_cover(args: &[String], global: &mut GlobalOptions) -> Result<Command, S
         }
     }
     let Some(sub) = args.get(idx).map(String::as_str) else {
-        return Err("missing cover subcommand (expected: set, remove)".to_owned());
+        return Err("missing cover subcommand (expected: set, remove, restore)".to_owned());
     };
     let rest = &args[idx + 1..];
 
@@ -655,8 +660,17 @@ fn parse_cover(args: &[String], global: &mut GlobalOptions) -> Result<Command, S
                 track_id: TrackId(parse_i64(&track, "<track-id>")?),
             })
         }
+        "restore" => {
+            let Some(pos) = collect_positionals(rest, global, HelpTopic::CoverRestore)? else {
+                return Ok(Command::Help(HelpTopic::CoverRestore));
+            };
+            let [track] = exact_args(pos, "wrenn cover restore <track-id>")?;
+            Ok(Command::CoverRestore {
+                track_id: TrackId(parse_i64(&track, "<track-id>")?),
+            })
+        }
         other => Err(format!(
-            "unknown cover subcommand: {other} (expected: set, remove)"
+            "unknown cover subcommand: {other} (expected: set, remove, restore)"
         )),
     }
 }

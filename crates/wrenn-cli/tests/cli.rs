@@ -1005,7 +1005,7 @@ fn control_commands_exit_3_when_wrenn_is_not_running() {
 }
 
 #[test]
-fn cover_set_and_remove_change_the_song_file() {
+fn cover_commands_change_the_song_file() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let core = repo.join("crates/wrenn-core/tests");
     let tmp = tempfile::tempdir().unwrap();
@@ -1040,6 +1040,39 @@ fn cover_set_and_remove_change_the_song_file() {
     assert_eq!(again.code, EXIT_ERROR);
     assert!(again.stderr.contains("no cover of its own"));
 
+    let restored = run_cli(&data, &["cover", "restore", &id, "--json"]);
+    assert_eq!(restored.code, EXIT_OK, "{}", restored.stderr);
+    assert_eq!(restored.json()["has_cover"], true);
+    assert_eq!(fs::read(&song).unwrap(), bytes);
+    let back = run_cli(&data, &["cover", "restore", &id]);
+    assert_eq!(back.stdout, format!("Restored cover of #{id}: Tëst song\n"));
+    assert_ne!(fs::read(&song).unwrap(), bytes);
+
+    // Another app's cover isn't overwritten.
+    fs::write(&song, &bytes).unwrap();
+    let refused = run_cli(&data, &["cover", "restore", &id]);
+    assert_eq!(refused.code, EXIT_ERROR);
+    assert!(refused.stderr.contains("another app changed"));
+    assert_eq!(fs::read(&song).unwrap(), bytes);
+    assert_eq!(
+        run_cli(&data, &["cover", "restore", "999"]).code,
+        EXIT_ERROR
+    );
+    let bare = music.join("bare.mp3");
+    fs::copy(core.join("cover-fixtures/song.mp3"), &bare).unwrap();
+    assert_eq!(run_cli(&data, &["scan"]).code, EXIT_OK);
+    let tracks = run_cli(&data, &["tracks", "--json"]).json();
+    let bare_id = tracks
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["path"] == bare.to_str().unwrap())
+        .unwrap()["id"]
+        .to_string();
+    let none = run_cli(&data, &["cover", "restore", &bare_id]);
+    assert_eq!(none.code, EXIT_ERROR);
+    assert!(none.stderr.contains("no previous cover to restore"));
+
     let missing = run_cli(&data, &["cover", "set", "999", wide]);
     assert_eq!(missing.code, EXIT_ERROR);
     assert!(missing.stderr.contains("track not found: 999"));
@@ -1053,12 +1086,14 @@ fn cover_set_and_remove_change_the_song_file() {
         &["cover", "set", &id],
         &["cover", "set", &id, wide, "--fit", "stretch"],
         &["cover", "remove", "abc"],
+        &["cover", "restore"],
     ] {
         assert_eq!(run_cli(&data, bad).code, EXIT_USAGE, "{bad:?}");
     }
     for topic in [
         &["help", "cover", "set"][..],
         &["cover", "remove", "--help"],
+        &["cover", "restore", "--help"],
     ] {
         let help = run_cli(&data, topic);
         assert_eq!(help.code, EXIT_OK);

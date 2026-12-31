@@ -97,12 +97,14 @@ pub fn text(topic: HelpTopic) -> &'static str {
              Change the cover image stored inside a song's file.\n\n\
              Subcommands:\n  \
                set <track-id> <image> [--fit crop|whole]   Set the cover\n  \
-               remove <track-id>                           Remove the cover\n"
+               remove <track-id>                           Remove the cover\n  \
+               restore <track-id>                          Bring the previous cover back\n"
         }
         HelpTopic::CoverSet => {
             "Usage: wrenn cover set <track-id> <image> [--fit crop|whole] [GLOBAL OPTIONS]\n\n\
              Save a JPEG, PNG, or WebP image inside the song's file as its cover,\n\
-             replacing the current one. The replaced cover isn't kept.\n\n\
+             replacing the current one. 'wrenn cover restore' brings the replaced\n\
+             cover back while Wrenn keeps it (30 days by default).\n\n\
              Options:\n  \
                --fit crop        Crop the middle of the image to a square (default)\n  \
                --fit whole       Save the whole image in its own shape\n"
@@ -110,7 +112,14 @@ pub fn text(topic: HelpTopic) -> &'static str {
         HelpTopic::CoverRemove => {
             "Usage: wrenn cover remove <track-id> [GLOBAL OPTIONS]\n\n\
              Remove the cover stored inside the song's file, without asking first.\n\
-             This can't be undone. An image in the song's folder is not touched.\n"
+             'wrenn cover restore' brings it back while Wrenn keeps it (30 days by\n\
+             default). An image in the song's folder is not touched.\n"
+        }
+        HelpTopic::CoverRestore => {
+            "Usage: wrenn cover restore <track-id> [GLOBAL OPTIONS]\n\n\
+             Bring back the cover the song had before Wrenn last changed or removed\n\
+             it. The current cover is kept in turn, so running this again switches\n\
+             back. Refuses if another app has changed the song's cover since.\n"
         }
         HelpTopic::Folders => {
             "Usage: wrenn folders [GLOBAL OPTIONS]\n\n\
@@ -264,6 +273,7 @@ Library & playlist commands:
   cover set <track-id> <image> [--fit crop|whole]
                                       Save an image inside a song as its cover
   cover remove <track-id>             Remove the cover stored inside a song
+  cover restore <track-id>            Bring back the cover a song had before
   folders                             List music folders
   folder <add|remove> <dir>           Add or remove a music folder
   scan                                Incrementally scan all music folders

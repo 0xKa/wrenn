@@ -57,6 +57,14 @@ pub enum Error {
     #[error("this song has no cover of its own to remove")]
     NoEmbeddedCover,
 
+    /// The song's last cover change isn't saved (anymore), so it can't be undone.
+    #[error("there is no previous cover to restore for this song")]
+    NoPreviousCover,
+
+    /// The song's cover isn't the one Wrenn put there, so restoring would overwrite it.
+    #[error("another app changed this song's cover, so it was left as it is")]
+    CoverChangedElsewhere,
+
     /// A position or index was outside the valid range.
     #[error("index {index} out of bounds for length {len}")]
     IndexOutOfBounds {

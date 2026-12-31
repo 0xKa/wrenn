@@ -11,8 +11,10 @@ use lofty::mp4::{Atom, AtomData, AtomIdent, Mp4File};
 use lofty::picture::{MimeType, Picture, PictureType};
 use lofty::tag::{TagExt, TagType};
 use wrenn_core::{
-    CoverFit, CoverSource, Error, Library, Track, preview_cover_removal, remove_embedded_cover,
-    remove_track_cover, scan, set_embedded_cover, set_track_cover,
+    CoverData, CoverFit, CoverSource, DataPaths, Error, Library, Track, delete_all_previous_covers,
+    delete_expired_previous_covers, delete_previous_cover, ensure_previous_cover_thumbnails,
+    preview_cover_removal, preview_cover_restoration, remove_embedded_cover, remove_track_cover,
+    restore_cover, scan, set_embedded_cover, set_track_cover, unix_now,
 };
 
 const SONGS: &[&str] = &[
@@ -65,7 +67,7 @@ fn source(bytes: Vec<u8>) -> CoverSource {
 struct Fixture {
     _tmp: tempfile::TempDir,
     music: PathBuf,
-    covers: PathBuf,
+    paths: DataPaths,
     lib: Library,
 }
 
@@ -73,16 +75,16 @@ impl Fixture {
     fn new(songs: &[&str]) -> Self {
         let tmp = tempfile::tempdir().unwrap();
         let music = tmp.path().join("music");
-        let covers = tmp.path().join("covers");
+        let paths = DataPaths::from_data_dir(tmp.path());
         fs::create_dir_all(&music).unwrap();
         for song in songs {
             fs::copy(fixture(song), music.join(song)).unwrap();
         }
-        let lib = Library::open(tmp.path().join("library.db")).unwrap();
+        let lib = Library::open(&paths.db_path).unwrap();
         let mut this = Self {
             _tmp: tmp,
             music,
-            covers,
+            paths,
             lib,
         };
         this.scan();
@@ -93,7 +95,7 @@ impl Fixture {
         scan(
             std::slice::from_ref(&self.music),
             &mut self.lib,
-            &self.covers,
+            &self.paths.covers_dir,
             |_| {},
         )
         .unwrap()
@@ -144,26 +146,26 @@ fn sets_replaces_and_removes_covers_in_every_format() {
         assert_eq!(before.title, "Tëst song", "{song}");
         assert_eq!(before.cover, None, "{song}");
 
-        let first = set_track_cover(&mut fx.lib, &fx.covers, before.id, &jpeg)
+        let first = set_track_cover(&mut fx.lib, &fx.paths, before.id, &jpeg)
             .unwrap_or_else(|e| panic!("{song}: {e}"));
-        let first_cover = first.cover.clone().expect(song);
-        assert_eq!(details(&first), details(&before), "{song}");
+        let first_cover = first.track.cover.clone().expect(song);
+        assert_eq!(details(&first.track), details(&before), "{song}");
 
-        let second = set_track_cover(&mut fx.lib, &fx.covers, before.id, &png)
+        let second = set_track_cover(&mut fx.lib, &fx.paths, before.id, &png)
             .unwrap_or_else(|e| panic!("{song}: {e}"));
-        assert_ne!(second.cover, Some(first_cover), "{song}");
-        assert_eq!(details(&second), details(&before), "{song}");
+        assert_ne!(second.track.cover, Some(first_cover), "{song}");
+        assert_eq!(details(&second.track), details(&before), "{song}");
         // The old cover is replaced, not kept next to the new one.
         let bytes = fs::read(&before.path).unwrap();
         assert!(!contains(&bytes, &jpeg.bytes()[..60]), "{song}");
 
-        let preview = preview_cover_removal(&before.path, &fx.covers).unwrap();
+        let preview = preview_cover_removal(&before.path, &fx.paths.covers_dir).unwrap();
         assert!(preview.embedded, "{song}");
         assert_eq!(preview.after, None, "{song}");
-        let removed = remove_track_cover(&mut fx.lib, &fx.covers, before.id)
+        let removed = remove_track_cover(&mut fx.lib, &fx.paths, before.id)
             .unwrap_or_else(|e| panic!("{song}: {e}"));
-        assert_eq!(removed.cover, None, "{song}");
-        assert_eq!(details(&removed), details(&before), "{song}");
+        assert_eq!(removed.track.cover, None, "{song}");
+        assert_eq!(details(&removed.track), details(&before), "{song}");
         assert!(matches!(
             remove_embedded_cover(&before.path),
             Err(Error::NoEmbeddedCover)
@@ -369,7 +371,7 @@ fn removing_an_mp4_cover_keeps_the_next_picture() {
     ilst.save_to_path(&path, lofty::config::WriteOptions::new())
         .unwrap();
 
-    let preview = preview_cover_removal(&path, &fx.covers).unwrap();
+    let preview = preview_cover_removal(&path, &fx.paths.covers_dir).unwrap();
     assert!(preview.after.is_some());
     remove_embedded_cover(&path).unwrap();
     let edited = fs::read(&path).unwrap();
@@ -404,18 +406,18 @@ fn removing_a_cover_keeps_other_pictures_and_falls_back_to_the_folder() {
         .unwrap();
     for song in ["song.mp3", "song.flac"] {
         let id = fx.track(song).id;
-        set_track_cover(&mut fx.lib, &fx.covers, id, &cover).unwrap();
+        set_track_cover(&mut fx.lib, &fx.paths, id, &cover).unwrap();
         let path = fx.music.join(song);
-        let preview = preview_cover_removal(&path, &fx.covers).unwrap();
-        let removed = remove_track_cover(&mut fx.lib, &fx.covers, id).unwrap();
+        let preview = preview_cover_removal(&path, &fx.paths.covers_dir).unwrap();
+        let removed = remove_track_cover(&mut fx.lib, &fx.paths, id).unwrap();
         assert!(preview.embedded);
         assert!(preview.after.is_some());
-        assert_eq!(removed.cover, preview.after);
+        assert_eq!(removed.track.cover, preview.after);
     }
     assert!(contains(&fs::read(&mp3).unwrap(), &artist));
 
     // Only the folder image is left for the FLAC, so there is nothing to remove from it.
-    let preview = preview_cover_removal(&fx.music.join("song.flac"), &fx.covers).unwrap();
+    let preview = preview_cover_removal(&fx.music.join("song.flac"), &fx.paths.covers_dir).unwrap();
     assert!(!preview.embedded);
 }
 
@@ -431,7 +433,7 @@ fn failures_leave_the_song_unchanged() {
     let mut permissions = fs::metadata(&track.path).unwrap().permissions();
     permissions.set_readonly(true);
     fs::set_permissions(&track.path, permissions).unwrap();
-    let err = set_track_cover(&mut fx.lib, &fx.covers, track.id, &cover).unwrap_err();
+    let err = set_track_cover(&mut fx.lib, &fx.paths, track.id, &cover).unwrap_err();
     assert_eq!(err.to_string(), "the file is read-only");
     assert_eq!(fs::read(&track.path).unwrap(), original);
 
@@ -558,9 +560,373 @@ fn an_album_shows_its_most_common_cover() {
             .prepare(CoverFit::CENTERED)
             .unwrap();
         let id = fx.track(song).id;
-        set_track_cover(&mut fx.lib, &fx.covers, id, &cover).unwrap();
+        set_track_cover(&mut fx.lib, &fx.paths, id, &cover).unwrap();
     }
     let albums = fx.lib.albums().unwrap();
     assert_eq!(albums.len(), 1);
     assert_eq!(albums[0].cover, fx.track("song.mp3").cover);
+}
+
+/// Every embedded picture as type and bytes, whatever tag it is in.
+fn pictures(path: &Path) -> Vec<(PictureType, Vec<u8>)> {
+    let tagged = lofty::read_from_path(path).unwrap();
+    let mut found = Vec::new();
+    for tag in tagged.tags() {
+        if tag.tag_type() == TagType::Ape {
+            // The generic tag leaves these out.
+            for item in &lofty::ape::ApeTag::from(tag.clone()) {
+                if let lofty::tag::ItemValue::Binary(b) = item.value() {
+                    found.push((PictureType::CoverFront, b.clone()));
+                }
+            }
+        }
+        for p in tag.pictures() {
+            found.push((p.pic_type(), p.data().to_vec()));
+        }
+    }
+    found
+}
+
+fn png_cover(color: [u8; 3]) -> CoverData {
+    source(encode(solid(80, 80, color), ImageFormat::Png))
+        .prepare(CoverFit::CENTERED)
+        .unwrap()
+}
+
+impl Fixture {
+    fn stored(&self) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(&self.paths.previous_covers_dir)
+            .map(|dir| {
+                dir.map(|e| e.unwrap().file_name().into_string().unwrap())
+                    .collect()
+            })
+            .unwrap_or_default();
+        names.sort();
+        names
+    }
+}
+
+#[test]
+fn restores_covers_in_every_format() {
+    let mut fx = Fixture::new(SONGS);
+    let jpeg = source(encode(solid(80, 80, [200, 30, 30]), ImageFormat::Jpeg))
+        .prepare(CoverFit::CENTERED)
+        .unwrap();
+    let png = png_cover([30, 30, 200]);
+    for song in SONGS {
+        let fail = |e: Error| -> wrenn_core::CoverChange { panic!("{song}: {e}") };
+        let bare = fx.track(song);
+        let first = set_track_cover(&mut fx.lib, &fx.paths, bare.id, &jpeg).unwrap_or_else(fail);
+        let with_jpeg = pictures(&bare.path);
+        assert_eq!(with_jpeg.len(), 1, "{song}");
+
+        // Undo adding the first cover, then undo the undo.
+        let undone =
+            restore_cover(&mut fx.lib, &fx.paths, first.undo.unwrap(), false).unwrap_or_else(fail);
+        assert_eq!(undone.track.cover, None, "{song}");
+        assert_eq!(details(&undone.track), details(&bare), "{song}");
+        assert!(pictures(&bare.path).is_empty(), "{song}");
+        let back =
+            restore_cover(&mut fx.lib, &fx.paths, undone.undo.unwrap(), false).unwrap_or_else(fail);
+        assert_eq!(back.track.cover, first.track.cover, "{song}");
+        assert_eq!(pictures(&bare.path), with_jpeg, "{song}");
+
+        // Undo replacing it with another one.
+        let second = set_track_cover(&mut fx.lib, &fx.paths, bare.id, &png).unwrap_or_else(fail);
+        let undone =
+            restore_cover(&mut fx.lib, &fx.paths, second.undo.unwrap(), false).unwrap_or_else(fail);
+        assert_eq!(undone.track.cover, first.track.cover, "{song}");
+        assert_eq!(pictures(&bare.path), with_jpeg, "{song}");
+
+        // Undo removing it.
+        let removed = remove_track_cover(&mut fx.lib, &fx.paths, bare.id).unwrap_or_else(fail);
+        let previous = fx.lib.previous_cover(bare.id).unwrap().unwrap();
+        assert_eq!(Some(previous.id), removed.undo, "{song}");
+        assert_eq!(previous.cover, first.track.cover, "{song}");
+        assert_eq!(previous.stored_bytes, jpeg.bytes().len() as u64, "{song}");
+        let undone = restore_cover(&mut fx.lib, &fx.paths, removed.undo.unwrap(), false)
+            .unwrap_or_else(fail);
+        assert_eq!(details(&undone.track), details(&bare), "{song}");
+        assert_eq!(pictures(&bare.path), with_jpeg, "{song}");
+    }
+    assert!(fx.leftovers().is_empty());
+    assert_eq!(fx.scan().unchanged, SONGS.len());
+}
+
+#[test]
+fn restoring_puts_back_every_replaced_picture_as_it_was() {
+    let mut fx = Fixture::new(&["song.mp3", "song.flac", "song.ogg"]);
+    let front = encode(solid(40, 40, [250, 1, 1]), ImageFormat::Png);
+    // An image Wrenn can't read must survive too.
+    let odd = b"\0not really an image\0\0\0".to_vec();
+    let artist = encode(solid(42, 42, [1, 1, 250]), ImageFormat::Jpeg);
+    for song in ["song.mp3", "song.flac", "song.ogg"] {
+        let path = fx.music.join(song);
+        let mut tagged = lofty::read_from_path(&path).unwrap();
+        let tag = tagged.primary_tag_mut().unwrap();
+        for (data, kind, description) in [
+            (&artist, PictureType::Artist, "The band"),
+            (&front, PictureType::CoverFront, "Façade"),
+            (&odd, PictureType::Other, "odd"),
+        ] {
+            tag.push_picture(
+                Picture::unchecked(data.clone())
+                    .pic_type(kind)
+                    .mime_type(MimeType::Unknown("image/x-odd".to_owned()))
+                    .description(description)
+                    .build(),
+            );
+        }
+        tag.save_to_path(&path, lofty::config::WriteOptions::new())
+            .unwrap();
+    }
+    fx.scan();
+    for song in ["song.mp3", "song.flac", "song.ogg"] {
+        let track = fx.track(song);
+        let full = |path: &Path| {
+            let tagged = lofty::read_from_path(path).unwrap();
+            let mut all = tagged.primary_tag().unwrap().pictures().to_vec();
+            all.sort_by_key(|p| p.pic_type().as_u8());
+            all
+        };
+        let before = full(&track.path);
+        assert_eq!(before.len(), 3, "{song}");
+        // Removing takes the front cover and the untyped picture, but not the artist's photo.
+        let removed = remove_track_cover(&mut fx.lib, &fx.paths, track.id).unwrap();
+        assert_eq!(full(&track.path).len(), 1, "{song}");
+        restore_cover(&mut fx.lib, &fx.paths, removed.undo.unwrap(), false).unwrap();
+        assert_eq!(full(&track.path), before, "{song}");
+        assert_eq!(fx.track(song).cover, track.cover, "{song}");
+    }
+}
+
+#[test]
+fn restoring_never_overwrites_another_apps_cover_unasked() {
+    let mut fx = Fixture::new(&["song.flac"]);
+    let track = fx.track("song.flac");
+    let [a, b, theirs] = [[9, 9, 9], [90, 9, 9], [9, 90, 9]].map(png_cover);
+    set_track_cover(&mut fx.lib, &fx.paths, track.id, &a).unwrap();
+    let change = set_track_cover(&mut fx.lib, &fx.paths, track.id, &b).unwrap();
+    let previous = fx.lib.previous_cover(track.id).unwrap().unwrap();
+    let preview = preview_cover_restoration(&previous, &fx.paths.covers_dir).unwrap();
+    assert!(!preview.changed_elsewhere);
+    assert_eq!(preview.current, change.track.cover);
+
+    set_embedded_cover(&track.path, &theirs).unwrap();
+    let their_file = fs::read(&track.path).unwrap();
+    let undo = change.undo.unwrap();
+    assert!(matches!(
+        restore_cover(&mut fx.lib, &fx.paths, undo, false),
+        Err(Error::CoverChangedElsewhere)
+    ));
+    assert_eq!(fs::read(&track.path).unwrap(), their_file);
+
+    // With the user's go-ahead, their cover becomes the previous one.
+    let preview = preview_cover_restoration(&previous, &fx.paths.covers_dir).unwrap();
+    assert!(preview.changed_elsewhere);
+    let forced = restore_cover(&mut fx.lib, &fx.paths, undo, true).unwrap();
+    assert_eq!(pictures(&track.path).len(), 1);
+    assert_eq!(pictures(&track.path)[0].1, a.bytes());
+    assert!(matches!(
+        restore_cover(&mut fx.lib, &fx.paths, undo, true),
+        Err(Error::NoPreviousCover)
+    ));
+    restore_cover(&mut fx.lib, &fx.paths, forced.undo.unwrap(), false).unwrap();
+    assert_eq!(pictures(&track.path)[0].1, theirs.bytes());
+}
+
+#[test]
+fn setting_the_same_cover_again_keeps_the_real_previous_one() {
+    let mut fx = Fixture::new(&["song.m4a", "song.wv"]);
+    let [a, b] = [[9, 9, 9], [90, 9, 9]].map(png_cover);
+    for song in ["song.m4a", "song.wv"] {
+        let id = fx.track(song).id;
+        let old = set_track_cover(&mut fx.lib, &fx.paths, id, &a).unwrap();
+        set_track_cover(&mut fx.lib, &fx.paths, id, &b).unwrap();
+        let again = set_track_cover(&mut fx.lib, &fx.paths, id, &b).unwrap();
+        assert_eq!(again.undo, None, "{song}");
+        let previous = fx.lib.previous_cover(id).unwrap().unwrap();
+        assert_eq!(previous.cover, old.track.cover, "{song}");
+    }
+}
+
+#[test]
+fn a_failed_change_keeps_the_earlier_previous_cover() {
+    let mut fx = Fixture::new(&["song.flac"]);
+    let track = fx.track("song.flac");
+    let [a, b, c] = [[9, 9, 9], [90, 9, 9], [9, 90, 9]].map(png_cover);
+    set_track_cover(&mut fx.lib, &fx.paths, track.id, &a).unwrap();
+    let change = set_track_cover(&mut fx.lib, &fx.paths, track.id, &b).unwrap();
+    let stored = fx.stored();
+    let song = fs::read(&track.path).unwrap();
+
+    // The pictures can't be saved, so the song must not change.
+    let dir = fx.paths.previous_covers_dir.clone();
+    let aside = dir.with_extension("aside");
+    fs::rename(&dir, &aside).unwrap();
+    fs::write(&dir, b"a file, not a folder").unwrap();
+    let err = set_track_cover(&mut fx.lib, &fx.paths, track.id, &c).unwrap_err();
+    assert!(
+        err.to_string().contains("the old cover couldn't be saved"),
+        "{err}"
+    );
+    assert_eq!(fs::read(&track.path).unwrap(), song);
+    fs::remove_file(&dir).unwrap();
+    fs::rename(&aside, &dir).unwrap();
+
+    // A missing stored picture is reported and leaves everything as it is.
+    let name = &stored[0];
+    fs::rename(dir.join(name), dir.with_extension("picture")).unwrap();
+    let err = restore_cover(&mut fx.lib, &fx.paths, change.undo.unwrap(), false).unwrap_err();
+    assert_eq!(err.to_string(), "the saved cover is missing or damaged");
+    fs::rename(dir.with_extension("picture"), dir.join(name)).unwrap();
+
+    assert_eq!(fx.stored(), stored);
+    assert!(fx.leftovers().is_empty());
+    restore_cover(&mut fx.lib, &fx.paths, change.undo.unwrap(), false).unwrap();
+    assert_eq!(pictures(&track.path)[0].1, a.bytes());
+}
+
+#[test]
+fn stored_covers_are_shared_and_deleted_with_their_last_song() {
+    let songs = ["song.flac", "song.mp3", "song.ogg"];
+    let mut fx = Fixture::new(&songs);
+    let [a, b] = [[9, 9, 9], [90, 9, 9]].map(png_cover);
+    let mut undo = Vec::new();
+    for song in songs {
+        let id = fx.track(song).id;
+        set_track_cover(&mut fx.lib, &fx.paths, id, &a).unwrap();
+        // Nothing to store yet: these songs had no cover.
+        assert_eq!(fx.lib.previous_cover(id).unwrap().unwrap().stored_bytes, 0);
+    }
+    assert!(fx.stored().is_empty());
+    for song in songs {
+        let id = fx.track(song).id;
+        undo.push(
+            set_track_cover(&mut fx.lib, &fx.paths, id, &b)
+                .unwrap()
+                .undo
+                .unwrap(),
+        );
+    }
+    let all = fx.lib.previous_covers().unwrap();
+    assert_eq!(all.items.len(), 3);
+    assert_eq!(all.total_bytes, a.bytes().len() as u64);
+    assert_eq!(fx.stored().len(), 1);
+
+    delete_previous_cover(&mut fx.lib, &fx.paths, undo[0]).unwrap();
+    delete_previous_cover(&mut fx.lib, &fx.paths, undo[0]).unwrap();
+    assert_eq!(fx.stored().len(), 1);
+    // Files that aren't Wrenn's stay.
+    let notes = fx.paths.previous_covers_dir.join("notes.txt");
+    fs::write(&notes, b"mine").unwrap();
+    assert_eq!(
+        delete_all_previous_covers(&mut fx.lib, &fx.paths).unwrap(),
+        2
+    );
+    assert_eq!(fx.stored(), ["notes.txt"]);
+    assert_eq!(fx.lib.previous_covers().unwrap(), Default::default());
+}
+
+#[test]
+fn previous_covers_expire_after_the_chosen_days() {
+    const DAY: i64 = 24 * 60 * 60;
+    let mut fx = Fixture::new(&["song.flac"]);
+    let id = fx.track("song.flac").id;
+    set_track_cover(&mut fx.lib, &fx.paths, id, &png_cover([9, 9, 9])).unwrap();
+    set_track_cover(&mut fx.lib, &fx.paths, id, &png_cover([90, 9, 9])).unwrap();
+    assert_eq!(fx.lib.previous_cover_days().unwrap(), 30);
+    let previous = fx.lib.previous_cover(id).unwrap().unwrap();
+    let at = previous.changed_at;
+    assert!((unix_now() - at).abs() < 60);
+    assert_eq!(previous.days_left(at, 30), 30);
+    assert_eq!(previous.days_left(at + 1, 30), 30);
+    assert_eq!(previous.days_left(at + 29 * DAY, 30), 1);
+    assert_eq!(previous.days_left(at + 30 * DAY, 30), 0);
+    assert_eq!(previous.days_left(at - 90 * DAY, 30), 30);
+
+    let expire = |fx: &mut Fixture, now| {
+        delete_expired_previous_covers(&mut fx.lib, &fx.paths, now).unwrap()
+    };
+    assert_eq!(expire(&mut fx, at + 30 * DAY - 1), 0);
+    fx.lib.set_previous_cover_days(7).unwrap();
+    assert_eq!(expire(&mut fx, at + 7 * DAY - 1), 0);
+    assert_eq!(fx.stored().len(), 1);
+    assert_eq!(expire(&mut fx, at + 7 * DAY), 1);
+    assert!(fx.stored().is_empty());
+    assert!(fx.lib.previous_cover(id).unwrap().is_none());
+
+    fx.lib.set_previous_cover_days(0).unwrap();
+    assert_eq!(fx.lib.previous_cover_days().unwrap(), 1);
+    // A damaged setting must not delete covers early.
+    for bad in ["", "-4", "0", "99999", "soon"] {
+        fx.lib.set_setting("previous_cover_days", bad).unwrap();
+        assert_eq!(fx.lib.previous_cover_days().unwrap(), 30, "{bad:?}");
+    }
+}
+
+#[test]
+fn previous_covers_outlive_their_song_and_its_thumbnails() {
+    let mut fx = Fixture::new(&["song.flac", "song.mp3"]);
+    let track = fx.track("song.flac");
+    set_track_cover(&mut fx.lib, &fx.paths, track.id, &png_cover([9, 9, 9])).unwrap();
+    let change = set_track_cover(&mut fx.lib, &fx.paths, track.id, &png_cover([90, 9, 9])).unwrap();
+
+    fs::remove_dir_all(&fx.paths.covers_dir).unwrap();
+    let all = fx.lib.previous_covers().unwrap();
+    ensure_previous_cover_thumbnails(&all, &fx.paths);
+    let cover = all.items[0].cover.clone().unwrap();
+    assert!(fx.paths.covers_dir.join(format!("{cover}.jpg")).is_file());
+
+    let away = fx.music.with_extension("away");
+    fs::rename(&track.path, &away).unwrap();
+    fx.scan();
+    let gone = &fx.lib.previous_covers().unwrap().items[0];
+    assert_eq!((gone.track, gone.title.as_str()), (None, "Tëst song"));
+    assert!(matches!(
+        restore_cover(&mut fx.lib, &fx.paths, change.undo.unwrap(), false),
+        Err(Error::NoPreviousCover)
+    ));
+    // The file is back at its old place, as a new song in the library.
+    fs::rename(&away, &track.path).unwrap();
+    fx.scan();
+    restore_cover(&mut fx.lib, &fx.paths, change.undo.unwrap(), false).unwrap();
+}
+
+#[test]
+fn restoring_brings_the_folder_image_back() {
+    let mut fx = Fixture::new(&["song.flac"]);
+    fs::write(
+        fx.music.join("cover.jpg"),
+        encode(solid(50, 50, [1, 200, 1]), ImageFormat::Jpeg),
+    )
+    .unwrap();
+    // The image is only noticed when the song itself is read again.
+    let path = fx.music.join("song.flac");
+    let file = fs::File::options().append(true).open(&path).unwrap();
+    file.set_modified(std::time::SystemTime::now()).unwrap();
+    fx.scan();
+    let track = fx.track("song.flac");
+    assert!(track.cover.is_some());
+    let change = set_track_cover(&mut fx.lib, &fx.paths, track.id, &png_cover([9, 9, 9])).unwrap();
+    let previous = fx.lib.previous_cover(track.id).unwrap().unwrap();
+    assert_eq!(previous.cover, track.cover);
+    assert_eq!(previous.stored_bytes, 0);
+    let undone = restore_cover(&mut fx.lib, &fx.paths, change.undo.unwrap(), false).unwrap();
+    assert_eq!(undone.track.cover, track.cover);
+    assert!(pictures(&path).is_empty());
+}
+
+#[test]
+fn settings_can_be_read_without_opening_the_library() {
+    let fx = Fixture::new(&[]);
+    let mut lib = fx.lib;
+    lib.set_setting("theme", "light").unwrap();
+    let path = &fx.paths.db_path;
+    // Works while the library is open elsewhere.
+    assert_eq!(Library::peek_setting(path, "theme").unwrap(), "light");
+    assert_eq!(Library::peek_setting(path, "nothing"), None);
+    let missing = path.with_extension("missing");
+    assert_eq!(Library::peek_setting(&missing, "theme"), None);
+    assert!(!missing.exists());
 }
