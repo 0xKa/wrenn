@@ -35,8 +35,9 @@ threads) communicate over `std::sync::mpsc` channels and Rune's `Waker`:
   retries briefly during startup, forwards any launch paths/URLs via `open` followed by `show`, and
   exits `0` on success (or `1` if the running instance fails to respond) without opening a second
   window; unreachable stale sockets are unlinked and rebound only while holding `control.lock`. The
-  first frame renders immediately with zero libmpv or D-Bus I/O. Its only disk access is one
-  read-only look at the settings in SQLite, so the window never opens in the wrong colors. UI
+  first frame renders immediately with zero libmpv or D-Bus I/O. Its only disk access is
+  two read-only looks at the settings in SQLite, so the window opens at its last size (`window.rs`)
+  and never in the wrong colors. UI
   handlers mutate `State` and push `PlayerCommand` / `AppIntent` entries; `AppSpec::poll` drains
   `BgEvent`s from the background threads (including `BgEvent::Control`), forwards playback commands
   to `Player`, syncs system media controls on track/status/seek/volume changes, opens native folder
@@ -53,8 +54,8 @@ threads) communicate over `std::sync::mpsc` channels and Rune's `Waker`:
   albums, artists, playlists, configured folders, and persisted playback state
   (`BgEvent::LibraryLoaded`), then runs an incremental background `wrenn_core::scan_cancellable`
   writing cover thumbnails to `$XDG_CACHE_HOME/wrenn/covers/` (or `<data-dir>/covers/`). Afterwards
-  it waits on `LibraryCommand` (`AddFolders`, `RemoveFolder`, `Rescan`, `SavePlayback`, playlist
-  CRUD, `ImportPlaylist`, `ExportPlaylist`, `ReloadPlaylists`, `SetCover`, `RemoveCover`,
+  it waits on `LibraryCommand` (`AddFolders`, `RemoveFolder`, `Rescan`, `SavePlayback`,
+  `SaveWindow`, playlist CRUD, `ImportPlaylist`, `ExportPlaylist`, `ReloadPlaylists`, `SetCover`, `RemoveCover`,
   `RestoreCover`, `DeletePreviousCover`, `DeleteAllPreviousCovers`, `SaveSetting`, `ReloadLibrary`,
   `Shutdown`). It deletes previous covers that are due at start and once a day. While idle it wakes
   once an hour to compare the wall clock, because a day-long wait wouldn't count time spent asleep.

@@ -40,6 +40,8 @@ Every panel is a sheet of paper resting on a desk. At the default 1280×800 wind
 └───────────────────────────────────────────────────────────────────────┘
 ```
 
+- **Window size:** 1280×800 the first time. After that, Wrenn reopens at its last normal size, and
+  maximized if it was. It never reopens in full screen.
 - **Desk:** the window background. It holds the wordmark, the Settings and Music folders buttons, and
   the search field.
 - **Library sheet:** the largest sheet, on the left. Folder-style tabs on its top edge switch

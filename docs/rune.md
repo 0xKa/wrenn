@@ -282,6 +282,14 @@ approach. Add a pattern when it first appears in the code.
   and `tx.quit()`. Note: Rune's global shortcut API (`rune::Shortcut`) does not include hardware
   media keys (only focused windows receive `Key::Media(MediaKey::...)`), which is fine on Linux
   because KDE Plasma routes global media keys through MPRIS. *Confirmed at `ebcbdc9`.*
+- **Window size and maximized state (`crates/wrenn/src/window.rs`):** `App::on_window_geometry`
+  reports them, and `AppSpec::size` plus `App::maximized` restore them. `App::on_placement` looks
+  like the hook for this, but it's never called on Wayland. The size and the maximized state may
+  arrive in separate reports, so a report counts only once no newer one has come for 500 ms, or on
+  quit. The hook gets no calls in headless runs; tests pass `WindowGeometry::from_parts` to it
+  through `Runtime::update_if`. It says nothing about tiling, so a tiled window's size counts as
+  its normal size. Tooling runs neither read nor save the state. *Confirmed at
+  `ebcbdc9` under a virtual KWin at scales 1, 1.25 and 1.5.*
 - **Responsive layouts (`crates/wrenn/src/ui/mod.rs`):** `LayoutMode::from_width(win_w)` derives
   `Desktop` (≥ 1080 px), `Narrow` (680–1080 px), or `Small` (< 680 px) from `cx.window_size()` on
   every frame without storing a layout mode (only the user's `narrow_rail_expanded` and

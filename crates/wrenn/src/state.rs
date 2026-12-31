@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use rune::{
     ColorScheme, FileDialogOptions, Image, ImageCache, ImageLimits, Pixels, PointerPress, TextEdit,
-    Tx, Waker,
+    Tx, Waker, WindowGeometry,
 };
 use rune_kit::{SortDir, SortableState, TableState};
 use wrenn_audio::{Player, PlayerEvent};
@@ -35,6 +35,7 @@ use crate::demo;
 use crate::paths::{dropped_paths_to_folders, short_folder_label, tilde_path};
 use crate::persistence::PersistedPlayback;
 use crate::settings::{SettingChange, Settings, Theme, parse_days};
+use crate::window::{WindowMemory, WindowState};
 use crate::worker::{
     BackendConfig, BackendHandles, BgEvent, LibraryCommand, LibrarySnapshot, LoadedCover,
     PlaylistsSnapshot, PreparedLibrary, SharedCover, spawn_backend,
@@ -396,6 +397,7 @@ pub struct State {
     consecutive_errors: usize,
     persist_dirty: bool,
     persist_due_at: Option<f64>,
+    window: WindowMemory,
     /// Monotonic counter bumped whenever a playlist-mutating command is queued for `wrenn-library`,
     /// so stale `ScanFinished`, `FoldersUpdated`, or earlier `PlaylistsUpdated` snapshots never
     /// revert in-flight optimistic playlist edits.
@@ -561,6 +563,7 @@ impl State {
             consecutive_errors: 0,
             persist_dirty: false,
             persist_due_at: None,
+            window: WindowMemory::default(),
             playlist_seq: 0,
             pending_launch_paths: Vec::new(),
             pending_launch_audio: Vec::new(),
@@ -620,6 +623,12 @@ impl State {
         s.apply_settings(Settings::peek(&config.paths.db_path));
         s.backend_config = Some(config);
         s
+    }
+
+    /// Tells the state how the window opens, so only a change from it is saved.
+    pub fn with_window(mut self, window: WindowState) -> Self {
+        self.window = WindowMemory::new(window);
+        self
     }
 
     /// Queues positional file/folder paths (e.g. from CLI arguments or `.desktop` `%U`) to be
@@ -1762,6 +1771,22 @@ impl State {
             Vec::new()
         };
         self.playlists_version = self.playlists_version.wrapping_add(1);
+    }
+
+    // ---- Window ------------------------------------------------------------------------------
+
+    /// Notes the window's new size or state. `poll_background` saves it once it stops changing.
+    pub fn window_changed(&mut self, now: WindowGeometry, tx: &mut Tx) {
+        self.window.observe(now);
+        tx.request_poll();
+    }
+
+    fn save_window(&mut self) {
+        if let Some(window) = self.window.settle()
+            && let Some(backend) = &self.backend
+        {
+            let _ = backend.lib_tx.send(LibraryCommand::SaveWindow(window));
+        }
     }
 
     // ---- Playback & Queue ------------------------------------------------------------------
@@ -3595,6 +3620,13 @@ impl State {
             }
         }
 
+        // The window's size and state, saved the same way.
+        match self.window.settles_in(now_s, PERSIST_DEBOUNCE_SECS) {
+            Some(0.0) => self.save_window(),
+            Some(wait) => tx.wake_after(Duration::from_secs_f64(wait.max(0.01))),
+            None => {}
+        }
+
         // 5. Auto-dismiss ephemeral toasts (one-shot timer, never fires while no toast is visible).
         if let Some(toast) = &mut self.toast {
             let dur = if toast.is_error {
@@ -3645,6 +3677,7 @@ impl State {
     /// MPRIS and `libmpv`.
     pub fn flush_on_quit(&mut self) {
         self.commit_custom_days();
+        self.save_window();
         let remaining_intents = self.drain_intents();
         if let Some(backend) = self.backend.take() {
             for intent in remaining_intents {

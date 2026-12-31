@@ -6,7 +6,7 @@ and Removed. See docs/releasing.md.
 
 ## Unreleased
 
-None.
+- Wrenn reopens at the size you left it, and maximized if it was maximized.
 
 ## 1.0.0 - 2026-12-31
 

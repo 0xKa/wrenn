@@ -10,12 +10,13 @@ mod state;
 mod theme;
 mod ui;
 mod version;
+mod window;
 mod worker;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use rune::{App, AppSpec, ImageCache, Key, KeyEvent, PointerPress, TextEdit, Tx};
+use rune::{App, AppSpec, ImageCache, Key, KeyEvent, PointerPress, TextEdit, Tx, WindowGeometry};
 use wrenn_core::{
     AlbumId, CoverId, CoverRestoration, CoverSource, PlaylistId, PreviousCover, PreviousCoverId,
     PreviousCovers, Repeat, unix_now,
@@ -24,6 +25,7 @@ use wrenn_core::{
 use paths::{DataPaths, parse_data_dir_arg, parse_launch_paths};
 use settings::Theme;
 use state::{CoverDialog, DropTarget, ScanStatus, SettingsPage, State, View};
+use window::WindowState;
 use worker::{AudioBackendMode, BackendConfig, LoadedCover};
 
 /// Provisional application ID reported to Wayland/X11 so KDE Plasma groups Wrenn's window and
@@ -98,9 +100,10 @@ pub const SCENES: &[Scene] = &[
 ];
 
 fn app_spec() -> AppSpec<State> {
+    let points = |(w, h): (u32, u32)| (w as f32, h as f32);
     AppSpec::<State> {
         scenes: SCENES,
-        min_size: Some((380.0, 560.0)),
+        min_size: Some(points(window::MIN_SIZE)),
         fonts: theme::BUNDLED_FONTS,
         families: theme::FONT_FAMILIES,
         setup: Some(|s, waker| {
@@ -108,7 +111,7 @@ fn app_spec() -> AppSpec<State> {
             s.start_backend(waker);
         }),
         poll: Some(poll),
-        ..AppSpec::new("Wrenn", (1280.0, 800.0), State::demo, ui::view)
+        ..AppSpec::new("Wrenn", points(window::DEFAULT_SIZE), State::demo, ui::view)
     }
 }
 
@@ -386,57 +389,74 @@ fn main() {
     let first_drawn = AtomicBool::new(false);
     let first_presented = AtomicBool::new(false);
 
-    App::new_with(app_spec(), move || {
-        if let Some(dir) = explicit_data_dir {
-            let audio = if headless {
+    let paths = match explicit_data_dir {
+        Some(dir) => Some(DataPaths::from_data_dir(dir)),
+        // Headless runs without `--data-dir` stay on deterministic demo data and never touch the
+        // user's real data directory, audio device, or session bus.
+        None if headless => None,
+        None => Some(DataPaths::xdg_default()),
+    };
+    // Tooling runs choose their own window size, and must not change the one the user had.
+    let window = match &paths {
+        Some(paths) if !is_tooling => Some(WindowState::peek(&paths.db_path)),
+        _ => None,
+    };
+    let mut spec = app_spec();
+    if let Some(WindowState { size: (w, h), .. }) = window {
+        spec.size = (w as f32, h as f32);
+    }
+
+    let mut app = App::new_with(spec, move || {
+        let Some(paths) = paths else {
+            return State::demo();
+        };
+        State::for_backend(BackendConfig {
+            paths,
+            audio: if headless {
                 AudioBackendMode::Null
             } else {
                 AudioBackendMode::System
-            };
-            State::for_backend(BackendConfig {
-                paths: DataPaths::from_data_dir(dir),
-                audio,
-                media_controls: !is_tooling,
-            })
-            .with_launch_paths(launch_paths.clone())
-            .with_optional_control_socket(bound_control)
-        } else if headless {
-            // Headless runs without `--data-dir` stay on deterministic demo data and never touch
-            // the user's real data directory, audio device, or session bus.
-            State::demo()
-        } else {
-            State::for_backend(BackendConfig {
-                paths: DataPaths::xdg_default(),
-                audio: AudioBackendMode::System,
-                media_controls: !is_tooling,
-            })
-            .with_launch_paths(launch_paths.clone())
-            .with_optional_control_socket(bound_control)
-        }
-    })
-    .on_key_capture(on_key)
-    .on_rest(|s, _| {
-        s.trim_cover_cache();
-        false
-    })
-    .on_memory_warning(|s, _| {
-        s.trim_cover_cache();
-        false
-    })
-    .on_frame_drawn(move |_| {
-        if log_startup && !first_drawn.swap(true, Ordering::Relaxed) {
-            let ms = rune::process_age().map_or(0.0, |d| d.as_secs_f64() * 1000.0);
-            eprintln!("WRENN_FIRST_FRAME_MS={ms:.1}");
-        }
-    })
-    .on_frame_presented(move |_| {
-        if log_startup && !first_presented.swap(true, Ordering::Relaxed) {
-            let ms = rune::process_age().map_or(0.0, |d| d.as_secs_f64() * 1000.0);
-            eprintln!("WRENN_FIRST_PRESENTED_MS={ms:.1}");
-        }
-    })
-    .on_quit(|s, _| s.flush_on_quit())
-    .run();
+            },
+            media_controls: !is_tooling,
+        })
+        .with_window(window.unwrap_or_default())
+        .with_launch_paths(launch_paths)
+        .with_optional_control_socket(bound_control)
+    });
+    if let Some(window) = window {
+        app = app
+            .maximized(window.maximized)
+            .on_window_geometry(on_window_geometry);
+    }
+    app.on_key_capture(on_key)
+        .on_rest(|s, _| {
+            s.trim_cover_cache();
+            false
+        })
+        .on_memory_warning(|s, _| {
+            s.trim_cover_cache();
+            false
+        })
+        .on_frame_drawn(move |_| {
+            if log_startup && !first_drawn.swap(true, Ordering::Relaxed) {
+                let ms = rune::process_age().map_or(0.0, |d| d.as_secs_f64() * 1000.0);
+                eprintln!("WRENN_FIRST_FRAME_MS={ms:.1}");
+            }
+        })
+        .on_frame_presented(move |_| {
+            if log_startup && !first_presented.swap(true, Ordering::Relaxed) {
+                let ms = rune::process_age().map_or(0.0, |d| d.as_secs_f64() * 1000.0);
+                eprintln!("WRENN_FIRST_PRESENTED_MS={ms:.1}");
+            }
+        })
+        .on_quit(|s, _| s.flush_on_quit())
+        .run();
+}
+
+/// Hears the window's size and whether it's maximized. Never called in headless runs.
+fn on_window_geometry(s: &mut State, now: WindowGeometry, tx: &mut Tx) -> bool {
+    s.window_changed(now, tx);
+    false
 }
 
 /// Window-wide keyboard shortcuts. Runs before focused controls, so typing keys stay untouched
@@ -4779,6 +4799,36 @@ mod tests {
         let mut rt = reopen(&data);
         assert_eq!(rt.state.settings.theme, Theme::Light);
         rt.state.flush_on_quit();
+    }
+
+    #[test]
+    fn the_window_size_and_maximized_state_are_remembered() {
+        fn report(rt: &mut Runtime<State>, size: (u32, u32), maximized: bool) {
+            let now = WindowGeometry::from_parts(size, 1.25, true, maximized, false);
+            rt.update_if(|s, tx| on_window_geometry(s, now, tx));
+        }
+        let (_tmp, mut rt, data) = one_song("song.flac");
+        let db = DataPaths::from_data_dir(&data).db_path;
+        assert_eq!(WindowState::peek(&db), WindowState::default());
+
+        // Saved once the window stops changing, without waiting for Wrenn to quit.
+        report(&mut rt, (1251, 916), false);
+        let resized = WindowState {
+            size: (1001, 733),
+            maximized: false,
+        };
+        wait_until(&mut rt, SOON, |_| WindowState::peek(&db) == resized);
+
+        // Quitting right after a change saves it too.
+        report(&mut rt, (3200, 1800), true);
+        rt.state.flush_on_quit();
+        assert_eq!(
+            WindowState::peek(&db),
+            WindowState {
+                maximized: true,
+                ..resized
+            }
+        );
     }
 
     #[test]

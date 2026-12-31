@@ -27,6 +27,7 @@ use wrenn_platform::{Config as MediaControlsConfig, ControlEvent, MediaControls}
 use crate::paths::DataPaths;
 use crate::persistence::{PersistedPlayback, load_playback_state, save_playback_state};
 use crate::settings::{SettingChange, Settings};
+use crate::window::WindowState;
 
 /// Minimum interval between `ScanProgress` UI wakeups so large scans keep the UI responsive.
 const PROGRESS_EMIT_INTERVAL: Duration = Duration::from_millis(50);
@@ -288,6 +289,7 @@ pub enum LibraryCommand {
     RemoveFolder(PathBuf),
     Rescan,
     SavePlayback(PersistedPlayback),
+    SaveWindow(WindowState),
     CreatePlaylist {
         seq: u64,
         name: String,
@@ -858,6 +860,9 @@ fn run_library_worker(
             }
             LibraryCommand::SavePlayback(pb) => {
                 let _ = save_playback_state(&mut lib, &pb);
+            }
+            LibraryCommand::SaveWindow(window) => {
+                let _ = window.save(&mut lib);
             }
             LibraryCommand::CreatePlaylist {
                 seq,
