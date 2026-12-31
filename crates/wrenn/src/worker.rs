@@ -14,18 +14,28 @@ use std::time::{Duration, Instant};
 use rune::Waker;
 use wrenn_audio::{MpvConfig, MpvPlayer, Player, PlayerEvent};
 use wrenn_core::{
-    Album, AlbumId, Artist, CoverFit, CoverRemoval, CoverSource, ImportReport, Library,
-    NewPlaylistEntry, Playlist, PlaylistEntry, PlaylistId, ScanReport, SearchIndex, Track, TrackId,
-    export_playlist_file, fold_for_search, format_duration, import_playlist_file,
-    preview_cover_removal, remove_track_cover, scan_cancellable, set_track_cover,
+    Album, AlbumId, Artist, CoverChange, CoverFit, CoverRemoval, CoverRestoration, CoverSource,
+    ImportReport, Library, NewPlaylistEntry, Playlist, PlaylistEntry, PlaylistId, PreviousCover,
+    PreviousCoverId, PreviousCovers, ScanReport, SearchIndex, Track, TrackId,
+    delete_all_previous_covers, delete_expired_previous_covers, delete_previous_cover,
+    ensure_previous_cover_thumbnails, export_playlist_file, fold_for_search, format_duration,
+    import_playlist_file, preview_cover_removal, preview_cover_restoration, remove_track_cover,
+    restore_cover, scan_cancellable, set_track_cover, unix_now,
 };
 use wrenn_platform::{Config as MediaControlsConfig, ControlEvent, MediaControls};
 
 use crate::paths::DataPaths;
 use crate::persistence::{PersistedPlayback, load_playback_state, save_playback_state};
+use crate::settings::Settings;
 
 /// Minimum interval between `ScanProgress` UI wakeups so large scans keep the UI responsive.
 const PROGRESS_EMIT_INTERVAL: Duration = Duration::from_millis(50);
+
+/// How often previous covers that are due are deleted while the app stays open.
+const CLEANUP_INTERVAL_SECS: i64 = 24 * 60 * 60;
+/// How often the idle worker looks whether a cleanup is due. Waiting a whole day at once wouldn't
+/// count the time the computer sleeps.
+const CLEANUP_CHECK_INTERVAL: Duration = Duration::from_secs(60 * 60);
 
 /// Pre-indexed library payload built off the UI thread so applying a 50k-track library snapshot
 /// on the UI thread is O(1) without causing a frame hitch.
@@ -142,6 +152,7 @@ impl PreparedLibrary {
 pub struct LibrarySnapshot {
     pub prepared: PreparedLibrary,
     pub folders: Vec<PathBuf>,
+    pub previous_covers: PreviousCovers,
 }
 
 /// Lightweight playlists-only snapshot used after playlist CRUD or import so large track libraries
@@ -197,6 +208,7 @@ pub enum BgEvent {
     LibraryLoaded {
         snapshot: LibrarySnapshot,
         persisted: PersistedPlayback,
+        settings: Settings,
     },
     LibraryError(String),
     ScanStarted,
@@ -220,9 +232,13 @@ pub enum BgEvent {
         snapshot: LibrarySnapshot,
         playlist_seq: u64,
         toast: Option<String>,
+        /// The cover change the toast is about, if it can be undone.
+        undo: Option<PreviousCoverId>,
     },
-    /// Saving or removing a cover failed; the song is unchanged.
+    /// Saving, removing or restoring a cover failed; the song is unchanged.
     CoverFailed(String),
+    /// Previous covers were deleted.
+    PreviousCoversUpdated(PreviousCovers),
     /// An image picked as a new cover was decoded, or couldn't be.
     CoverLoaded {
         request: u64,
@@ -234,6 +250,12 @@ pub enum BgEvent {
         request: u64,
         track: TrackId,
         result: Result<CoverRemoval, String>,
+    },
+    /// What restoring a song's previous cover would change.
+    CoverRestorationReady {
+        request: u64,
+        id: PreviousCoverId,
+        result: Result<CoverRestoration, String>,
     },
     PlaylistsUpdated {
         playlists: PlaylistsSnapshot,
@@ -316,6 +338,13 @@ pub enum LibraryCommand {
         fit: CoverFit,
     },
     RemoveCover(TrackId),
+    RestoreCover {
+        id: PreviousCoverId,
+        overwrite: bool,
+    },
+    DeletePreviousCover(PreviousCoverId),
+    DeleteAllPreviousCovers,
+    SaveSettings(Settings),
     Shutdown,
 }
 
@@ -386,6 +415,21 @@ impl BackendHandles {
             request,
             track,
             result: preview_cover_removal(&path, &covers_dir).map_err(|err| err.to_string()),
+        });
+    }
+
+    /// Reads a song off the UI thread to find out what restoring its previous cover would change.
+    pub fn preview_cover_restoration(
+        &self,
+        request: u64,
+        previous: PreviousCover,
+        covers_dir: PathBuf,
+    ) {
+        self.spawn_cover_task(move || BgEvent::CoverRestorationReady {
+            request,
+            id: previous.id,
+            result: preview_cover_restoration(&previous, &covers_dir)
+                .map_err(|err| err.to_string()),
         });
     }
 
@@ -554,7 +598,11 @@ fn load_snapshot(lib: &Library) -> wrenn_core::Result<LibrarySnapshot> {
     let folders = lib.music_folders()?;
     let prepared =
         PreparedLibrary::build(tracks, albums, artists, pl.playlists, pl.playlist_entries);
-    Ok(LibrarySnapshot { prepared, folders })
+    Ok(LibrarySnapshot {
+        prepared,
+        folders,
+        previous_covers: lib.previous_covers()?,
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -667,6 +715,7 @@ fn run_library_worker(
                 BgEvent::LibraryLoaded {
                     snapshot,
                     persisted,
+                    settings: Settings::load(&lib),
                 },
             );
             folders
@@ -681,6 +730,12 @@ fn run_library_worker(
         }
     };
 
+    if let Ok(covers) = lib.previous_covers() {
+        ensure_previous_cover_thumbnails(&covers, &paths);
+    }
+    clean_up_previous_covers(&mut lib, &paths, &bg_tx, &waker);
+    let mut last_cleanup = unix_now();
+
     if !initial_folders.is_empty() && !cancel.load(Ordering::Relaxed) {
         run_scan(
             &initial_folders,
@@ -693,7 +748,17 @@ fn run_library_worker(
         );
     }
 
-    while let Ok(cmd) = lib_rx.recv() {
+    loop {
+        // Wall clock time, in either direction: the clock can be set back too.
+        if (unix_now() - last_cleanup).abs() >= CLEANUP_INTERVAL_SECS {
+            clean_up_previous_covers(&mut lib, &paths, &bg_tx, &waker);
+            last_cleanup = unix_now();
+        }
+        let cmd = match lib_rx.recv_timeout(CLEANUP_CHECK_INTERVAL) {
+            Ok(cmd) => cmd,
+            Err(RecvTimeoutError::Timeout) => continue,
+            Err(RecvTimeoutError::Disconnected) => break,
+        };
         match cmd {
             LibraryCommand::AddFolders(new_folders) => {
                 let mut added_any = false;
@@ -1036,48 +1101,135 @@ fn run_library_worker(
                 emit_playlists_updated(&lib, &bg_tx, &waker, None, None, applied_playlist_seq);
             }
             LibraryCommand::ReloadLibrary => {
-                emit_tracks_updated(&lib, &bg_tx, &waker, &cancel, None, applied_playlist_seq);
+                emit_tracks_updated(
+                    &lib,
+                    &bg_tx,
+                    &waker,
+                    &cancel,
+                    None,
+                    None,
+                    applied_playlist_seq,
+                );
             }
             LibraryCommand::SetCover { track, source, fit } => {
                 let result = source
                     .0
                     .prepare(fit)
                     .and_then(|data| set_track_cover(&mut lib, &paths, track, &data));
-                match result {
-                    Ok(_) => emit_tracks_updated(
-                        &lib,
-                        &bg_tx,
-                        &waker,
-                        &cancel,
-                        Some("Cover saved"),
-                        applied_playlist_seq,
-                    ),
-                    Err(err) => send_event(
-                        &bg_tx,
-                        &waker,
-                        BgEvent::CoverFailed(format!("Couldn't save cover: {err}")),
-                    ),
-                }
+                emit_cover_changed(
+                    &lib,
+                    &bg_tx,
+                    &waker,
+                    &cancel,
+                    result,
+                    ("Cover saved", "Couldn't save cover"),
+                    applied_playlist_seq,
+                );
             }
             LibraryCommand::RemoveCover(track) => {
-                match remove_track_cover(&mut lib, &paths, track) {
-                    Ok(_) => emit_tracks_updated(
-                        &lib,
+                let result = remove_track_cover(&mut lib, &paths, track);
+                emit_cover_changed(
+                    &lib,
+                    &bg_tx,
+                    &waker,
+                    &cancel,
+                    result,
+                    ("Cover removed", "Couldn't remove cover"),
+                    applied_playlist_seq,
+                );
+            }
+            LibraryCommand::RestoreCover { id, overwrite } => {
+                let result = restore_cover(&mut lib, &paths, id, overwrite);
+                emit_cover_changed(
+                    &lib,
+                    &bg_tx,
+                    &waker,
+                    &cancel,
+                    result,
+                    ("Cover restored", "Couldn't restore cover"),
+                    applied_playlist_seq,
+                );
+            }
+            LibraryCommand::DeletePreviousCover(id) => {
+                let result = delete_previous_cover(&mut lib, &paths, id);
+                emit_previous_covers_deleted(&lib, &bg_tx, &waker, result);
+            }
+            LibraryCommand::DeleteAllPreviousCovers => {
+                let result = delete_all_previous_covers(&mut lib, &paths).map(|_| ());
+                emit_previous_covers_deleted(&lib, &bg_tx, &waker, result);
+            }
+            LibraryCommand::SaveSettings(settings) => {
+                if let Err(err) = settings.save(&mut lib) {
+                    send_event(
                         &bg_tx,
                         &waker,
-                        &cancel,
-                        Some("Cover removed"),
-                        applied_playlist_seq,
-                    ),
-                    Err(err) => send_event(
-                        &bg_tx,
-                        &waker,
-                        BgEvent::CoverFailed(format!("Couldn't remove cover: {err}")),
-                    ),
+                        BgEvent::LibraryError(format!("Couldn't save settings: {err}")),
+                    );
                 }
             }
             LibraryCommand::Shutdown => break,
         }
+    }
+}
+
+/// Deletes previous covers that are due. A failure isn't shown, because the next cleanup retries.
+fn clean_up_previous_covers(
+    lib: &mut Library,
+    paths: &DataPaths,
+    bg_tx: &Sender<BgEvent>,
+    waker: &Waker,
+) {
+    if delete_expired_previous_covers(lib, paths, unix_now()).is_ok_and(|deleted| deleted > 0)
+        && let Ok(covers) = lib.previous_covers()
+    {
+        send_event(bg_tx, waker, BgEvent::PreviousCoversUpdated(covers));
+    }
+}
+
+/// Reports a finished cover change, given its success message and what to put before an error.
+fn emit_cover_changed(
+    lib: &Library,
+    bg_tx: &Sender<BgEvent>,
+    waker: &Waker,
+    cancel: &AtomicBool,
+    result: wrenn_core::Result<CoverChange>,
+    (done, failed): (&str, &str),
+    playlist_seq: u64,
+) {
+    match result {
+        Ok(change) => emit_tracks_updated(
+            lib,
+            bg_tx,
+            waker,
+            cancel,
+            Some(done),
+            change.undo,
+            playlist_seq,
+        ),
+        Err(err) => send_event(
+            bg_tx,
+            waker,
+            BgEvent::CoverFailed(format!("{failed}: {err}")),
+        ),
+    }
+}
+
+fn emit_previous_covers_deleted(
+    lib: &Library,
+    bg_tx: &Sender<BgEvent>,
+    waker: &Waker,
+    result: wrenn_core::Result<()>,
+) {
+    if let Err(err) = result {
+        send_event(
+            bg_tx,
+            waker,
+            BgEvent::LibraryError(format!("Couldn't delete saved covers: {err}")),
+        );
+    }
+    // Also after a failure, to bring back rows the list already took out.
+    if let Ok(covers) = lib.previous_covers() {
+        send_event(bg_tx, waker, BgEvent::PreviousCoversUpdated(covers));
     }
 }
 
@@ -1087,6 +1239,7 @@ fn emit_tracks_updated(
     waker: &Waker,
     cancel: &AtomicBool,
     toast: Option<&str>,
+    undo: Option<PreviousCoverId>,
     playlist_seq: u64,
 ) {
     // Quitting: the change is stored, and nobody is left to show it to.
@@ -1098,6 +1251,7 @@ fn emit_tracks_updated(
             snapshot,
             playlist_seq,
             toast: toast.map(str::to_owned),
+            undo,
         },
         Err(err) => BgEvent::LibraryError(format!("Couldn't reload library: {err}")),
     };

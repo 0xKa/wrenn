@@ -9,7 +9,7 @@ It targets Linux first (KDE Plasma on Wayland), with macOS and Windows later.
 | Crate | Status | Holds | May depend on |
 |---|---|---|---|
 | `crates/wrenn-core` | implemented (library, scanner, covers, queue, search, playlists, paths) | Library model and SQLite index (schema v3), incremental folder scanner and cover cache, writing covers into song files and restoring previous ones, play queue, in-memory search index, duration formatting, XDG/`--data-dir` data and Unix control socket path resolution (`paths`), `.wrenn` v1 & M3U8 playlist format and resilient track matching | no UI, no audio, no platform crates |
-| `crates/wrenn` | implemented (real library, scanning, playlists, gapless playback, persistence, MPRIS, control socket, single instance) | The Rune app: Graphite/Neutral theme, bundled fonts, sharp-origami icons, embedded window icon, XDG/`--data-dir` data locations, CLI dispatch (`wrenn-cli`), single-instance forwarding & `wrenn-control` Unix socket server, background library/scanner/playlist worker, lazy `MpvPlayer` audio wiring, lazy system media controls wiring, SQLite playback persistence, music folders popover & native pickers, OS file drop (folders + playlists) & toasts, paper-sheets desktop/narrow/small views (Songs/Artists/Albums/Playlists CRUD & drag-reorder, Now Playing, Queue with Save as playlist, context menu with Add-to-playlist submenu, empty state), set/remove cover dialogs, 37 scenes, interaction scripts, headless tests | `wrenn-core`, `wrenn-cli`, `wrenn-audio`, `wrenn-platform`, Rune (`rune`, `rune-kit`) |
+| `crates/wrenn` | implemented (real library, scanning, playlists, gapless playback, persistence, MPRIS, control socket, single instance) | The Rune app: Graphite/Neutral theme, bundled fonts, sharp-origami icons, embedded window icon, XDG/`--data-dir` data locations, CLI dispatch (`wrenn-cli`), single-instance forwarding & `wrenn-control` Unix socket server, background library/scanner/playlist worker, lazy `MpvPlayer` audio wiring, lazy system media controls wiring, SQLite playback persistence, music folders popover & native pickers, OS file drop (folders + playlists) & toasts, paper-sheets desktop/narrow/small views (Songs/Artists/Albums/Playlists CRUD & drag-reorder, Now Playing, Queue with Save as playlist, context menu with Add-to-playlist submenu, empty state), set/remove/restore cover dialogs, Settings page (`settings.rs`, `ui/settings.rs`), 56 scenes, interaction scripts, headless tests | `wrenn-core`, `wrenn-cli`, `wrenn-audio`, `wrenn-platform`, Rune (`rune`, `rune-kit`) |
 | `crates/wrenn-cli` | implemented (library, playlist & playback control CLI, `--json`, control protocol/client) | Terminal CLI (`search`, `tracks`, `albums`, `artists`, `playlists`, `playlist ...`, `cover ...`, `folders`, `folder ...`, `scan`, `status`, `play`, `pause`, `toggle`, `stop`, `next`, `prev`, `seek`, `volume`, `shuffle`, `repeat`, `queue ...`, `open`, `show`, `quit`, `help`), hand-written arg parser and GUI/CLI dispatch rule, control socket protocol and client (`control`), aligned table and JSON output (see `docs/cli.md`) | `wrenn-core`, `serde`, `serde_json`, `ctrlc` (no Rune, no audio, no platform) |
 | `crates/wrenn-audio` | implemented (libmpv backend) | Object-safe `Player` trait, `PlayerEvent` stream, `MpvPlayer` background thread with gapless playback, CLI `play` example | `wrenn-core` types only (currently none) |
 | `crates/wrenn-platform` | implemented (system media controls / MPRIS) | Platform media controls wrapper (`MediaControls`, `Metadata`, `Playback`, `ControlEvent`) over `souvlaki` (`use_zbus` on Linux) | `wrenn-core` types only (currently none) |
@@ -28,42 +28,46 @@ Five long-lived threads (plus short-lived `wrenn-audio-init` and `wrenn-media-in
 threads) communicate over `std::sync::mpsc` channels and Rune's `Waker`:
 
 - **The UI thread** runs Rune (`dev.wrenn.Wrenn`, with the embedded 256 px PNG window icon set via
-  `rune::set_app_icon`). Before creating a window (in non-headless, non-tooling, non-hot-reload
-  runs on Unix), `main()` acquires an exclusive non-blocking lock on `control.lock` and binds the
+  `rune::set_app_icon`). Before creating a window (in non-headless, non-tooling, non-hot-reload runs
+  on Unix), `main()` acquires an exclusive non-blocking lock on `control.lock` and binds the
   per-data-dir control socket (`<data-dir>/control.sock`, `$XDG_RUNTIME_DIR/wrenn/control.sock`, or
   `/tmp/wrenn-<uid>/control.sock`): if another instance holds the lock or owns the socket, it
   retries briefly during startup, forwards any launch paths/URLs via `open` followed by `show`, and
   exits `0` on success (or `1` if the running instance fails to respond) without opening a second
-  window; unreachable stale sockets are unlinked and rebound only while holding `control.lock`. The first
-  frame renders immediately with zero disk, SQLite, libmpv, or D-Bus I/O. UI handlers mutate
-  `State` and push `PlayerCommand` / `AppIntent` entries; `AppSpec::poll` drains `BgEvent`s from
-  the background threads (including `BgEvent::Control`), forwards playback commands to `Player`,
-  syncs system media controls on track/status/seek/volume changes, opens native folder pickers via
-  `Tx::open_folder`, debounces persistence (500 ms), expires toasts, and updates the window title
-  when playback changes. When paused or idle, `poll` arms no periodic timers (~0% idle UI CPU). On
-  quit (`App::on_quit` → `State::flush_on_quit`), the UI thread drains any pending control reload
-  waiters, flushes remaining library intents and the final `SavePlayback` followed by `Shutdown`
-  FIFO through `wrenn-library`'s channel (never opening a second SQLite connection), sets an atomic
-  scan-cancel flag so any in-progress scan stops promptly without partial writes, joins
-  `wrenn-library` with a bounded 2 s timeout, wakes and joins `wrenn-control` and removes the
-  socket file, and then drops `MediaControls` and `MpvPlayer` cleanly.
+  window; unreachable stale sockets are unlinked and rebound only while holding `control.lock`. The
+  first frame renders immediately with zero libmpv or D-Bus I/O. Its only disk access is one
+  read-only SQLite query for the chosen theme, so the window never opens in the wrong colors. UI
+  handlers mutate `State` and push `PlayerCommand` / `AppIntent` entries; `AppSpec::poll` drains
+  `BgEvent`s from the background threads (including `BgEvent::Control`), forwards playback commands
+  to `Player`, syncs system media controls on track/status/seek/volume changes, opens native folder
+  pickers via `Tx::open_folder`, debounces persistence (500 ms), expires toasts, and updates the
+  window title when playback changes. When paused or idle, `poll` arms no periodic timers (~0% idle
+  UI CPU). On quit (`App::on_quit` → `State::flush_on_quit`), the UI thread drains any pending
+  control reload waiters, flushes remaining library intents and the final `SavePlayback` followed by
+  `Shutdown` FIFO through `wrenn-library`'s channel (never opening a second SQLite connection), sets
+  an atomic scan-cancel flag so any in-progress scan stops promptly without partial writes, joins
+  `wrenn-library` with a bounded 2 s timeout, wakes and joins `wrenn-control` and removes the socket
+  file, and then drops `MediaControls` and `MpvPlayer` cleanly.
 - **The library/scanner thread (`wrenn-library` in `crates/wrenn/src/worker.rs`)** opens
   `$XDG_DATA_HOME/wrenn/library.db` (or `<data-dir>/library.db` under `--data-dir`), loads tracks,
-  albums, artists, playlists, configured folders, and persisted playback state (`BgEvent::LibraryLoaded`),
-  then runs an incremental background `wrenn_core::scan_cancellable` writing cover thumbnails to
-  `$XDG_CACHE_HOME/wrenn/covers/` (or `<data-dir>/covers/`). Afterwards it waits on
-  `LibraryCommand` (`AddFolders`, `RemoveFolder`, `Rescan`, `SavePlayback`, playlist CRUD,
-  `ImportPlaylist`, `ExportPlaylist`, `ReloadPlaylists`, `SetCover`, `RemoveCover`, `ReloadLibrary`,
-  `Shutdown`). Every playlist-mutating
-  command carries a monotonic `playlist_seq` echoed back on `ScanFinished`, `FoldersUpdated`,
-  `PlaylistsUpdated`, and `PlaylistImported` so in-flight scans and CLI `library-changed` reloads
-  never revert optimistic playlist edits. Every outbound `BgEvent` (`LibraryLoaded`, `ScanStarted`,
-  `ScanProgress`, `ScanFinished`, `FoldersUpdated`, `PlaylistsUpdated`, `PlaylistImported`,
-  `PlaylistExported`, `TracksUpdated`, `CoverLoaded`, `CoverRemovalReady`, `CoverFailed`,
-  `LibraryError`) invokes Rune's `Waker` so the UI wakes on demand.
-- **Short-lived `wrenn-cover` threads** decode a picked or dropped image, or work out what removing a
-  cover would leave, so opening the cover dialog never waits for a scan or blocks the UI. Each
-  carries a `cover_request` number and only the latest one opens a dialog. Saving runs on
+  albums, artists, playlists, configured folders, and persisted playback state
+  (`BgEvent::LibraryLoaded`), then runs an incremental background `wrenn_core::scan_cancellable`
+  writing cover thumbnails to `$XDG_CACHE_HOME/wrenn/covers/` (or `<data-dir>/covers/`). Afterwards
+  it waits on `LibraryCommand` (`AddFolders`, `RemoveFolder`, `Rescan`, `SavePlayback`, playlist
+  CRUD, `ImportPlaylist`, `ExportPlaylist`, `ReloadPlaylists`, `SetCover`, `RemoveCover`,
+  `RestoreCover`, `DeletePreviousCover`, `DeleteAllPreviousCovers`, `SaveSettings`, `ReloadLibrary`,
+  `Shutdown`). It deletes previous covers that are due at start and once a day. While idle it wakes
+  once an hour to compare the wall clock, because a day-long wait wouldn't count time spent asleep.
+  Every playlist-mutating command carries a monotonic `playlist_seq` echoed back on `ScanFinished`,
+  `FoldersUpdated`, `PlaylistsUpdated`, and `PlaylistImported` so in-flight scans and CLI
+  `library-changed` reloads never revert optimistic playlist edits. Every outbound `BgEvent`
+  (`LibraryLoaded`, `ScanStarted`, `ScanProgress`, `ScanFinished`, `FoldersUpdated`,
+  `PlaylistsUpdated`, `PlaylistImported`, `PlaylistExported`, `TracksUpdated`,
+  `PreviousCoversUpdated`, `CoverLoaded`, `CoverRemovalReady`, `CoverRestorationReady`,
+  `CoverFailed`, `LibraryError`) invokes Rune's `Waker` so the UI wakes on demand.
+- **Short-lived `wrenn-cover` threads** decode a picked or dropped image, or work out what removing
+  or restoring a cover would leave, so opening the cover dialog never waits for a scan or blocks the
+  UI. Each carries a `cover_request` number and only the latest one opens a dialog. Saving runs on
   `wrenn-library`, and quitting waits for it like any other library write.
 - **The control socket thread (`wrenn-control` in `crates/wrenn/src/control.rs`)** owns the bound
   `UnixListener` (mode `0600`, inside a mode `0700` user-owned directory when using the runtime

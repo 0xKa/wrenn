@@ -1,4 +1,5 @@
-//! Desk header: isometric paper wren mark, wordmark, scan progress, folders control, and search.
+//! Desk header: isometric paper wren mark, wordmark, scan progress, settings and folders
+//! controls, and search.
 
 use rune::{Cursor, El, Key, KeyEvent, Tx, el, icon, row, text};
 use rune_kit::{Kit, TextInput};
@@ -56,6 +57,7 @@ pub fn header(s: &State, k: &Kit, t: &Tokens, mode: LayoutMode, outer_x: f32, wi
         .on_edit(|s: &mut State| &mut s.search)
         .on_change(|s: &mut State, _tx: &mut Tx| {
             if !s.search.text.trim().is_empty() {
+                s.close_settings();
                 s.small_show_queue = false;
             }
             s.recompute();
@@ -88,27 +90,30 @@ pub fn header(s: &State, k: &Kit, t: &Tokens, mode: LayoutMode, outer_x: f32, wi
         .min_w(search_min_w)
         .child(search_el);
 
-    let folders_btn = el()
-        .key("folders-btn")
-        .size(btn_size, btn_size)
-        .radius(theme::CONTROL_RADIUS)
-        .fill(if s.folders_open {
-            t.tab
-        } else {
-            rune::Color::TRANSPARENT
-        })
-        .hover_fill(t.hover)
-        .center()
-        .role("button")
-        .label("Music folders")
-        .help("Music folders")
-        .cursor(Cursor::Pointer)
+    let icon_btn = |key: &'static str, label: &'static str, open: bool| {
+        el().key(key)
+            .size(btn_size, btn_size)
+            .radius(theme::CONTROL_RADIUS)
+            .fill(if open {
+                t.tab
+            } else {
+                rune::Color::TRANSPARENT
+            })
+            .hover_fill(t.hover)
+            .center()
+            .role("button")
+            .label(label)
+            .help(label)
+            .cursor(Cursor::Pointer)
+    };
+    let icon_color = |open: bool| if open { t.accent_text } else { t.muted };
+    let settings_open = s.settings_page.is_some();
+    let settings_btn = icon_btn("settings-btn", "Settings", settings_open)
+        .on_press(|s: &mut State| s.toggle_settings())
+        .child(icon(&icons::SETTINGS, icon_size).color(icon_color(settings_open)));
+    let folders_btn = icon_btn("folders-btn", "Music folders", s.folders_open)
         .on_press(|s: &mut State| s.folders_open = !s.folders_open)
-        .child(icon(&icons::FOLDER, icon_size).color(if s.folders_open {
-            t.accent_text
-        } else {
-            t.muted
-        }));
+        .child(icon(&icons::FOLDER, icon_size).color(icon_color(s.folders_open)));
 
     let mut hdr = row()
         .key("desk-header")
@@ -175,5 +180,5 @@ pub fn header(s: &State, k: &Kit, t: &Tokens, mode: LayoutMode, outer_x: f32, wi
         hdr = hdr.child(progress_el);
     }
 
-    hdr.child(folders_btn).child(search_box)
+    hdr.child(settings_btn).child(folders_btn).child(search_box)
 }

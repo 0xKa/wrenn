@@ -5,6 +5,7 @@ mod demo;
 mod icons;
 mod paths;
 mod persistence;
+mod settings;
 mod state;
 mod theme;
 mod ui;
@@ -15,10 +16,14 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use rune::{App, AppSpec, ImageCache, Key, KeyEvent, PointerPress, TextEdit, Tx};
-use wrenn_core::{AlbumId, CoverId, CoverSource, PlaylistId, Repeat};
+use wrenn_core::{
+    AlbumId, CoverId, CoverRestoration, CoverSource, PlaylistId, PreviousCover, PreviousCoverId,
+    PreviousCovers, Repeat, unix_now,
+};
 
 use paths::{DataPaths, parse_data_dir_arg, parse_launch_paths};
-use state::{CoverDialog, DropTarget, ScanStatus, State, View};
+use settings::Theme;
+use state::{CoverDialog, DropTarget, ScanStatus, SettingsPage, State, View};
 use worker::{AudioBackendMode, BackendConfig, LoadedCover};
 
 /// Provisional application ID reported to Wayland/X11 so KDE Plasma groups Wrenn's window and
@@ -66,11 +71,30 @@ pub const SCENES: &[Scene] = &[
     ("cover-crop", scene_cover_crop),
     ("cover-whole", scene_cover_whole),
     ("cover-remove", scene_cover_remove),
+    ("cover-restore", scene_cover_restore),
+    ("cover-restore-none", scene_cover_restore_none),
+    ("cover-undo", scene_cover_undo),
     ("cover-drop", scene_cover_drop),
     ("cover-drop-row", scene_cover_drop_row),
     ("narrow-cover-crop", scene_cover_crop),
     ("small-cover-crop", scene_cover_crop),
     ("small-cover-crop-light", scene_cover_crop_light),
+    ("song-menu-restore", scene_song_menu_restore),
+    ("settings", scene_settings),
+    ("settings-light", scene_settings_light),
+    ("settings-covers", scene_settings_covers),
+    ("settings-saved", scene_settings_saved),
+    ("settings-delete-all", scene_settings_delete_all),
+    ("settings-about", scene_settings_about),
+    ("settings-empty-library", scene_settings_empty_library),
+    ("narrow-settings-covers", scene_settings_covers),
+    ("narrow-settings-saved", scene_settings_saved),
+    ("small-settings", scene_settings),
+    ("small-settings-covers", scene_settings_covers),
+    ("small-settings-covers-light", scene_settings_covers_light),
+    ("small-settings-saved", scene_settings_saved),
+    ("small-settings-about", scene_settings_about),
+    ("small-cover-undo", scene_cover_undo),
 ];
 
 fn app_spec() -> AppSpec<State> {
@@ -433,6 +457,17 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     let typing = tx.text_focused();
     match &ev.key {
+        Key::Escape
+            if s.settings_page.is_some()
+                && !typing
+                // These close first.
+                && !(s.folders_open || s.delete_covers_confirm)
+                && s.menu.is_none()
+                && s.cover_menu.is_none() =>
+        {
+            s.settings_back();
+            true
+        }
         Key::Command('f') => {
             tx.focus("search", true);
             true
@@ -773,6 +808,118 @@ fn scene_cover_drop(s: &mut State) {
 fn scene_cover_drop_row(s: &mut State) {
     setup_showcase_playback(s);
     s.drop_target = Some(DropTarget::Track(s.tracks[6].id));
+}
+
+/// Showcase playback with covers saved for some songs, one of which left the library.
+fn setup_previous_covers(s: &mut State) {
+    setup_showcase_playback(s);
+    let now = unix_now();
+    let items = [(1, 0), (2, 2), (4, 9), (5, 21), (7, 29)]
+        .into_iter()
+        .enumerate()
+        .map(|(i, (row, days_ago))| {
+            let tr = &s.tracks[row];
+            let gone = i == 3;
+            PreviousCover {
+                id: PreviousCoverId(i as i64 + 1),
+                track: (!gone).then_some(tr.id),
+                path: tr.path.clone(),
+                title: tr.title.clone(),
+                artist: tr.artist.clone(),
+                album: tr.album.clone(),
+                changed_at: now - days_ago * 24 * 60 * 60 - 60,
+                cover: None,
+                stored_bytes: 820_000,
+                embedded_after: None,
+            }
+        })
+        .collect();
+    s.set_previous_covers(PreviousCovers {
+        items,
+        total_bytes: 4_100_000,
+    });
+}
+
+fn setup_restore(s: &mut State, previous: Option<CoverId>) {
+    setup_previous_covers(s);
+    s.cover_dialog = s.current_track.map(|track| CoverDialog::Restore {
+        track,
+        id: PreviousCoverId(1),
+        covers: CoverRestoration {
+            current: Some(CoverId("demo".to_owned())),
+            previous,
+            changed_elsewhere: false,
+        },
+    });
+}
+
+fn scene_cover_restore(s: &mut State) {
+    setup_restore(s, Some(CoverId("demo-previous".to_owned())));
+}
+
+fn scene_cover_restore_none(s: &mut State) {
+    setup_restore(s, None);
+}
+
+fn scene_cover_undo(s: &mut State) {
+    setup_previous_covers(s);
+    s.show_toast("Cover saved", false);
+    if let Some(toast) = &mut s.toast {
+        toast.undo = Some(PreviousCoverId(1));
+    }
+}
+
+fn scene_song_menu_restore(s: &mut State) {
+    setup_previous_covers(s);
+    let row = &mut s.tracks[4];
+    // Pretend the song has a cover, so "Remove cover…" is available.
+    row.cover = Some(CoverId("demo".to_owned()));
+    s.menu_track = Some(row.id);
+    s.menu = Some(PointerPress { x: 420.0, y: 274.0 });
+}
+
+fn setup_settings(s: &mut State, page: SettingsPage) {
+    setup_previous_covers(s);
+    s.show_settings_page(page);
+}
+
+fn scene_settings(s: &mut State) {
+    setup_settings(s, SettingsPage::Index);
+}
+
+fn scene_settings_light(s: &mut State) {
+    setup_settings(s, SettingsPage::Index);
+    s.set_theme(Theme::Light);
+}
+
+fn scene_settings_covers(s: &mut State) {
+    setup_settings(s, SettingsPage::Covers);
+    s.pick_previous_cover_days(None);
+    s.days_edit = TextEdit::new("45");
+}
+
+fn scene_settings_covers_light(s: &mut State) {
+    setup_settings(s, SettingsPage::Covers);
+    s.set_theme(Theme::Light);
+}
+
+fn scene_settings_saved(s: &mut State) {
+    setup_settings(s, SettingsPage::SavedCovers);
+}
+
+fn scene_settings_delete_all(s: &mut State) {
+    setup_settings(s, SettingsPage::SavedCovers);
+    s.delete_covers_confirm = true;
+}
+
+fn scene_settings_about(s: &mut State) {
+    setup_settings(s, SettingsPage::About);
+    s.data_dir = Some(PathBuf::from("/home/listener/.local/share/wrenn"));
+}
+
+fn scene_settings_empty_library(s: &mut State) {
+    *s = State::empty();
+    s.show_settings_page(SettingsPage::Index);
 }
 
 // ---- Headless Runtime Tests ----------------------------------------------------------------
@@ -1444,6 +1591,7 @@ mod tests {
                 s.playlist_entries.clone(),
             ),
             folders: vec![PathBuf::from("/music/main")],
+            previous_covers: Default::default(),
         };
         s.refresh_library(snapshot);
 
@@ -4343,5 +4491,482 @@ mod tests {
             s.tracks[0].cover.is_none()
         });
         rt.state.flush_on_quit();
+    }
+
+    // ---- Previous covers and Settings ----------------------------------------------------------
+
+    const SOON: Duration = Duration::from_secs(5);
+
+    /// Saves `image` as the cover of the first song and waits for the toast.
+    fn save_cover(rt: &mut Runtime<State>, image: PathBuf) {
+        let id = rt.state.tracks[0].id;
+        rt.state.toast = None;
+        rt.state.load_cover_image(id, image);
+        wait_until(rt, SOON, |s| s.cover_dialog.is_some());
+        rt.state.confirm_cover_dialog();
+        wait_until(rt, SOON, |s| toast(s) == "Cover saved");
+    }
+
+    /// Opens the app again on the data of an earlier run.
+    fn reopen(data: &Path) -> Runtime<State> {
+        let mut rt = headless_rt(State::for_backend(BackendConfig {
+            paths: DataPaths::from_data_dir(data),
+            audio: AudioBackendMode::Disabled,
+            media_controls: false,
+        }));
+        wait_until(&mut rt, SOON, |s| !s.loading && s.scan_progress.is_none());
+        rt
+    }
+
+    fn one_song(name: &str) -> (tempfile::TempDir, Runtime<State>, PathBuf) {
+        let tmp = tempfile::tempdir().unwrap();
+        let (rt, data) = cover_rt(
+            tmp.path(),
+            &[cover_song(name)],
+            AudioBackendMode::Disabled,
+            false,
+        );
+        (tmp, rt, data)
+    }
+
+    fn stored_covers(data: &Path) -> usize {
+        fs::read_dir(data.join("previous-covers")).map_or(0, |dir| dir.count())
+    }
+
+    fn right_click(rt: &mut Runtime<State>, key: &str) {
+        let (x, y) = rt.find(key).unwrap();
+        rt.secondary_down(x, y);
+        rt.secondary_up(x, y);
+        rt.frame(0.1);
+        rt.settle_all();
+    }
+
+    #[test]
+    fn undo_in_the_toast_brings_the_old_cover_back_without_asking() {
+        let (_tmp, mut rt, data) = one_song("song.flac");
+        save_cover(&mut rt, square_image());
+        let first = rt.state.tracks[0].cover.clone();
+        save_cover(&mut rt, wide_image());
+        assert_ne!(rt.state.tracks[0].cover, first);
+
+        // The toast stays long enough to look at the new cover.
+        rt.frame(4.0);
+        rt.frame(4.0);
+        rt.settle_all();
+        rt.click("toast-undo");
+        assert!(rt.state.cover_dialog.is_none());
+        wait_until(&mut rt, SOON, |s| toast(s) == "Cover restored");
+        assert_eq!(rt.state.tracks[0].cover, first);
+
+        // Undoing the undo works too.
+        rt.settle_all();
+        rt.click("toast-undo");
+        wait_until(&mut rt, SOON, |s| {
+            s.tracks[0].cover != first && toast(s) == "Cover restored"
+        });
+
+        rt.state.request_remove_cover(rt.state.tracks[0].id);
+        wait_until(&mut rt, SOON, |s| s.cover_dialog.is_some());
+        rt.state.confirm_cover_dialog();
+        wait_until(&mut rt, SOON, |s| toast(s) == "Cover removed");
+        assert_eq!(rt.state.tracks[0].cover, None);
+        rt.settle_all();
+        rt.click("toast-undo");
+        wait_until(&mut rt, SOON, |s| s.tracks[0].cover.is_some());
+        // Only the last cover is kept.
+        assert_eq!(rt.state.previous_covers.len(), 1);
+        rt.state.flush_on_quit();
+        assert!(stored_covers(&data) <= 1);
+    }
+
+    #[test]
+    fn undo_leaves_a_cover_from_another_app_alone() {
+        let (_tmp, mut rt, _) = one_song("song.mp3");
+        save_cover(&mut rt, square_image());
+        let path = rt.state.tracks[0].path.clone();
+        let theirs = CoverSource::from_rgba(9, 9, vec![200; 9 * 9 * 4])
+            .unwrap()
+            .prepare(wrenn_core::CoverFit::Whole)
+            .unwrap();
+        wrenn_core::set_embedded_cover(&path, &theirs).unwrap();
+        let before = fs::read(&path).unwrap();
+        rt.settle_all();
+        rt.click("toast-undo");
+        wait_until(&mut rt, SOON, |s| {
+            s.toast.as_ref().is_some_and(|t| t.is_error)
+        });
+        assert!(toast(&rt.state).contains("another app changed this song's cover"));
+        assert_eq!(fs::read(&path).unwrap(), before);
+
+        // The dialog shows their cover, so restoring from it may replace it.
+        let id = rt.state.previous_covers[0].id;
+        rt.state.request_restore_cover(id);
+        wait_until(&mut rt, SOON, |s| s.cover_dialog.is_some());
+        match &rt.state.cover_dialog {
+            Some(CoverDialog::Restore { covers, .. }) => {
+                assert!(covers.changed_elsewhere);
+                assert_eq!(covers.previous, None);
+                assert!(covers.current.is_some());
+            }
+            _ => panic!("the restore dialog should be open"),
+        }
+        rt.state.confirm_cover_dialog();
+        wait_until(&mut rt, SOON, |s| s.tracks[0].cover.is_none());
+        rt.state.flush_on_quit();
+    }
+
+    #[test]
+    fn restore_is_in_the_song_menu_only_while_a_cover_is_saved() {
+        let (_tmp, mut rt, _) = one_song("song.m4a");
+        let row = rt.state.track_keys[0].clone();
+        rt.settle_all();
+        right_click(&mut rt, &row);
+        assert!(rt.find("ctx-set-cover").is_some());
+        assert!(rt.find("ctx-restore-cover").is_none());
+        rt.state.close_menu();
+
+        save_cover(&mut rt, square_image());
+        let first = rt.state.tracks[0].cover.clone();
+        save_cover(&mut rt, wide_image());
+        let id = rt.state.tracks[0].id;
+        rt.state.replace_queue(vec![id], 0);
+        rt.invalidate();
+        rt.frame(0.1);
+        rt.settle_all();
+        right_click(&mut rt, "np-cover");
+        assert!(rt.find("np-set-cover").is_some());
+        assert!(rt.find("np-restore-cover").is_none());
+        rt.state.close_menu();
+        rt.invalidate();
+        rt.frame(0.1);
+        rt.settle_all();
+
+        right_click(&mut rt, &row);
+        rt.click("ctx-restore-cover");
+        wait_until(&mut rt, SOON, |s| s.cover_dialog.is_some());
+        assert!(rt.state.menu.is_none());
+        rt.settle_all();
+        assert!(rt.find("cover-previous").is_some());
+        // Cancel changes nothing, and Enter restores.
+        rt.click("cover-cancel");
+        rt.frame(0.1);
+        assert!(rt.state.cover_dialog.is_none() && rt.state.intents.is_empty());
+        rt.state
+            .request_restore_cover(rt.state.previous_covers[0].id);
+        wait_until(&mut rt, SOON, |s| s.cover_dialog.is_some());
+        rt.settle_all();
+        rt.key(key(Key::Enter));
+        wait_until(&mut rt, SOON, |s| toast(s) == "Cover restored");
+        assert_eq!(rt.state.tracks[0].cover, first);
+        rt.state.flush_on_quit();
+    }
+
+    #[test]
+    fn settings_open_over_the_view_and_close_back_to_it() {
+        for (w, h) in [
+            (1280.0, 800.0),
+            (900.0, 600.0),
+            (700.0, 560.0),
+            (420.0, 620.0),
+            (380.0, 560.0),
+        ] {
+            let small = w < 680.0;
+            let mut s = State::demo();
+            setup_previous_covers(&mut s);
+            s.set_view(View::Albums);
+            let env = Env {
+                system_dark: true,
+                scale: 1.0,
+            };
+            let mut rt = App::new(app_spec())
+                .with_state(s)
+                .on_key_capture(on_key)
+                .headless_runtime((w, h), env);
+            let settle = |rt: &mut Runtime<State>| {
+                rt.frame(0.1);
+                rt.settle_all();
+            };
+            settle(&mut rt);
+            let press = |rt: &mut Runtime<State>, k: &str| {
+                assert!(rt.find(k).is_some(), "{w}x{h}: {k} is missing");
+                rt.click(k);
+                settle(rt);
+            };
+
+            press(&mut rt, "settings-btn");
+            assert!(rt.find("settings-nav-about").is_some(), "{w}x{h}");
+            // Only small windows start at the list alone.
+            assert_eq!(rt.find("theme-light").is_none(), small, "{w}x{h}");
+            press(&mut rt, "settings-nav-covers");
+            press(&mut rt, "show-saved-covers");
+            assert_eq!(rt.state.settings_page, Some(SettingsPage::SavedCovers));
+            press(&mut rt, "settings-back");
+            assert_eq!(rt.state.settings_page, Some(SettingsPage::Covers));
+            press(&mut rt, "settings-back");
+            if small {
+                assert_eq!(rt.state.settings_page, Some(SettingsPage::Index));
+                rt.key(key(Key::Escape));
+                settle(&mut rt);
+            }
+            assert_eq!(rt.state.settings_page, None, "{w}x{h}");
+            assert_eq!(rt.state.view, View::Albums);
+
+            // The button, a tab (also the current one) and a search close it as well.
+            press(&mut rt, "settings-btn");
+            press(&mut rt, "settings-btn");
+            assert_eq!(rt.state.settings_page, None);
+            press(&mut rt, "settings-btn");
+            press(&mut rt, "tab-albums");
+            assert_eq!(rt.state.settings_page, None);
+            press(&mut rt, "settings-btn");
+            rt.key(key(Key::Text("/".into())));
+            rt.key(key(Key::Text("h".into())));
+            settle(&mut rt);
+            assert_eq!(rt.state.settings_page, None);
+            if small {
+                press(&mut rt, "settings-btn");
+                press(&mut rt, "tab-queue");
+                assert_eq!(rt.state.settings_page, None);
+            }
+        }
+    }
+
+    #[test]
+    fn settings_open_without_any_songs() {
+        let mut rt = headless_rt(State::empty());
+        rt.click("settings-btn");
+        rt.frame(0.1);
+        rt.settle_all();
+        rt.click("theme-light");
+        rt.frame(0.1);
+        assert!(!rt.state.is_dark(true));
+        rt.click("settings-nav-covers");
+        rt.frame(0.1);
+        rt.settle_all();
+        assert!(rt.find("days-30").is_some());
+        assert!(rt.find("show-saved-covers").is_none());
+        rt.key(key(Key::Escape));
+        rt.frame(0.1);
+        assert_eq!(rt.state.settings_page, None);
+    }
+
+    #[test]
+    fn theme_changes_at_once_and_is_remembered() {
+        let (_tmp, mut rt, data) = one_song("song.flac");
+        assert!(rt.state.is_dark(true) && !rt.state.is_dark(false));
+        rt.click("settings-btn");
+        rt.frame(0.1);
+        rt.settle_all();
+        for (segment, on_dark, on_light) in [
+            ("theme-dark", true, true),
+            ("theme-system", true, false),
+            ("theme-light", false, false),
+        ] {
+            rt.click(segment);
+            rt.frame(0.1);
+            assert_eq!(rt.state.is_dark(true), on_dark, "{segment}");
+            assert_eq!(rt.state.is_dark(false), on_light, "{segment}");
+        }
+        rt.state.flush_on_quit();
+
+        // Known before the library is loaded, so the window never flashes in the wrong colors.
+        let state = State::for_backend(BackendConfig {
+            paths: DataPaths::from_data_dir(&data),
+            audio: AudioBackendMode::Disabled,
+            media_controls: false,
+        });
+        assert!(state.loading && !state.is_dark(true));
+        let mut rt = reopen(&data);
+        assert_eq!(rt.state.settings.theme, Theme::Light);
+        rt.state.flush_on_quit();
+    }
+
+    #[test]
+    fn previous_cover_days_accept_presets_and_whole_numbers() {
+        let (_tmp, mut rt, data) = one_song("song.flac");
+        rt.state.show_settings_page(SettingsPage::Covers);
+        rt.invalidate();
+        rt.frame(0.1);
+        rt.settle_all();
+        assert!(rt.find("custom-days").is_none());
+        rt.click("days-90");
+        rt.frame(0.1);
+        assert_eq!(rt.state.settings.previous_cover_days, 90);
+
+        // Custom starts at the current time, with the field ready to type over it.
+        rt.click("days-custom");
+        rt.frame(0.1);
+        rt.settle_all();
+        assert_eq!(rt.state.days_edit.text, "90");
+        let type_days = |rt: &mut Runtime<State>, text: &str| {
+            for ch in text.chars() {
+                rt.key(key(Key::Text(ch.to_string())));
+            }
+            rt.frame(0.1);
+        };
+        type_days(&mut rt, "45");
+        assert_eq!(rt.state.days_edit.text, "45");
+        // Nothing counts until the user is done typing.
+        assert_eq!(rt.state.settings.previous_cover_days, 90);
+        rt.key(key(Key::Enter));
+        rt.frame(0.1);
+        assert_eq!(rt.state.settings.previous_cover_days, 45);
+
+        for bad in ["0", "3651", "2.5", "x"] {
+            rt.state.days_edit = TextEdit::new(bad);
+            rt.state.commit_custom_days();
+            assert_eq!(rt.state.settings.previous_cover_days, 45, "{bad}");
+            assert_eq!(rt.state.days_edit.text, "45", "{bad}");
+        }
+
+        // Quitting in the middle of typing still saves.
+        rt.state.days_edit = TextEdit::new("12");
+        rt.state.flush_on_quit();
+        let mut rt = reopen(&data);
+        assert_eq!(rt.state.settings.previous_cover_days, 12);
+        rt.state.show_settings_page(SettingsPage::Covers);
+        rt.invalidate();
+        rt.frame(0.1);
+        rt.settle_all();
+        assert!(rt.find("custom-days").is_some());
+        rt.click("days-7");
+        rt.frame(0.1);
+        rt.settle_all();
+        assert!(rt.find("custom-days").is_none());
+        rt.state.flush_on_quit();
+        assert_eq!(reopen(&data).state.settings.previous_cover_days, 7);
+    }
+
+    #[test]
+    fn saved_covers_can_be_restored_and_deleted_from_the_list() {
+        let tmp = tempfile::tempdir().unwrap();
+        let songs = ["song.flac", "song.mp3", "song.ogg"].map(cover_song);
+        let (mut rt, data) = cover_rt(tmp.path(), &songs, AudioBackendMode::Disabled, false);
+        let ids: Vec<TrackId> = rt.state.tracks.iter().map(|t| t.id).collect();
+        for (i, id) in ids.iter().enumerate() {
+            for color in [10, 90] {
+                let level = color + i as u8 * 20;
+                let source = CoverSource::from_rgba(8, 8, vec![level; 8 * 8 * 4]).unwrap();
+                rt.state.toast = None;
+                rt.state.open_set_cover(*id, Ok(LoadedCover::new(source)));
+                rt.state.confirm_cover_dialog();
+                wait_until(&mut rt, SOON, |s| toast(s) == "Cover saved");
+            }
+        }
+        assert_eq!(rt.state.saved_covers.len(), 3);
+        assert_eq!(stored_covers(&data), 3);
+
+        rt.state.show_settings_page(SettingsPage::Covers);
+        rt.invalidate();
+        rt.frame(0.1);
+        rt.settle_all();
+        rt.click("show-saved-covers");
+        rt.frame(0.1);
+        rt.settle_all();
+        // The latest change comes first.
+        let saved: Vec<_> = rt.state.previous_covers.iter().map(|p| p.id).collect();
+        assert_eq!(rt.state.previous_covers[0].track, Some(ids[2]));
+
+        rt.click(&format!("saved-restore-{}", saved[0].0));
+        wait_until(&mut rt, SOON, |s| s.cover_dialog.is_some());
+        rt.settle_all();
+        rt.click("cover-restore");
+        wait_until(&mut rt, SOON, |s| toast(s) == "Cover restored");
+        assert_eq!(rt.state.settings_page, Some(SettingsPage::SavedCovers));
+        assert_eq!(rt.state.saved_covers.len(), 3);
+
+        rt.settle_all();
+        rt.click(&format!("saved-delete-{}", saved[1].0));
+        assert_eq!(rt.state.saved_covers.len(), 2);
+        let deadline = Instant::now() + SOON;
+        while stored_covers(&data) != 2 && Instant::now() < deadline {
+            rt.frame(0.02);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(stored_covers(&data), 2);
+
+        // Deleting everything asks first, and Escape only closes the question.
+        rt.state.toast = None;
+        rt.frame(0.1);
+        rt.settle_all();
+        rt.click("covers-delete-all");
+        rt.frame(0.1);
+        rt.settle_all();
+        rt.key(key(Key::Escape));
+        rt.frame(0.1);
+        rt.settle_all();
+        assert!(!rt.state.delete_covers_confirm);
+        assert_eq!(rt.state.settings_page, Some(SettingsPage::SavedCovers));
+        rt.click("covers-delete-all");
+        rt.frame(0.1);
+        rt.settle_all();
+        rt.click("covers-delete-confirm");
+        assert!(rt.state.saved_covers.is_empty());
+        rt.state.flush_on_quit();
+        assert_eq!(stored_covers(&data), 0);
+        // The songs keep the covers they have.
+        assert!(reopen(&data).state.tracks.iter().all(|t| t.cover.is_some()));
+    }
+
+    #[test]
+    fn covers_that_are_due_are_deleted_when_the_app_starts() {
+        let (_tmp, mut rt, data) = one_song("song.wav");
+        save_cover(&mut rt, square_image());
+        save_cover(&mut rt, wide_image());
+        rt.state.pick_previous_cover_days(Some(7));
+        rt.frame(0.1);
+        // A shorter time doesn't delete anything at once.
+        assert_eq!(rt.state.saved_covers.len(), 1);
+        rt.state.flush_on_quit();
+        assert_eq!(stored_covers(&data), 1);
+
+        // Pretend the change was made 8 days ago, and that the thumbnails were cleared.
+        let db = rusqlite::Connection::open(data.join("library.db")).unwrap();
+        let age = |days: i64| {
+            let at = unix_now() - days * 24 * 60 * 60;
+            db.execute("UPDATE previous_covers SET changed_at = ?1", [at])
+                .unwrap();
+        };
+        age(6);
+        fs::remove_dir_all(data.join("covers")).unwrap();
+        let mut rt = reopen(&data);
+        let cover = rt.state.previous_covers[0].cover.clone().unwrap();
+        wait_until(&mut rt, SOON, |s| {
+            let dir = s.covers_dir.as_ref().unwrap();
+            dir.join(format!("{cover}.jpg")).is_file()
+        });
+        rt.state.flush_on_quit();
+
+        age(8);
+        let mut rt = reopen(&data);
+        wait_until(&mut rt, SOON, |s| s.previous_covers.is_empty());
+        rt.state.flush_on_quit();
+        assert_eq!(stored_covers(&data), 0);
+    }
+
+    #[test]
+    fn about_opens_links_and_copies_the_version() {
+        let mut s = State::demo();
+        scene_settings_about(&mut s);
+        let dir = s.data_dir.clone().unwrap();
+        let mut rt = headless_rt(s);
+        rt.settle_all();
+        for button in ["about-releases", "about-source", "about-issues"] {
+            rt.click(button);
+        }
+        assert_eq!(
+            rt.take_url_requests(),
+            [
+                "https://github.com/0xKa/wrenn/releases",
+                "https://github.com/0xKa/wrenn",
+                "https://github.com/0xKa/wrenn/issues",
+            ]
+        );
+        rt.click("about-folder");
+        assert_eq!(rt.take_path_requests()[0].path, dir);
+        rt.click("about-copy");
+        assert_eq!(toast(&rt.state), "Version copied");
+        let copied = rt.take_copy_request().unwrap();
+        assert_eq!(copied.content().text(), version::version_line());
     }
 }

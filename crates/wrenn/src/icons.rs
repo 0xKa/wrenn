@@ -104,6 +104,12 @@ pub static FOLDER: Icon = Icon {
     body: r#"<polygon points="3.5,5.5 9.5,5.5 11.5,8 20.5,8 20.5,18.5 3.5,18.5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"/>"#,
 };
 
+pub static SETTINGS: Icon = Icon {
+    name: "settings",
+    view: 24.0,
+    body: r#"<polygon points="10.24,5.64 10.41,2.74 13.59,2.74 13.76,5.64 15.25,6.26 17.43,4.32 19.68,6.57 17.74,8.75 18.36,10.24 21.26,10.41 21.26,13.59 18.36,13.76 17.74,15.25 19.68,17.43 17.43,19.68 15.25,17.74 13.76,18.36 13.59,21.26 10.41,21.26 10.24,18.36 8.75,17.74 6.57,19.68 4.32,17.43 6.26,15.25 5.64,13.76 2.74,13.59 2.74,10.41 5.64,10.24 6.26,8.75 4.32,6.57 6.57,4.32 8.75,6.26" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"/><polygon points="14.77,13.15 13.15,14.77 10.85,14.77 9.23,13.15 9.23,10.85 10.85,9.23 13.15,9.23 14.77,10.85" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"/>"#,
+};
+
 pub static PLAYLIST: Icon = Icon {
     name: "playlist",
     view: 24.0,

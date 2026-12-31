@@ -117,6 +117,10 @@ pub fn wrap_with_track_menu(
             .and_then(|id| s.track(id))
             .is_some_and(|tr| tr.cover.is_some());
         let [set_cover, remove_cover] = cover_dialog::menu_items("ctx", has_cover, take_track);
+        let previous = s
+            .menu_track
+            .and_then(|id| s.previous_cover_of(id))
+            .map(|p| p.id);
 
         menu = menu
             .separator()
@@ -142,8 +146,18 @@ pub fn wrap_with_track_menu(
                     }),
             )
             .separator()
-            .item(set_cover)
-            .item(remove_cover);
+            .item(set_cover);
+        if let Some(id) = previous {
+            menu = menu.item(
+                MenuItem::new("Restore previous cover…")
+                    .key("ctx-restore-cover")
+                    .on_select(move |s: &mut State| {
+                        s.close_menu();
+                        s.request_restore_cover(id);
+                    }),
+            );
+        }
+        menu = menu.item(remove_cover);
     } else if let Some((pid, pos)) = playlist_entry {
         menu = menu.item(
             MenuItem::new("Remove from playlist")

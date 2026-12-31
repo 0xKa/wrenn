@@ -27,7 +27,7 @@ Tables:
 | `tracks` | Indexed audio files keyed by `UNIQUE(path)` with a foreign key to `albums(id)`, optional `covers(id)`, and optional `mbid` (MusicBrainz recording ID). Upserts use `ON CONFLICT(path) DO UPDATE` so `TrackId` stays stable across rescans. |
 | `playlists` | Playlist headers (`id`, `name`, `created_at`, `updated_at`). |
 | `playlist_entries` | Ordered entries (`(playlist_id, position)`). Stores a nullable `track_id` (`ON DELETE SET NULL`) plus a metadata snapshot (`path`, `title`, `artist`, `album`, `duration_ms`) so entries remain readable if their file disappears. `Library::commit_scan` (and `upsert_covers_and_tracks`) automatically relink `track_id IS NULL` entries *after* both upserts and missing-file removals in the same transaction using Wrenn's conservative playlist matcher (exact path, configured-folder relative path, MBID captured from removed tracks, conservative ≥2-component suffix without metadata contradiction, and normalized artist + title within ±2 s with album tie-breaking). |
-| `settings` | Key/value strings. `music_folders` stores the configured root directories as a `serde_json` string array, `previous_cover_days` how long previous covers are kept. |
+| `settings` | Key/value strings. `music_folders` stores the configured root directories as a `serde_json` string array, `previous_cover_days` how long previous covers are kept, and `theme` the app's theme. |
 | `previous_covers` | How to undo the last cover change of a song, one row per `path`. `id` is never reused, so an Undo for one change can't undo a later one. See "Previous covers". |
 | `previous_cover_pictures` | The pictures of each `previous_covers` row to put back, and those to take out, when restoring. |
 

@@ -13,11 +13,12 @@ pub mod menu;
 pub mod now_playing;
 pub mod playlists;
 pub mod queue;
+pub mod settings;
 pub mod tracks;
 
 use std::path::PathBuf;
 
-use rune::{Curve, Cx, Easing, El, Transition, Tx, col, row};
+use rune::{Cursor, Curve, Cx, Easing, El, Transition, Tx, col, row, text};
 use rune_kit::{Toast, ToastRegion};
 
 use crate::state::State;
@@ -59,6 +60,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let k = theme::kit(dark);
     let (win_w, win_h) = cx.window_size();
     let mode = LayoutMode::from_width(win_w);
+    s.small_layout.set(mode == LayoutMode::Small);
     let mut layer: Vec<El> = Vec::new();
 
     let outer_x = match mode {
@@ -74,7 +76,28 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     };
 
     let main_area = if s.loading || (s.tracks.is_empty() && s.playlists.is_empty()) {
-        empty::view(s, &t, win_w)
+        match s.settings_page {
+            Some(page) => {
+                let small = mode == LayoutMode::Small;
+                col()
+                    .key("desk-body")
+                    .w_full()
+                    .grow(1.0)
+                    .min_h(0.0)
+                    .px(outer_x)
+                    .pb(if small { 16.0 } else { 24.0 })
+                    .child(library::settings_sheet(
+                        s,
+                        page,
+                        k,
+                        &t,
+                        small,
+                        win_w - outer_x * 2.0,
+                        &mut layer,
+                    ))
+            }
+            None => empty::view(s, &t, win_w),
+        }
     } else {
         match mode {
             LayoutMode::Desktop => {
@@ -195,7 +218,12 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     cover_dialog::dialog(s, k, &t, win_w, &mut layer);
 
     if let Some(notice) = &s.toast {
-        let toast = Toast::new("wrenn-toast", notice.message.clone())
+        let toast = if notice.undo.is_some() {
+            Toast::custom("wrenn-toast", undo_toast(&notice.message, &t))
+        } else {
+            Toast::new("wrenn-toast", notice.message.clone())
+        };
+        let toast = toast
             .role(if notice.is_error { "alert" } else { "status" })
             .on_close(|s: &mut State| s.toast = None)
             .build(k);
@@ -220,4 +248,33 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     rune_kit::root(body, layer).on_drop_files(|s: &mut State, paths: &[PathBuf], _tx: &mut Tx| {
         s.handle_dropped_paths(paths);
     })
+}
+
+/// A message with an "Undo" button beside it.
+fn undo_toast(message: &str, t: &theme::Tokens) -> El {
+    row()
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(10.0)
+        .center_y()
+        .child(
+            text(message.to_owned())
+                .font(theme::BODY_SEMIBOLD)
+                .color(t.ink)
+                .grow(1.0),
+        )
+        .child(
+            row()
+                .key("toast-undo")
+                .h(26.0)
+                .px(8.0)
+                .center_y()
+                .radius(theme::CONTROL_RADIUS)
+                .hover_fill(t.hover)
+                .role("button")
+                .label("Undo")
+                .cursor(Cursor::Pointer)
+                .on_press(|s: &mut State| s.undo_from_toast())
+                .child(text("Undo").font(theme::BODY_BOLD).color(t.accent_text)),
+        )
 }

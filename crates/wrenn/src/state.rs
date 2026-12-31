@@ -8,7 +8,8 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Duration;
 
 use rune::{
-    FileDialogOptions, Image, ImageCache, ImageLimits, Pixels, PointerPress, TextEdit, Tx, Waker,
+    ColorScheme, FileDialogOptions, Image, ImageCache, ImageLimits, Pixels, PointerPress, TextEdit,
+    Tx, Waker,
 };
 use rune_kit::{SortDir, SortableState, TableState};
 use wrenn_audio::{Player, PlayerEvent};
@@ -18,10 +19,12 @@ use wrenn_cli::control::{
     ScanProgressJson, StatusJson,
 };
 use wrenn_core::{
-    Album, AlbumId, Artist, CoverFit, CoverId, CoverRemoval, ImportReport, NewPlaylistEntry,
-    Playlist, PlaylistEntry, PlaylistId, Queue, Repeat, SUPPORTED_COVER_EXTENSIONS, SearchIndex,
-    Track, TrackId, TrackSortColumn, fold_for_search, is_supported_audio_path,
-    is_supported_cover_path, is_supported_playlist_path, preview_cover_removal, sort_track_indices,
+    Album, AlbumId, Artist, CoverFit, CoverId, CoverRemoval, CoverRestoration, ImportReport,
+    NewPlaylistEntry, Playlist, PlaylistEntry, PlaylistId, PreviousCover, PreviousCoverId,
+    PreviousCovers, Queue, Repeat, SUPPORTED_COVER_EXTENSIONS, SearchIndex, Track, TrackId,
+    TrackSortColumn, fold_for_search, is_supported_audio_path, is_supported_cover_path,
+    is_supported_playlist_path, preview_cover_removal, preview_cover_restoration,
+    sort_track_indices, unix_now,
 };
 use wrenn_platform::{
     ControlEvent, MediaControls, Metadata as MediaMetadata, Playback as MediaPlayback,
@@ -31,6 +34,7 @@ use crate::control::{BoundControlSocket, ControlServer, apply_control_command};
 use crate::demo;
 use crate::paths::{dropped_paths_to_folders, short_folder_label, tilde_path};
 use crate::persistence::PersistedPlayback;
+use crate::settings::{Settings, Theme, parse_days};
 use crate::worker::{
     BackendConfig, BackendHandles, BgEvent, LibraryCommand, LibrarySnapshot, LoadedCover,
     PlaylistsSnapshot, PreparedLibrary, SharedCover, spawn_backend,
@@ -56,6 +60,11 @@ const PERSIST_DEBOUNCE_SECS: f64 = 0.5;
 /// Auto-dismiss durations for non-error and error toasts.
 const TOAST_INFO_SECS: f64 = 3.5;
 const TOAST_ERROR_SECS: f64 = 5.0;
+/// Longer, so there is time to look at the new cover before deciding to undo it.
+const TOAST_UNDO_SECS: f64 = 10.0;
+
+/// The times previous covers can be kept for with one click.
+pub const PREVIOUS_COVER_DAY_PRESETS: [u32; 3] = [7, 30, 90];
 
 /// Top-level folder tab in the library sheet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,6 +97,18 @@ impl View {
             View::Playlists | View::Playlist(_) => Tab::Playlists,
         }
     }
+}
+
+/// A page of Settings, shown in the library sheet in place of the current view.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettingsPage {
+    /// The list of sections. Only small windows show it as a page of its own; larger ones always
+    /// have the list at the side and show Appearance here.
+    Index,
+    Appearance,
+    Covers,
+    SavedCovers,
+    About,
 }
 
 /// Commands queued by UI handlers for the audio player backend to drain.
@@ -167,6 +188,13 @@ pub enum AppIntent {
         fit: CoverFit,
     },
     RemoveCover(TrackId),
+    RestoreCover {
+        id: PreviousCoverId,
+        overwrite: bool,
+    },
+    DeletePreviousCover(PreviousCoverId),
+    DeleteAllPreviousCovers,
+    SaveSettings(Settings),
 }
 
 /// The open cover dialog.
@@ -177,13 +205,19 @@ pub enum CoverDialog {
         /// The cover shown once the embedded one is gone.
         after: Option<CoverId>,
     },
+    Restore {
+        track: TrackId,
+        id: PreviousCoverId,
+        /// What the song shows now and what comes back, read from the file and the saved record.
+        covers: CoverRestoration,
+    },
 }
 
 impl CoverDialog {
     pub fn track_id(&self) -> TrackId {
         match self {
             Self::Set(set) => set.track,
-            Self::Remove { track, .. } => *track,
+            Self::Remove { track, .. } | Self::Restore { track, .. } => *track,
         }
     }
 }
@@ -237,6 +271,8 @@ pub struct ScanStatus {
 pub struct ToastNotice {
     pub message: String,
     pub is_error: bool,
+    /// Adds an "Undo" button for this cover change.
+    pub undo: Option<PreviousCoverId>,
     pub expires_at: Option<f64>,
 }
 
@@ -373,8 +409,30 @@ pub struct State {
     pending_launch_wait_folders: Vec<PathBuf>,
     last_window_title: String,
 
+    // Settings page and the covers it lists
+    pub settings: Settings,
+    /// Set once the user changes something, so loading the library doesn't bring old values back.
+    settings_changed: bool,
+    pub settings_page: Option<SettingsPage>,
+    /// Whether the number field for the days is shown.
+    pub custom_days: bool,
+    pub days_edit: TextEdit,
+    /// Where the library database is, for the About page.
+    pub data_dir: Option<PathBuf>,
+    /// The cover each song had before its last cover change, latest first.
+    pub previous_covers: Vec<PreviousCover>,
+    /// The indices of [`Self::previous_covers`] that hold a saved picture, and their row keys.
+    pub saved_covers: Vec<usize>,
+    pub saved_cover_keys: Vec<String>,
+    pub saved_covers_bytes: u64,
+    pub saved_covers_version: u64,
+    pub delete_covers_confirm: bool,
+    /// Whether the last frame used the small layout, where Settings has one more level.
+    pub small_layout: Cell<bool>,
+    last_theme: Theme,
+
     // Chrome, overlays & theme state
-    /// Optional theme override for scenes or manual toggles; `None` follows `cx.system_dark()`.
+    /// Fixed appearance for scenes; `None` follows the Theme setting.
     pub dark_override: Option<bool>,
     /// User's expanded/tucked choice for the narrow-window (680–1080 px) right rail.
     /// Defaults to `false` (tucked 88 px peeking strips).
@@ -508,6 +566,20 @@ impl State {
             pending_launch_audio: Vec::new(),
             pending_launch_wait_folders: Vec::new(),
             last_window_title: "Wrenn".to_owned(),
+            settings: Settings::default(),
+            settings_changed: false,
+            settings_page: None,
+            custom_days: false,
+            days_edit: TextEdit::new(""),
+            data_dir: None,
+            previous_covers: Vec::new(),
+            saved_covers: Vec::new(),
+            saved_cover_keys: Vec::new(),
+            saved_covers_bytes: 0,
+            saved_covers_version: 1,
+            delete_covers_confirm: false,
+            small_layout: Cell::new(false),
+            last_theme: Theme::System,
             dark_override: None,
             narrow_rail_expanded: false,
             small_show_queue: true,
@@ -537,12 +609,15 @@ impl State {
         }
     }
 
-    /// Lightweight initial state for a real app launch: does zero disk or audio I/O so the first
-    /// frame renders immediately, then `AppSpec::setup` spawns the background workers.
+    /// Lightweight initial state for a real app launch. The only disk access is one small read for
+    /// the theme, because the first frame needs it. `AppSpec::setup` spawns the background workers
+    /// that do the rest.
     pub fn for_backend(config: BackendConfig) -> Self {
         let mut s = Self::base();
         s.loading = true;
         s.covers_dir = Some(config.paths.covers_dir.clone());
+        s.data_dir = config.paths.db_path.parent().map(Path::to_path_buf);
+        s.settings.theme = Theme::peek(&config.paths.db_path);
         s.backend_config = Some(config);
         s
     }
@@ -735,9 +810,14 @@ impl State {
         &mut self,
         snapshot: LibrarySnapshot,
         persisted: PersistedPlayback,
+        settings: Settings,
     ) {
         self.loading = false;
         self.music_folders = snapshot.folders;
+        self.set_previous_covers(snapshot.previous_covers);
+        if !self.settings_changed {
+            self.apply_settings(settings);
+        }
         self.apply_prepared_library(snapshot.prepared);
 
         let launch = std::mem::take(&mut self.pending_launch_paths);
@@ -922,6 +1002,7 @@ impl State {
     fn refresh_library_inner(&mut self, snapshot: LibrarySnapshot, preserve_playlists: bool) {
         self.loading = false;
         self.music_folders = snapshot.folders;
+        self.set_previous_covers(snapshot.previous_covers);
 
         let selected_keys: Vec<String> = self.table.selected().map(str::to_owned).collect();
 
@@ -1103,9 +1184,13 @@ impl State {
         }
     }
 
-    /// Resolves effective dark mode (`dark_override` wins over system setting).
+    /// Whether to draw in dark colors, given what the desktop uses.
     pub fn is_dark(&self, system_dark: bool) -> bool {
-        self.dark_override.unwrap_or(system_dark)
+        self.dark_override.unwrap_or(match self.settings.theme {
+            Theme::System => system_dark,
+            Theme::Light => false,
+            Theme::Dark => true,
+        })
     }
 
     /// Computes the window title: `"Wrenn"`, or `"<title> — <artist> · Wrenn"` while playing.
@@ -1143,8 +1228,19 @@ impl State {
         self.toast = Some(ToastNotice {
             message: message.into(),
             is_error,
+            undo: None,
             expires_at: None,
         });
+    }
+
+    /// Undoes the cover change the visible toast is about.
+    pub fn undo_from_toast(&mut self) {
+        if let Some(id) = self.toast.take().and_then(|toast| toast.undo) {
+            self.queue_cover_change(AppIntent::RestoreCover {
+                id,
+                overwrite: false,
+            });
+        }
     }
 
     /// Toggles the narrow-window push-docked right rail between tucked (88 px) and expanded (264 px).
@@ -1238,6 +1334,55 @@ impl State {
         }
     }
 
+    /// The saved previous cover of a song, if it has one.
+    pub fn previous_cover_of(&self, track: TrackId) -> Option<&PreviousCover> {
+        self.previous_covers.iter().find(|p| p.track == Some(track))
+    }
+
+    /// Compares the song's cover with its previous one, then asks for confirmation.
+    pub fn request_restore_cover(&mut self, id: PreviousCoverId) {
+        let Some(previous) = self.previous_covers.iter().find(|p| p.id == id).cloned() else {
+            return;
+        };
+        let Some(covers_dir) = self.covers_dir.clone() else {
+            return;
+        };
+        self.cover_request += 1;
+        match &self.backend {
+            Some(backend) => {
+                backend.preview_cover_restoration(self.cover_request, previous, covers_dir);
+            }
+            None => {
+                let result = preview_cover_restoration(&previous, &covers_dir)
+                    .map_err(|err| err.to_string());
+                self.open_restore_cover(id, result);
+            }
+        }
+    }
+
+    fn open_restore_cover(
+        &mut self,
+        id: PreviousCoverId,
+        covers: Result<CoverRestoration, String>,
+    ) {
+        // The song or the saved cover may have gone away while the file was read.
+        let Some(track) = self
+            .previous_covers
+            .iter()
+            .find(|p| p.id == id)
+            .and_then(|p| p.track)
+        else {
+            return;
+        };
+        match covers {
+            Ok(covers) => {
+                self.close_menu();
+                self.cover_dialog = Some(CoverDialog::Restore { track, id, covers });
+            }
+            Err(reason) => self.show_toast(format!("Couldn't read the song: {reason}"), true),
+        }
+    }
+
     /// Switches a wide or tall image between cropping and showing all of it.
     pub fn set_cover_whole(&mut self, whole: bool) {
         if let Some(CoverDialog::Set(set)) = &mut self.cover_dialog {
@@ -1258,13 +1403,168 @@ impl State {
                 source: set.source,
             },
             Some(CoverDialog::Remove { track, .. }) => AppIntent::RemoveCover(track),
+            Some(CoverDialog::Restore { id, covers, .. }) => AppIntent::RestoreCover {
+                id,
+                // The dialog showed the cover that is there now, whoever put it there.
+                overwrite: covers.changed_elsewhere,
+            },
             None => return,
         };
-        // Both run on the library thread, which a scan keeps busy.
+        self.queue_cover_change(intent);
+    }
+
+    fn queue_cover_change(&mut self, intent: AppIntent) {
+        // Cover changes run on the library thread, which a scan keeps busy.
         if self.scan_progress.is_some() {
             self.show_toast("The cover will be updated after the scan", false);
         }
         self.intents.push(intent);
+    }
+
+    /// Replaces the list of previous covers and closes what no longer has one to act on.
+    pub fn set_previous_covers(&mut self, covers: PreviousCovers) {
+        self.previous_covers = covers.items;
+        self.saved_covers_bytes = covers.total_bytes;
+        self.index_saved_covers();
+        let exists = |id: PreviousCoverId| self.previous_covers.iter().any(|p| p.id == id);
+        if let Some(CoverDialog::Restore { id, .. }) = &self.cover_dialog
+            && !exists(*id)
+        {
+            self.cover_dialog = None;
+        }
+        // The song got yet another cover, for example from the command line.
+        if let Some(id) = self.toast.as_ref().and_then(|t| t.undo)
+            && !exists(id)
+        {
+            self.toast = None;
+        }
+    }
+
+    fn index_saved_covers(&mut self) {
+        // A song that had no cover of its own can be restored too, but nothing is saved for it.
+        self.saved_covers = (0..self.previous_covers.len())
+            .filter(|&i| self.previous_covers[i].stored_bytes > 0)
+            .collect();
+        self.saved_cover_keys = self
+            .saved_covers
+            .iter()
+            .map(|&i| format!("saved-cover-{}", self.previous_covers[i].id.0))
+            .collect();
+        self.saved_covers_version += 1;
+        self.delete_covers_confirm &= !self.saved_covers.is_empty();
+    }
+
+    /// Deletes one saved cover. The row goes at once, even if a scan keeps the library busy.
+    pub fn delete_previous_cover(&mut self, id: PreviousCoverId) {
+        self.previous_covers.retain(|p| p.id != id);
+        self.index_saved_covers();
+        self.intents.push(AppIntent::DeletePreviousCover(id));
+    }
+
+    pub fn delete_all_saved_covers(&mut self) {
+        self.previous_covers.retain(|p| p.stored_bytes == 0);
+        self.saved_covers_bytes = 0;
+        self.index_saved_covers();
+        self.intents.push(AppIntent::DeleteAllPreviousCovers);
+    }
+
+    /// "12 covers, 4.1 MB"
+    pub fn saved_covers_label(&self) -> String {
+        match self.saved_covers.len() {
+            0 => "No saved covers".to_owned(),
+            n => format!(
+                "{} {}, {}",
+                format_count(n),
+                if n == 1 { "cover" } else { "covers" },
+                format_size(self.saved_covers_bytes)
+            ),
+        }
+    }
+
+    // ---- Settings --------------------------------------------------------------------------
+
+    fn apply_settings(&mut self, settings: Settings) {
+        self.settings = settings;
+        self.custom_days = !PREVIOUS_COVER_DAY_PRESETS.contains(&settings.previous_cover_days);
+        self.days_edit = TextEdit::new(settings.previous_cover_days.to_string());
+    }
+
+    fn save_settings(&mut self) {
+        self.settings_changed = true;
+        self.intents.push(AppIntent::SaveSettings(self.settings));
+    }
+
+    /// Opens Settings, or closes it when it's open.
+    pub fn toggle_settings(&mut self) {
+        if self.settings_page.is_some() {
+            self.close_settings();
+        } else {
+            self.close_menu();
+            self.folders_open = false;
+            self.show_settings_page(SettingsPage::Index);
+        }
+    }
+
+    pub fn show_settings_page(&mut self, page: SettingsPage) {
+        self.commit_custom_days();
+        self.delete_covers_confirm = false;
+        self.settings_page = Some(page);
+    }
+
+    pub fn close_settings(&mut self) {
+        if self.settings_page.is_some() {
+            self.commit_custom_days();
+            self.delete_covers_confirm = false;
+            self.settings_page = None;
+        }
+    }
+
+    /// Goes up one level, or closes Settings from its top level.
+    pub fn settings_back(&mut self) {
+        match self.settings_page {
+            Some(SettingsPage::SavedCovers) => self.show_settings_page(SettingsPage::Covers),
+            Some(page) if self.small_layout.get() && page != SettingsPage::Index => {
+                self.show_settings_page(SettingsPage::Index);
+            }
+            _ => self.close_settings(),
+        }
+    }
+
+    pub fn set_theme(&mut self, theme: Theme) {
+        if self.settings.theme != theme {
+            self.settings.theme = theme;
+            self.save_settings();
+        }
+    }
+
+    /// Keeps previous covers for one of the preset times, or shows the field for another one.
+    pub fn pick_previous_cover_days(&mut self, preset: Option<u32>) {
+        self.custom_days = preset.is_none();
+        if let Some(days) = preset {
+            self.set_previous_cover_days(days);
+        }
+        self.days_edit = TextEdit::new(self.settings.previous_cover_days.to_string());
+        // All selected, so typing replaces the number.
+        self.days_edit.set_selection(0, self.days_edit.text.len());
+    }
+
+    fn set_previous_cover_days(&mut self, days: u32) {
+        if self.settings.previous_cover_days != days {
+            self.settings.previous_cover_days = days;
+            self.save_settings();
+        }
+    }
+
+    /// Takes over the typed number of days, or puts the last valid one back. Runs when the user is
+    /// done with the field, so typing "45" never means 4 days for a moment.
+    pub fn commit_custom_days(&mut self) {
+        if !self.custom_days {
+            return;
+        }
+        if let Some(days) = parse_days(&self.days_edit.text) {
+            self.set_previous_cover_days(days);
+        }
+        self.days_edit = TextEdit::new(self.settings.previous_cover_days.to_string());
     }
 
     /// Reloads the whole library after another process, such as the CLI, changed tracks.
@@ -1275,6 +1575,7 @@ impl State {
     /// Switches to `view`, clears table selection and open overlays, and refreshes cached rows
     /// for the newly active view.
     pub fn set_view(&mut self, view: View) {
+        self.close_settings();
         self.small_show_queue = false;
         if self.view != view {
             self.view = view;
@@ -1697,7 +1998,7 @@ impl State {
         // Local / demo mode without a SQLite worker.
         let id = PlaylistId(self.next_local_playlist_id);
         self.next_local_playlist_id += 1;
-        let now = unix_now_secs();
+        let now = unix_now();
         let pl_entries: Vec<PlaylistEntry> = entries
             .into_iter()
             .enumerate()
@@ -1774,7 +2075,7 @@ impl State {
                 return;
             }
             pl.name = new_name.clone();
-            pl.updated_at = unix_now_secs();
+            pl.updated_at = unix_now();
         } else {
             return;
         }
@@ -1860,7 +2161,7 @@ impl State {
         self.playlist_entry_uids.entry(pid).or_default().push(uid);
         if let Some(pl) = self.playlists.iter_mut().find(|p| p.id == pid) {
             pl.track_count = new_count;
-            pl.updated_at = unix_now_secs();
+            pl.updated_at = unix_now();
         }
         self.recompute();
         self.show_toast(toast.clone(), false);
@@ -1896,7 +2197,7 @@ impl State {
         }
         if let Some(pl) = self.playlists.iter_mut().find(|p| p.id == pid) {
             pl.track_count = new_count;
-            pl.updated_at = unix_now_secs();
+            pl.updated_at = unix_now();
         }
         self.recompute();
         if self.backend.is_some() {
@@ -1930,7 +2231,7 @@ impl State {
             uids.insert(to.min(uids.len()), uid);
         }
         if let Some(pl) = self.playlists.iter_mut().find(|p| p.id == pid) {
-            pl.updated_at = unix_now_secs();
+            pl.updated_at = unix_now();
         }
         self.recompute();
         if self.backend.is_some() {
@@ -2821,8 +3122,9 @@ impl State {
                 BgEvent::LibraryLoaded {
                     snapshot,
                     persisted,
+                    settings,
                 } => {
-                    self.apply_library_loaded(snapshot, persisted);
+                    self.apply_library_loaded(snapshot, persisted, settings);
                     changed = true;
                 }
                 BgEvent::LibraryError(msg) => {
@@ -2890,17 +3192,35 @@ impl State {
                     snapshot,
                     playlist_seq,
                     toast,
+                    undo,
                 } => {
                     let preserve_playlists = playlist_seq < self.playlist_seq;
                     self.refresh_library_inner(snapshot, preserve_playlists);
                     if let Some(msg) = toast {
                         self.show_toast(msg, false);
+                        if let Some(toast) = &mut self.toast {
+                            toast.undo = undo;
+                        }
                     }
                     changed = true;
                 }
                 BgEvent::CoverFailed(msg) => {
                     self.show_toast(msg, true);
                     changed = true;
+                }
+                BgEvent::PreviousCoversUpdated(covers) => {
+                    self.set_previous_covers(covers);
+                    changed = true;
+                }
+                BgEvent::CoverRestorationReady {
+                    request,
+                    id,
+                    result,
+                } => {
+                    if request == self.cover_request {
+                        self.open_restore_cover(id, result);
+                        changed = true;
+                    }
                 }
                 BgEvent::CoverLoaded {
                     request,
@@ -3214,6 +3534,30 @@ impl State {
                         self.show_toast("Removing a cover requires a library database", true);
                     }
                 }
+                AppIntent::RestoreCover { id, overwrite } => {
+                    if let Some(backend) = &self.backend {
+                        let _ = backend
+                            .lib_tx
+                            .send(LibraryCommand::RestoreCover { id, overwrite });
+                    } else {
+                        self.show_toast("Restoring a cover requires a library database", true);
+                    }
+                }
+                AppIntent::DeletePreviousCover(id) => {
+                    if let Some(backend) = &self.backend {
+                        let _ = backend.lib_tx.send(LibraryCommand::DeletePreviousCover(id));
+                    }
+                }
+                AppIntent::DeleteAllPreviousCovers => {
+                    if let Some(backend) = &self.backend {
+                        let _ = backend.lib_tx.send(LibraryCommand::DeleteAllPreviousCovers);
+                    }
+                }
+                AppIntent::SaveSettings(settings) => {
+                    if let Some(backend) = &self.backend {
+                        let _ = backend.lib_tx.send(LibraryCommand::SaveSettings(settings));
+                    }
+                }
             }
         }
 
@@ -3249,6 +3593,8 @@ impl State {
         if let Some(toast) = &mut self.toast {
             let dur = if toast.is_error {
                 TOAST_ERROR_SECS
+            } else if toast.undo.is_some() {
+                TOAST_UNDO_SECS
             } else {
                 TOAST_INFO_SECS
             };
@@ -3274,6 +3620,15 @@ impl State {
             self.last_window_title = title.clone();
             tx.set_title(title);
         }
+        if self.settings.theme != self.last_theme {
+            self.last_theme = self.settings.theme;
+            // For the parts of the window Rune draws itself. The desktop draws its own title bar.
+            tx.set_color_scheme(match self.settings.theme {
+                Theme::System => ColorScheme::System,
+                Theme::Light => ColorScheme::Light,
+                Theme::Dark => ColorScheme::Dark,
+            });
+        }
         self.sync_media_controls();
 
         changed
@@ -3283,6 +3638,7 @@ impl State {
     /// cancels any in-progress scan, and joins the worker with a bounded timeout before releasing
     /// MPRIS and `libmpv`.
     pub fn flush_on_quit(&mut self) {
+        self.commit_custom_days();
         let remaining_intents = self.drain_intents();
         if let Some(backend) = self.backend.take() {
             for intent in remaining_intents {
@@ -3365,6 +3721,20 @@ impl State {
                     }
                     AppIntent::RemoveCover(track) => {
                         let _ = backend.lib_tx.send(LibraryCommand::RemoveCover(track));
+                    }
+                    AppIntent::RestoreCover { id, overwrite } => {
+                        let _ = backend
+                            .lib_tx
+                            .send(LibraryCommand::RestoreCover { id, overwrite });
+                    }
+                    AppIntent::DeletePreviousCover(id) => {
+                        let _ = backend.lib_tx.send(LibraryCommand::DeletePreviousCover(id));
+                    }
+                    AppIntent::DeleteAllPreviousCovers => {
+                        let _ = backend.lib_tx.send(LibraryCommand::DeleteAllPreviousCovers);
+                    }
+                    AppIntent::SaveSettings(settings) => {
+                        let _ = backend.lib_tx.send(LibraryCommand::SaveSettings(settings));
                     }
                     AppIntent::AddFolderRequested
                     | AppIntent::PickCover(_)
@@ -3461,11 +3831,20 @@ pub fn format_count(n: usize) -> String {
     out
 }
 
-fn unix_now_secs() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
-        .unwrap_or(0)
+/// Formats a file size the way file managers do, such as "4.1 MB".
+pub fn format_size(bytes: u64) -> String {
+    match bytes {
+        0..1_000_000 => format!("{} KB", bytes.div_ceil(1000)),
+        _ => format!("{:.1} MB", bytes as f64 / 1e6),
+    }
+}
+
+/// "1 day", "30 days"
+pub fn format_days(days: u32) -> String {
+    match days {
+        1 => "1 day".to_owned(),
+        n => format!("{n} days"),
+    }
 }
 
 fn format_import_toast(report: &ImportReport) -> String {

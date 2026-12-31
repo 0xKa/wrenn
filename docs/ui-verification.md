@@ -83,6 +83,25 @@ Current scenes in `SCENES`:
 | `narrow-cover-crop` | `cover-crop` in a narrow window (`900×600`) (follows `--theme`) |
 | `small-cover-crop` | `cover-crop` in a small window (`420×620`) (follows `--theme`) |
 | `small-cover-crop-light` | `small-cover-crop` in the light theme |
+| `cover-restore` | Restore previous cover dialog (follows `--theme`) |
+| `cover-restore-none` | Restore dialog for a song that had no cover (follows `--theme`) |
+| `cover-undo` | "Cover saved" toast with Undo (follows `--theme`) |
+| `song-menu-restore` | Song context menu with "Restore previous cover…" (follows `--theme`) |
+| `settings` | Settings, on Appearance (follows `--theme`) |
+| `settings-light` | `settings` in the light theme |
+| `settings-covers` | Settings, on Covers, with a custom number of days (follows `--theme`) |
+| `settings-saved` | The list of saved covers, one of a song that is gone (follows `--theme`) |
+| `settings-delete-all` | Saved covers with the Delete all confirmation open (follows `--theme`) |
+| `settings-about` | Settings, on About (follows `--theme`) |
+| `settings-empty-library` | Settings without any songs (follows `--theme`) |
+| `narrow-settings-covers` | `settings-covers` in a narrow window (`900×600`) (follows `--theme`) |
+| `narrow-settings-saved` | `settings-saved` in a narrow window (`900×600`) (follows `--theme`) |
+| `small-settings` | The section list as a page, in a small window (`420×620`) (follows `--theme`) |
+| `small-settings-covers` | `settings-covers` in a small window (follows `--theme`) |
+| `small-settings-covers-light` | Settings, on Covers, in a small window in the light theme |
+| `small-settings-saved` | `settings-saved` in a small window (follows `--theme`) |
+| `small-settings-about` | `settings-about` in a small window (follows `--theme`) |
+| `small-cover-undo` | `cover-undo` in a small window (follows `--theme`) |
 
 Named scenes always reset `State` to isolated demo/empty data and never touch the real XDG data
 directory or start real audio. Headless runs without `--data-dir` likewise stay on demo data; pass

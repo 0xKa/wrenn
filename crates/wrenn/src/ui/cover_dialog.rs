@@ -1,14 +1,16 @@
-//! "Set cover" and "Remove cover" dialogs, and the now-playing cover's context menu.
+//! "Set cover", "Restore previous cover" and "Remove cover" dialogs, and the now-playing cover's context menu.
+
+use std::borrow::Cow;
 
 use rune::{
     Cursor, Drag, El, Key, KeyEvent, Phase, PixelsWrap, PointerPress, SurfaceFit, Tx, col, el, row,
     text,
 };
 use rune_kit::{Dialog, Kit, MenuItem, SegmentedControl, context_menu};
-use wrenn_core::{SUPPORTED_COVER_EXTENSIONS, Track, is_supported_cover_path};
+use wrenn_core::{CoverId, SUPPORTED_COVER_EXTENSIONS, Track, is_supported_cover_path};
 
 use super::cover::cover;
-use crate::state::{CoverDialog, DropTarget, SetCover, State};
+use crate::state::{CoverDialog, DropTarget, SetCover, State, format_days};
 use crate::theme::{self, Tokens};
 
 const DIALOG_W: f32 = 380.0;
@@ -27,6 +29,7 @@ pub fn dialog(s: &State, k: &Kit, t: &Tokens, win_w: f32, layer: &mut Vec<El>) {
     let width = DIALOG_W.min((win_w - 24.0).max(220.0));
     let art = ((width - 32.0 - 40.0) * 0.5).clamp(90.0, 130.0);
 
+    let kept_for = format_days(s.settings.previous_cover_days);
     let (title, body, confirm) = match open {
         CoverDialog::Set(set) => (
             "Set cover",
@@ -51,13 +54,55 @@ pub fn dialog(s: &State, k: &Kit, t: &Tokens, win_w: f32, layer: &mut Vec<El>) {
                     ))
                     .child(track_label(track, t))
                     .child(note(
-                        "The cover is deleted from the music file. This can't be undone.",
+                        format!(
+                            "The cover is removed from the music file. You can restore it for \
+                             {kept_for}."
+                        ),
                         t,
                     )),
                 button("cover-remove", "Remove cover", State::confirm_cover_dialog)
                     .fill(t.danger)
                     .hover_brightness(1.08)
                     .child(text("Remove").font(theme::BODY_BOLD).color(t.on_danger)),
+            )
+        }
+        CoverDialog::Restore { covers, .. } => {
+            let album = s.album_for_track(track.id);
+            let art_of = |id: Option<&CoverId>| match id {
+                Some(id) => cover(s, album, Some(id), art, ART_RADIUS, t),
+                None => no_cover(art, t),
+            };
+            let kept = if covers.current.is_some() {
+                format!("The current cover is kept for {kept_for}, so you can switch back.")
+            } else {
+                format!("You can switch back for {kept_for}.")
+            };
+            let kept = if covers.changed_elsewhere {
+                format!("Another app changed this song's cover after Wrenn did. {kept}")
+            } else {
+                kept
+            };
+            (
+                "Restore previous cover",
+                col()
+                    .w_full()
+                    .gap(12.0)
+                    .child(before_after(
+                        art_of(covers.current.as_ref()),
+                        "Previous",
+                        art_of(covers.previous.as_ref()).key("cover-previous"),
+                        t,
+                    ))
+                    .child(track_label(track, t))
+                    .child(note(kept, t)),
+                button(
+                    "cover-restore",
+                    "Restore cover",
+                    State::confirm_cover_dialog,
+                )
+                .fill(t.accent)
+                .hover_brightness(1.08)
+                .child(text("Restore").font(theme::BODY_BOLD).color(t.on_accent)),
             )
         }
     };
@@ -197,6 +242,16 @@ fn crop_preview(set: &SetCover, art: f32) -> El {
         })
 }
 
+/// Stands in for the cover of a song that has none.
+fn no_cover(size: f32, t: &Tokens) -> El {
+    el().size(size, size)
+        .radius(ART_RADIUS)
+        .fill(t.tab)
+        .border(1.0, t.line)
+        .center()
+        .child(text("No cover").font(theme::SECONDARY).color(t.muted))
+}
+
 fn before_after(before: El, after_label: &'static str, after: El, t: &Tokens) -> El {
     let caption = |label: &'static str| text(label).font(theme::SECONDARY).color(t.muted);
     row()
@@ -235,8 +290,8 @@ fn track_label(track: &Track, t: &Tokens) -> El {
         )
 }
 
-fn note(message: &'static str, t: &Tokens) -> El {
-    text(message)
+fn note(message: impl Into<Cow<'static, str>>, t: &Tokens) -> El {
+    text(message.into())
         .font(theme::SECONDARY)
         .color(t.muted)
         .w_full()

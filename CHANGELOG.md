@@ -8,8 +8,14 @@ and Removed. See docs/releasing.md.
 
 ### Added
 
-- Bring back the cover a song had before with `wrenn cover restore`. Previous covers are kept for 30
-  days. Covers you replaced or removed with 0.3.0 weren't kept, so they can't be restored.
+- Undo a cover change. After you set, remove or restore a song's cover, the message at the bottom has
+  an "Undo" button.
+- Bring back a song's previous cover later: right-click the song and choose "Restore previous
+  cover…", or run `wrenn cover restore`. Previous covers are kept for 30 days unless you choose
+  another time. Covers you replaced or removed with 0.3.0 weren't kept, so they can't be restored.
+- A Settings page, opened with the gear next to the search field. Choose a light or dark theme or
+  follow the system, choose how long previous covers are kept, see and delete the saved ones, and
+  find Wrenn's version and links.
 
 ### Changed
 

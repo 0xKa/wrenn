@@ -17,6 +17,7 @@ wrenn-core = { path = "../wrenn-core" }
 wrenn-platform = { path = "../wrenn-platform" }
 
 [dev-dependencies]
+rusqlite.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 

@@ -7,7 +7,7 @@ designing or styling any UI, and update it when a decision changes.
 
 | Decision | Choice | Why |
 |---|---|---|
-| Overall look | Wrenn's own look, not native Breeze. It follows the system light or dark setting. | One identity on Linux, macOS and Windows, while still respecting the user's theme choice. |
+| Overall look | Wrenn's own look, not native Breeze. It follows the system light or dark setting, unless the user picks one in Settings. | One identity on Linux, macOS and Windows, while still respecting the user's theme choice. |
 | App icon | The isometric white paper wren. See `docs/icon.md`. | |
 | Main layout | **Paper sheets** (below). | It carries the origami icon into the whole UI, while keeping a familiar library-plus-player structure. |
 | Color scheme | **Graphite** (dark) and **Neutral** (light), with **deep amber** (`#F59E0B`) at medium loudness (below). | Two quiet neutrals let the sheets and cover art breathe, while one loud amber marks playback and selection cleanly. |
@@ -16,7 +16,9 @@ designing or styling any UI, and update it when a decision changes.
 | Narrow windows | **Push-docked side rail ↔ 88 px peeking strip** (680–1080 px). | Keeps the two-column paper-sheets mental model with zero overlays or scrims, while letting the track table reclaim full 5-column width whenever the rail is tucked. |
 | Small windows | **Stacked sheets** (< 680 px, down to ~380 px). | Rotates the same two-sheet paper model from side-by-side into top-to-bottom with zero overlays or scrims. |
 | Covers that aren't square | **Natural shape:** centred in the square slot with the usual rounded corners, and no bars, border or background. | Shows the picture as it is, without frames that look like part of it. |
-| Changing a cover | **A preview dialog, then Save cover** (below). | The image is written into the user's file and can't be undone, so nothing happens on a menu click or a drop alone. |
+| Changing a cover | **A preview dialog, then Save cover** (below). | The image is written into the user's file, so nothing happens on a menu click or a drop alone. |
+| Undoing a cover change | **Undo in the toast, and Restore previous cover…** for 30 days (below). | A wrong picture or a wrong song is noticed right away or much later, and both should be fixable. |
+| Settings | **A page in the library sheet** (below), opened by a gear on the desk. | No second window and no overlay, and it has room to grow. |
 | UI icons | **Sharp origami** — custom minimal SVGs (`1.75 px` stroke, square caps, miter joins, solid transport). | Echoes the faceted isometric paper wren and crisp 3 px sheet corners; embeds directly via `rune::Icon::svg`. |
 
 ## Layout: paper sheets
@@ -38,7 +40,8 @@ Every panel is a sheet of paper resting on a desk. At the default 1280×800 wind
 └───────────────────────────────────────────────────────────────────────┘
 ```
 
-- **Desk:** the window background. It holds the wordmark and the search field, and nothing else.
+- **Desk:** the window background. It holds the wordmark, the Settings and Music folders buttons, and
+  the search field.
 - **Library sheet:** the largest sheet, on the left. Folder-style tabs on its top edge switch
   between Songs, Artists, Albums and Playlists. The active tab is joined to the sheet.
 - **Now-playing sheet:** top right, with the big cover, title, artist · album, seek bar, transport
@@ -106,10 +109,38 @@ Below 680 px wide, the two sheets stack vertically with no overlays or scrims (w
   cover**. Only when the image isn't square, a **Crop | Show whole image** switch appears. Crop is
   the default, and dragging the new cover moves the crop.
 - **Remove dialog:** Current → After, where After shows the folder's cover if one takes over, and a
-  red **Remove**.
+  red **Remove**. It says for how long the cover can be restored.
+- **Undo:** the toast after saving, removing or restoring a cover has an amber **Undo** and stays for
+  10 seconds. Undo doesn't ask first. If another app changed the cover meanwhile, Wrenn says so and
+  leaves it.
+- **Restore previous cover…** is between *Set cover…* and *Remove cover…* in a song's context menu,
+  only while there is one. It isn't in the now-playing cover's menu. Its dialog shows Current →
+  Previous ("No cover" if there was none) and an amber **Restore**. The two covers swap, so restoring
+  can be undone the same way.
 - **One song only.** There is no whole-album version.
 - The dialog closes at once and a toast reports the result. Unreadable images show a toast and
   never open the dialog.
+
+## Settings
+
+A gear on the desk, left of the folders button, opens Settings in place of the library sheet's
+content. While it is open, the gear is amber on a tab-colored fill and no folder tab is active. The
+back button, `Esc`, the gear or any tab closes it.
+
+- **Layout:** a header with a back button, a 150 px section list on the left, and the section's
+  settings on the right. In small windows the list is a page of its own.
+- **A setting** is one row: its name, one sentence in muted ink, and its control at the right. Wide
+  controls go below the text when there's no room beside it. Rows are divided by hairlines.
+- **Changes apply at once.** There is no Save button. A typed number counts when the user is done
+  typing, and an invalid one goes back to the last valid one.
+- **Appearance:** Theme, **System | Light | Dark**.
+- **Covers:** how long previous covers are kept, **7 days | 30 days | 90 days | Custom** (1 to 3650
+  days), and how many are saved. **Show covers** opens *Saved covers*, a list with *Restore…* and a
+  delete button per song, and *Delete all…*, which asks first. Songs that are no longer in the
+  library are dimmed and can only be deleted. Songs that had no cover aren't listed.
+- **About:** version, links, and the library folder.
+
+To add a section, see the top of `crates/wrenn/src/ui/settings.rs`.
 
 ## Color scheme: Graphite, Neutral and deep amber
 

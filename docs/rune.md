@@ -203,7 +203,10 @@ entry in the same commit.
 - **A `type` step types into whatever has focus.** It ignores a `key` field. Focus the field first
   with a `tap` or a `focus_key` step. *From Rune's README at `ebcbdc9`.*
 - **In `Runtime` tests, changing `rt.state` directly doesn't rebuild the view.** Drive changes with
-  input events. File drops also need a few extra frames before their result shows. *Confirmed at
+  input events, or call `rt.invalidate()` before `rt.frame(..)`. File drops also need a few extra
+  frames before their result shows. *Confirmed at `ebcbdc9`.*
+- **In `Runtime` tests, `rt.key(..)` only queues the key.** `on_key_capture` runs in the next
+  `rt.frame(..)`, so asserting on `rt.state` before that sees the old value. *Confirmed at
   `ebcbdc9`.*
 - **`on_frame_presented` never fires under X11/Xvfb with the CPU painter.** It does fire on a real
   Wayland session. `on_frame_drawn` fires in both. *Confirmed at `ebcbdc9`.*
@@ -222,8 +225,9 @@ approach. Add a pattern when it first appears in the code.
   outbox vectors for the audio/scanner integration layer to drain.
 - **Theme tokens and kit mapping (`crates/wrenn/src/theme.rs`):** `tokens(dark)` builds Graphite
   (dark) and Neutral (light) tokens following `cx.system_dark()` with an optional
-  `State::dark_override` for scenes; `kit(dark)` maps those tokens onto `rune_kit::Kit`;
-  `paper_sheet` applies 3 px corners, layered drop shadows, and dark-mode top-edge highlights.
+  `State::dark_override` for scenes, and the theme chosen in Settings; `kit(dark)` maps those tokens
+  onto `rune_kit::Kit`; `paper_sheet` applies 3 px corners, layered drop shadows, and dark-mode
+  top-edge highlights.
 - **Bundled fonts:** `BricolageGrotesque[opsz,wdth,wght].ttf` and `SplineSansMono[wght].ttf` live
   in `assets/fonts/`, are embedded with `include_bytes!`, and are wired through `AppSpec::fonts`
   and `AppSpec::families`.
@@ -245,6 +249,14 @@ approach. Add a pattern when it first appears in the code.
   `FileDialogOptions::filter(...)`, and export uses `Tx::save_file_with_filter` (`SaveFileChoice`
   with `filter_index`) so `.wrenn` and `.m3u8` format selection works across platforms and headless
   tests.
+- **Settings (`crates/wrenn/src/settings.rs`, `ui/settings.rs`):** `Settings` is loaded with the
+  library and saved through `AppIntent` on `wrenn-library`. Pages are `SettingsPage` values listed in
+  `SECTIONS`, built from `setting(..)` rows. `State::small_layout` is a `Cell` the view fills in, so
+  Back and `Esc` know whether the section list is a page of its own.
+- **Toast with a button:** `Toast::custom(id, content)` takes any `El`, which is how the Undo toast is
+  built (`undo_toast` in `ui/mod.rs`). `Toast::new` only takes a message.
+- **Text field that opens with its text selected:** `TextEdit::set_selection(0, len)` in the state,
+  plus `tx.focus(key, true)`. Focusing alone leaves the caret at the end.
 - **Cover dialog (`crates/wrenn/src/ui/cover_dialog.rs`):** a kit `Dialog` over raw decoded pixels.
   `on_key` in `main.rs` handles Enter and leaves all other keys to the dialog while it is open.
 - **Scenes:** `SCENES` in `crates/wrenn/src/main.rs` is a `&[Scene]`, where

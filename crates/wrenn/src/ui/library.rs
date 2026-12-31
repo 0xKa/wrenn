@@ -4,8 +4,8 @@
 use rune::{Cursor, El, Shadow, col, el, row, text};
 use rune_kit::Kit;
 
-use super::{LayoutMode, albums, artists, playlists, queue, tracks};
-use crate::state::{State, Tab, View, format_count};
+use super::{LayoutMode, albums, artists, playlists, queue, settings, tracks};
+use crate::state::{SettingsPage, State, Tab, View, format_count};
 use crate::theme::{self, Tokens};
 
 const TAB_HEIGHT_DESKTOP: f32 = 34.0;
@@ -22,7 +22,8 @@ pub fn sheet(
     sheet_w: f32,
     layer: &mut Vec<El>,
 ) -> El {
-    let active_tab = s.view.tab();
+    // Settings takes the place of the current view, so no tab is active.
+    let active_tab = s.settings_page.is_none().then(|| s.view.tab());
     let narrow = mode == LayoutMode::Narrow;
     let tab_h = if narrow {
         TAB_HEIGHT_NARROW
@@ -33,6 +34,9 @@ pub fn sheet(
     let tab_gap = if narrow { 5.0 } else { 6.0 };
 
     let body = match &s.view {
+        _ if let Some(page) = s.settings_page => {
+            settings::sheet(s, page, k, t, false, sheet_w, layer)
+        }
         View::Songs => tracks::table(s, k, t, show_album, narrow, layer),
         View::Artists => artists::list(s, t),
         View::Artist(name) => col()
@@ -57,7 +61,7 @@ pub fn sheet(
     // Square off the sheet's top-left corner when the leftmost tab (Songs) is active so the
     // tab and sheet read as a single continuous piece of paper.
     let sheet_corners = [
-        if active_tab == Tab::Songs {
+        if active_tab == Some(Tab::Songs) {
             0.0
         } else {
             theme::SHEET_RADIUS
@@ -90,7 +94,7 @@ pub fn sheet(
             tab_h,
             tab_px,
             false,
-            active_tab == Tab::Songs,
+            active_tab == Some(Tab::Songs),
             t,
             |s: &mut State| s.set_tab(Tab::Songs),
         ))
@@ -100,7 +104,7 @@ pub fn sheet(
             tab_h,
             tab_px,
             false,
-            active_tab == Tab::Artists,
+            active_tab == Some(Tab::Artists),
             t,
             |s: &mut State| s.set_tab(Tab::Artists),
         ))
@@ -110,7 +114,7 @@ pub fn sheet(
             tab_h,
             tab_px,
             false,
-            active_tab == Tab::Albums,
+            active_tab == Some(Tab::Albums),
             t,
             |s: &mut State| s.set_tab(Tab::Albums),
         ))
@@ -120,7 +124,7 @@ pub fn sheet(
             tab_h,
             tab_px,
             false,
-            active_tab == Tab::Playlists,
+            active_tab == Some(Tab::Playlists),
             t,
             |s: &mut State| s.set_tab(Tab::Playlists),
         ));
@@ -134,15 +138,39 @@ pub fn sheet(
         .child(tabs_row)
 }
 
+/// Settings on a sheet of its own, for a library that has nothing to show yet.
+pub fn settings_sheet(
+    s: &State,
+    page: SettingsPage,
+    k: &Kit,
+    t: &Tokens,
+    small: bool,
+    sheet_w: f32,
+    layer: &mut Vec<El>,
+) -> El {
+    theme::paper_sheet(
+        col()
+            .key("library-sheet")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .clip_rounded(theme::SHEET_RADIUS)
+            .child(settings::sheet(s, page, k, t, small, sheet_w, layer)),
+        t,
+    )
+}
+
 /// Small-window (< 680 px) bottom sheet with `Up next`, `Songs`, `Albums`, and `Playlists` tabs.
 pub fn small_sheet(s: &State, k: &Kit, t: &Tokens, win_w: f32, layer: &mut Vec<El>) -> El {
-    let show_queue = s.small_show_queue;
-    let active_tab = s.view.tab();
+    let show_queue = s.small_show_queue && s.settings_page.is_none();
+    let active_tab = s.settings_page.is_none().then(|| s.view.tab());
     let sheet_w = (win_w - 32.0).max(320.0);
     let tab_px = if win_w < 405.0 { 9.0 } else { 12.0 };
     let queue_count = queue::upcoming_display_count(s);
 
-    let body = if show_queue {
+    let body = if let Some(page) = s.settings_page {
+        settings::sheet(s, page, k, t, true, sheet_w, layer)
+    } else if show_queue {
         queue::small_list(s, k, t)
     } else {
         match &s.view {
@@ -199,7 +227,7 @@ pub fn small_sheet(s: &State, k: &Kit, t: &Tokens, win_w: f32, layer: &mut Vec<E
             TAB_HEIGHT_SMALL,
             tab_px,
             true,
-            !show_queue && active_tab == Tab::Songs,
+            !show_queue && active_tab == Some(Tab::Songs),
             t,
             |s: &mut State| s.set_tab(Tab::Songs),
         ))
@@ -209,7 +237,7 @@ pub fn small_sheet(s: &State, k: &Kit, t: &Tokens, win_w: f32, layer: &mut Vec<E
             TAB_HEIGHT_SMALL,
             tab_px,
             true,
-            !show_queue && active_tab == Tab::Albums,
+            !show_queue && active_tab == Some(Tab::Albums),
             t,
             |s: &mut State| s.set_tab(Tab::Albums),
         ))
@@ -219,7 +247,7 @@ pub fn small_sheet(s: &State, k: &Kit, t: &Tokens, win_w: f32, layer: &mut Vec<E
             TAB_HEIGHT_SMALL,
             tab_px,
             true,
-            !show_queue && active_tab == Tab::Playlists,
+            !show_queue && active_tab == Some(Tab::Playlists),
             t,
             |s: &mut State| s.set_tab(Tab::Playlists),
         ));
@@ -251,7 +279,10 @@ fn queue_folder_tab(count: usize, tab_px: f32, active: bool, t: &Tokens) -> El {
         .role("tab")
         .label("Up next")
         .cursor(Cursor::Pointer)
-        .on_press(|s: &mut State| s.small_show_queue = true)
+        .on_press(|s: &mut State| {
+            s.close_settings();
+            s.small_show_queue = true;
+        })
         .child(
             text("Up next ·")
                 .font(if active {

@@ -2388,6 +2388,7 @@ version = "0.3.0"
 dependencies = [
  "rune",
  "rune-kit",
+ "rusqlite",
  "serde_json",
  "tempfile",
  "wrenn-audio",
