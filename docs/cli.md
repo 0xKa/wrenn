@@ -135,7 +135,9 @@ wrenn quit
 - `seek <pos>` accepts absolute seconds (`90`), `m:ss` (`1:30`), `h:mm:ss`, or relative offsets
   (`+10`, `-10`, `-1:30`), clamped to the current track's duration.
 - `volume` prints the current volume when given no argument, sets an absolute value (`0`–`100`), or
-  adjusts relatively (`+10` / `-10`, clamped to `0`–`100`).
+  adjusts relatively (`+10` / `-10`, clamped to `0`–`100`). Like the slider in the app, it changes
+  only the current song, unless "Remember volume for each song" is off in Settings or no song is
+  current. Then it changes the volume of every song without its own.
 - `queue` lists the play queue in active playback order with 1-based positions, marking the current
   track (`>`). `queue remove <position>` removes the 1-based position.
 - `open` resolves local paths and `file://` URLs and applies the same opening behavior as launching

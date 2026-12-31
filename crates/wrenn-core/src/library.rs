@@ -85,8 +85,22 @@ ALTER TABLE tracks ADD COLUMN mbid TEXT;
 CREATE INDEX idx_tracks_mbid ON tracks(mbid);
 "#;
 
+/// Keyed by path and not tied to `tracks`, so a song's volume is still there after its folder was
+/// removed and added again, or its drive was unplugged during a scan.
+const MIGRATION_V4: &str = r#"
+CREATE TABLE song_volumes (
+    path TEXT PRIMARY KEY,
+    volume INTEGER NOT NULL
+) WITHOUT ROWID;
+"#;
+
 /// Ordered list of SQLite schema migrations. The 1-based index matches `PRAGMA user_version`.
-const MIGRATIONS: &[&str] = &[MIGRATION_V1, MIGRATION_V2, previous_covers::MIGRATION];
+const MIGRATIONS: &[&str] = &[
+    MIGRATION_V1,
+    MIGRATION_V2,
+    previous_covers::MIGRATION,
+    MIGRATION_V4,
+];
 
 /// Persistent SQLite library holding tracks, albums, covers, playlists, and settings.
 pub struct Library {
@@ -675,6 +689,36 @@ impl Library {
         Ok(())
     }
 
+    /// Returns the volume (`0..=100`) of every song that has its own.
+    pub fn song_volumes(&self) -> Result<HashMap<PathBuf, u8>> {
+        let mut stmt = self.conn.prepare("SELECT path, volume FROM song_volumes")?;
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        })?;
+        let mut volumes = HashMap::new();
+        for row in rows {
+            let (path, volume) = row?;
+            volumes.insert(PathBuf::from(path), volume.clamp(0, 100) as u8);
+        }
+        Ok(volumes)
+    }
+
+    /// Gives the song at `path` its own volume, or takes it away again.
+    pub fn set_song_volume(&mut self, path: &Path, volume: Option<u8>) -> Result<()> {
+        let path = path_to_str(path)?;
+        match volume {
+            Some(volume) => self.conn.execute(
+                "INSERT INTO song_volumes (path, volume) VALUES (?1, ?2)
+                 ON CONFLICT(path) DO UPDATE SET volume = excluded.volume",
+                params![path, volume.min(100)],
+            )?,
+            None => self
+                .conn
+                .execute("DELETE FROM song_volumes WHERE path = ?1", params![path])?,
+        };
+        Ok(())
+    }
+
     /// Returns the configured list of music folders.
     pub fn music_folders(&self) -> Result<Vec<PathBuf>> {
         let Some(raw) = self.get_setting(MUSIC_FOLDERS_KEY)? else {
@@ -1199,12 +1243,32 @@ mod tests {
     #[test]
     fn opens_and_migrates_in_memory() {
         let lib = Library::open_in_memory().unwrap();
-        assert_eq!(lib.schema_version().unwrap(), 3);
+        assert_eq!(lib.schema_version().unwrap(), 4);
         assert!(lib.all_tracks().unwrap().is_empty());
         assert!(lib.albums().unwrap().is_empty());
         assert!(lib.artists().unwrap().is_empty());
         assert!(lib.playlists().unwrap().is_empty());
         assert!(lib.music_folders().unwrap().is_empty());
+    }
+
+    #[test]
+    fn song_volumes_are_set_replaced_and_removed() {
+        let mut lib = Library::open_in_memory().unwrap();
+        assert!(lib.song_volumes().unwrap().is_empty());
+        let (loud, quiet) = (Path::new("/music/loud.flac"), Path::new("/music/quiet.mp3"));
+        lib.set_song_volume(loud, Some(60)).unwrap();
+        lib.set_song_volume(loud, Some(40)).unwrap();
+        lib.set_song_volume(quiet, Some(250)).unwrap();
+        assert_eq!(
+            lib.song_volumes().unwrap(),
+            HashMap::from([(loud.to_owned(), 40), (quiet.to_owned(), 100)])
+        );
+        lib.set_song_volume(loud, None).unwrap();
+        lib.set_song_volume(loud, None).unwrap();
+        assert_eq!(
+            lib.song_volumes().unwrap(),
+            HashMap::from([(quiet.to_owned(), 100)])
+        );
     }
 
     #[test]
@@ -1237,7 +1301,7 @@ mod tests {
         }
 
         let mut lib = Library::open(&db_path).unwrap();
-        assert_eq!(lib.schema_version().unwrap(), 3);
+        assert_eq!(lib.schema_version().unwrap(), 4);
         let tracks = lib.all_tracks().unwrap();
         assert_eq!(tracks.len(), 1);
         assert_eq!(tracks[0].title, "Paper Boats");
@@ -1267,7 +1331,7 @@ mod tests {
             err,
             Error::UnsupportedSchemaVersion {
                 found: 999,
-                supported: 3
+                supported: 4
             }
         ));
     }

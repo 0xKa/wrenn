@@ -8,8 +8,8 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Duration;
 
 use rune::{
-    ColorScheme, FileDialogOptions, Image, ImageCache, ImageLimits, Pixels, PointerPress, TextEdit,
-    Tx, Waker, WindowGeometry,
+    ColorScheme, FileDialogOptions, Image, ImageCache, ImageLimits, Phase, Pixels, PointerPress,
+    TextEdit, Tx, Waker, WindowGeometry,
 };
 use rune_kit::{SortDir, SortableState, TableState};
 use wrenn_audio::{Player, PlayerEvent};
@@ -35,6 +35,7 @@ use crate::demo;
 use crate::paths::{dropped_paths_to_folders, short_folder_label, tilde_path};
 use crate::persistence::PersistedPlayback;
 use crate::settings::{SettingChange, Settings, Theme, parse_days};
+use crate::volume::{DEFAULT_VOLUME, Volumes};
 use crate::window::{WindowMemory, WindowState};
 use crate::worker::{
     BackendConfig, BackendHandles, BgEvent, LibraryCommand, LibrarySnapshot, LoadedCover,
@@ -57,6 +58,9 @@ const COVER_LIMITS: ImageLimits = ImageLimits::new()
 
 /// Debounce window before persisting playback state changes to SQLite.
 const PERSIST_DEBOUNCE_SECS: f64 = 0.5;
+
+/// How much of a song has to play before a new level is heard: mpv's audio buffer and a margin.
+const LEVEL_HEARD_AFTER_MS: u64 = 500;
 
 /// Auto-dismiss durations for non-error and error toasts.
 const TOAST_INFO_SECS: f64 = 3.5;
@@ -107,6 +111,7 @@ pub enum SettingsPage {
     /// have the list at the side and show Appearance here.
     Index,
     Appearance,
+    Playback,
     Covers,
     SavedCovers,
     About,
@@ -119,8 +124,11 @@ pub enum PlayerCommand {
         path: PathBuf,
         start_paused: bool,
         generation: u64,
+        level: u8,
     },
-    SetNext(Option<PathBuf>),
+    /// The next song and its level.
+    SetNext(Option<(PathBuf, u8)>),
+    SetLevel(PathBuf, u8),
     Play,
     Pause,
     Stop,
@@ -196,6 +204,10 @@ pub enum AppIntent {
     DeletePreviousCover(PreviousCoverId),
     DeleteAllPreviousCovers,
     SaveSetting(SettingChange),
+    SaveSongVolume {
+        path: PathBuf,
+        volume: Option<u8>,
+    },
 }
 
 /// The open cover dialog.
@@ -370,8 +382,18 @@ pub struct State {
     /// Monotonic generation counter bumped on every `Load` and `Stop` to discard stale events
     /// emitted by superseded loads in the player backend.
     pub playback_gen: u64,
+    /// What the slider shows: the current song's volume, or that of all songs.
     pub volume: u8,
     pub muted: bool,
+    pub volumes: Volumes,
+    /// Whether the slider is being dragged. A drag ends when the song does, so what is left of it
+    /// doesn't change the next song.
+    volume_drag: bool,
+    /// The level the player was last given for the next song.
+    next_level: Option<u8>,
+    /// Where the song was when volumes per song were turned on, until its level is heard and the
+    /// output can go up to 100. Going up first would be a burst of noise.
+    raise_output_from: Option<u64>,
     pub seek_preview: Option<f32>,
 
     // Outboxes for audio playback and host intents
@@ -540,7 +562,11 @@ impl State {
             playing: false,
             loaded_in_player: false,
             playback_gen: 0,
-            volume: 75,
+            volume: DEFAULT_VOLUME,
+            volumes: Volumes::default(),
+            volume_drag: false,
+            next_level: None,
+            raise_output_from: None,
             muted: false,
             seek_preview: None,
             pending: Vec::new(),
@@ -820,8 +846,10 @@ impl State {
         snapshot: LibrarySnapshot,
         persisted: PersistedPlayback,
         settings: Settings,
+        song_volumes: HashMap<PathBuf, u8>,
     ) {
         self.loading = false;
+        self.volumes.load(song_volumes);
         self.music_folders = snapshot.folders;
         self.set_previous_covers(snapshot.previous_covers);
         self.apply_settings(settings);
@@ -1102,7 +1130,7 @@ impl State {
             queue: self.queue.items().to_vec(),
             current_index: self.queue.current_index(),
             position_ms: self.position_ms,
-            volume: self.volume,
+            volume: self.volumes.base(),
             muted: self.muted,
             shuffle: self.queue.is_shuffled(),
             repeat: self.queue.repeat(),
@@ -1118,10 +1146,12 @@ impl State {
 
     fn restore_playback_inner(&mut self, pb: PersistedPlayback, load_queue: bool) {
         self.consecutive_errors = 0;
-        self.volume = pb.volume.min(100);
+        self.volumes.restore_base(pb.volume.min(100));
+        self.volume = self.volumes.base();
         self.muted = pb.muted;
         if self.player.is_some() {
-            self.pending.push(PlayerCommand::SetVolume(self.volume));
+            self.pending
+                .push(PlayerCommand::SetVolume(self.output_volume()));
             self.pending.push(PlayerCommand::SetMuted(self.muted));
         }
 
@@ -1162,6 +1192,7 @@ impl State {
         self.queue_version = self.queue_version.wrapping_add(1);
 
         self.current_track = self.queue.current();
+        self.enter_song();
         self.playing = false;
         self.seek_preview = None;
         self.media_position_dirty = true;
@@ -1180,10 +1211,12 @@ impl State {
             self.playback_gen = self.playback_gen.wrapping_add(1);
             let generation = self.playback_gen;
             self.loaded_in_player = true;
+            let level = self.level_of(&path);
             self.pending.push(PlayerCommand::Load {
                 path,
                 start_paused: true,
                 generation,
+                level,
             });
             self.push_set_next();
         } else {
@@ -1812,16 +1845,19 @@ impl State {
         if !self.loaded_in_player {
             return;
         }
-        let next_path = self
-            .queue
-            .peek_next()
-            .and_then(|id| self.track(id))
-            .map(|t| t.path.clone());
-        self.pending.push(PlayerCommand::SetNext(next_path));
+        let next = self.next_with_level();
+        self.next_level = next.as_ref().map(|(_, level)| *level);
+        self.pending.push(PlayerCommand::SetNext(next));
+    }
+
+    fn next_with_level(&self) -> Option<(PathBuf, u8)> {
+        let path = &self.track(self.queue.peek_next()?)?.path;
+        Some((path.clone(), self.level_of(path)))
     }
 
     fn load_current(&mut self, start_paused: bool) {
         self.current_track = self.queue.current();
+        self.enter_song();
         self.position_ms = 0;
         self.seek_preview = None;
         self.pending_restore_seek = None;
@@ -1834,11 +1870,14 @@ impl State {
             self.duration_ms = dur;
             self.playing = !start_paused;
             self.loaded_in_player = true;
+            let level = self.level_of(&path);
             self.pending.push(PlayerCommand::Load {
                 path,
                 start_paused,
                 generation,
+                level,
             });
+            self.raise_output();
             self.push_set_next();
         } else {
             self.duration_ms = 0;
@@ -2447,6 +2486,7 @@ impl State {
     /// Stops playback and clears the active track while keeping the queue items intact.
     pub fn stop_playback(&mut self) {
         self.current_track = None;
+        self.enter_song();
         self.playing = false;
         self.loaded_in_player = false;
         self.position_ms = 0;
@@ -2641,16 +2681,142 @@ impl State {
         }
     }
 
-    /// Sets volume (`0..=100`) and unmutes when raising volume above zero.
+    /// Sets volume (`0..=100`) and unmutes when raising volume above zero. It is the current song's,
+    /// unless all songs share one or none is playing.
     pub fn set_volume(&mut self, vol: u8) {
         let clamped = vol.min(100);
         self.volume = clamped;
         if clamped > 0 && self.muted {
             self.muted = false;
             self.pending.push(PlayerCommand::SetMuted(false));
+            self.mark_persist_dirty();
         }
-        self.pending.push(PlayerCommand::SetVolume(clamped));
-        self.mark_persist_dirty();
+        if self.settings.song_volumes
+            && let Some(path) = self.current_path()
+        {
+            self.volumes.adjust(&path, clamped);
+            self.push_level(path, clamped);
+            return;
+        }
+        self.volumes.set_base(clamped);
+        self.pending
+            .push(PlayerCommand::SetVolume(self.output_volume()));
+    }
+
+    /// The volume slider is being dragged.
+    pub fn drag_volume(&mut self, vol: u8, phase: Phase) {
+        if phase == Phase::Down {
+            self.volume_drag = true;
+        }
+        if self.volume_drag {
+            self.set_volume(vol);
+        }
+        if phase == Phase::Up {
+            self.volume_drag = false;
+        }
+    }
+
+    /// Sets the volume of the songs that weren't given their own.
+    pub fn set_base_volume(&mut self, vol: u8) {
+        // All of them silent would seem broken.
+        let vol = vol.clamp(1, 100);
+        self.volumes.set_base(vol);
+        match self.current_path() {
+            Some(path) if self.volumes.has_own(&path) => {}
+            Some(path) => {
+                self.volume = vol;
+                self.push_level(path, vol);
+            }
+            None => self.volume = vol,
+        }
+    }
+
+    /// Turns volumes per song on or off. Those already given are kept.
+    pub fn set_song_volumes(&mut self, on: bool) {
+        if self.settings.song_volumes == on {
+            return;
+        }
+        self.settle_volumes();
+        self.change_setting(SettingChange::SongVolumes(on));
+        self.enter_song();
+        self.raise_output_from = None;
+        let volume = PlayerCommand::SetVolume(self.output_volume());
+        let current = self.current_path().filter(|_| self.loaded_in_player);
+        if let Some(path) = current {
+            // The output changes at once and the level a moment later, so whichever is quieter goes
+            // first.
+            let level = self.level_of(&path);
+            if on {
+                self.raise_output_from = Some(self.position_ms);
+            } else {
+                self.pending.push(volume);
+            }
+            self.push_level(path, level);
+            self.push_set_next();
+        } else {
+            self.pending.push(volume);
+        }
+    }
+
+    fn current_path(&self) -> Option<PathBuf> {
+        Some(self.track(self.current_track?)?.path.clone())
+    }
+
+    /// The volume built into a song's audio. The output has all of it when all songs share one.
+    fn level_of(&self, path: &Path) -> u8 {
+        if self.settings.song_volumes {
+            self.volumes.of(path)
+        } else {
+            100
+        }
+    }
+
+    fn output_volume(&self) -> u8 {
+        if self.settings.song_volumes {
+            100
+        } else {
+            self.volumes.base()
+        }
+    }
+
+    fn push_level(&mut self, path: PathBuf, level: u8) {
+        if self.loaded_in_player {
+            self.pending.push(PlayerCommand::SetLevel(path, level));
+        }
+    }
+
+    fn raise_output(&mut self) {
+        if self.raise_output_from.take().is_some() {
+            self.pending
+                .push(PlayerCommand::SetVolume(self.output_volume()));
+        }
+    }
+
+    /// Shows the volume of the song that is current now, and settles that of the last one. Runs
+    /// whenever [`Self::current_track`] changes.
+    fn enter_song(&mut self) {
+        self.settle_volumes();
+        self.volume = self.volumes.base();
+        if self.settings.song_volumes {
+            self.volume_drag = false;
+            if let Some(path) = self.current_path() {
+                self.volume = self.volumes.of(&path);
+            }
+        }
+    }
+
+    /// Saves the volume the user has chosen, if it's a new one.
+    fn settle_volumes(&mut self) {
+        let Some(settled) = self.volumes.settle() else {
+            return;
+        };
+        if let Some((path, volume)) = settled.song {
+            self.intents
+                .push(AppIntent::SaveSongVolume { path, volume });
+        }
+        if settled.base_changed {
+            self.mark_persist_dirty();
+        }
     }
 
     /// Toggles mute state.
@@ -2788,6 +2954,11 @@ impl State {
                 true
             }
             PlayerEvent::Position { position_ms, .. } => {
+                if let Some(from) = self.raise_output_from
+                    && position_ms.abs_diff(from) >= LEVEL_HEARD_AFTER_MS
+                {
+                    self.raise_output();
+                }
                 if self.seek_preview.is_some() {
                     return false;
                 }
@@ -2819,6 +2990,15 @@ impl State {
                 if expected_next_matches {
                     self.queue.next();
                     self.current_track = self.queue.current();
+                    self.enter_song();
+                    self.raise_output();
+                    // It was changed too shortly before for the player to preload it again.
+                    if let Some(path) = self.current_path()
+                        && self.next_level != Some(self.level_of(&path))
+                    {
+                        let level = self.level_of(&path);
+                        self.push_level(path, level);
+                    }
                     self.position_ms = 0;
                     self.seek_preview = None;
                     self.pending_restore_seek = None;
@@ -2878,6 +3058,7 @@ impl State {
 
                 if failed_was_next && self.queue.next().is_some() {
                     self.current_track = self.queue.current();
+                    self.enter_song();
                     if let Some(dur) = self
                         .current_track
                         .and_then(|id| self.track(id))
@@ -2897,9 +3078,14 @@ impl State {
                 true
             }
             PlayerEvent::Volume(vol) => {
+                // Only the output's volume. A song's own isn't in it.
+                if self.settings.song_volumes {
+                    return false;
+                }
                 let clamped = vol.min(100);
                 let changed = self.volume != clamped;
                 self.volume = clamped;
+                self.volumes.restore_base(clamped);
                 changed
             }
             PlayerEvent::Muted(muted) => {
@@ -2938,6 +3124,7 @@ impl State {
             return;
         }
         if self.player.is_none() {
+            let output_volume = self.output_volume();
             if !self.pending.is_empty()
                 && let Some(backend) = self.backend.as_mut()
             {
@@ -2948,7 +3135,7 @@ impl State {
                     )
                 });
                 if needs_audio {
-                    backend.ensure_audio_started(self.volume);
+                    backend.ensure_audio_started(output_volume);
                 }
             }
             return;
@@ -2963,8 +3150,12 @@ impl State {
                     path,
                     start_paused,
                     generation,
-                } => player.load(&path, start_paused, generation),
-                PlayerCommand::SetNext(path) => player.set_next(path.as_deref()),
+                    level,
+                } => player.load(&path, start_paused, generation, level),
+                PlayerCommand::SetNext(next) => {
+                    player.set_next(next.as_ref().map(|(path, level)| (path.as_path(), *level)));
+                }
+                PlayerCommand::SetLevel(path, level) => player.set_level(&path, level),
                 PlayerCommand::Play => player.play(),
                 PlayerCommand::Pause => player.pause(),
                 PlayerCommand::Stop => player.stop(),
@@ -3154,8 +3345,9 @@ impl State {
                     snapshot,
                     persisted,
                     settings,
+                    song_volumes,
                 } => {
-                    self.apply_library_loaded(snapshot, persisted, settings);
+                    self.apply_library_loaded(snapshot, persisted, settings, song_volumes);
                     changed = true;
                 }
                 BgEvent::LibraryError(msg) => {
@@ -3316,7 +3508,8 @@ impl State {
                     changed = true;
                 }
                 BgEvent::PlayerReady(player) => {
-                    player.set_volume(self.volume);
+                    player.set_volume(self.output_volume());
+                    self.raise_output_from = None;
                     if self.muted {
                         player.set_muted(true);
                     }
@@ -3347,6 +3540,20 @@ impl State {
                     }
                 }
             }
+        }
+
+        // Volumes the user has stopped changing. Before the intents and player commands, which it adds
+        // to.
+        match self.volumes.settles_in(now_s, PERSIST_DEBOUNCE_SECS) {
+            Some(0.0) => {
+                self.settle_volumes();
+                // The next song may be this one again, or follow the volume of the others.
+                if self.next_with_level().map(|(_, level)| level) != self.next_level {
+                    self.push_set_next();
+                }
+            }
+            Some(wait) => tx.wake_after(Duration::from_secs_f64(wait.max(0.01))),
+            None => {}
         }
 
         // 2. Drain UI intents (folder picker, add/remove folders, rescan).
@@ -3589,6 +3796,13 @@ impl State {
                         let _ = backend.lib_tx.send(LibraryCommand::SaveSetting(change));
                     }
                 }
+                AppIntent::SaveSongVolume { path, volume } => {
+                    if let Some(backend) = &self.backend {
+                        let _ = backend
+                            .lib_tx
+                            .send(LibraryCommand::SaveSongVolume { path, volume });
+                    }
+                }
             }
         }
 
@@ -3678,6 +3892,7 @@ impl State {
     pub fn flush_on_quit(&mut self) {
         self.commit_custom_days();
         self.save_window();
+        self.settle_volumes();
         let remaining_intents = self.drain_intents();
         if let Some(backend) = self.backend.take() {
             for intent in remaining_intents {
@@ -3774,6 +3989,11 @@ impl State {
                     }
                     AppIntent::SaveSetting(change) => {
                         let _ = backend.lib_tx.send(LibraryCommand::SaveSetting(change));
+                    }
+                    AppIntent::SaveSongVolume { path, volume } => {
+                        let _ = backend
+                            .lib_tx
+                            .send(LibraryCommand::SaveSongVolume { path, volume });
                     }
                     AppIntent::AddFolderRequested
                     | AppIntent::PickCover(_)

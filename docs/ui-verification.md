@@ -89,6 +89,7 @@ Current scenes in `SCENES`:
 | `song-menu-restore` | Song context menu with "Restore previous cover…" (follows `--theme`) |
 | `settings` | Settings, on Appearance (follows `--theme`) |
 | `settings-light` | `settings` in the light theme |
+| `settings-playback` | Settings, on Playback (follows `--theme`) |
 | `settings-covers` | Settings, on Covers, with a custom number of days (follows `--theme`) |
 | `settings-saved` | The list of saved covers, one of a song that is gone (follows `--theme`) |
 | `settings-delete-all` | Saved covers with the Delete all confirmation open (follows `--theme`) |
@@ -97,6 +98,7 @@ Current scenes in `SCENES`:
 | `narrow-settings-covers` | `settings-covers` in a narrow window (`900×600`) (follows `--theme`) |
 | `narrow-settings-saved` | `settings-saved` in a narrow window (`900×600`) (follows `--theme`) |
 | `small-settings` | The section list as a page, in a small window (`420×620`) (follows `--theme`) |
+| `small-settings-playback` | Settings, on Playback, in a small window in the light theme |
 | `small-settings-covers` | `settings-covers` in a small window (follows `--theme`) |
 | `small-settings-covers-light` | Settings, on Covers, in a small window in the light theme |
 | `small-settings-saved` | `settings-saved` in a small window (follows `--theme`) |

@@ -78,7 +78,7 @@ fn load_plays_to_ended_with_sane_duration() {
     let flac = core_fixture("tagged/01-sunrise.flac");
     assert!(flac.exists(), "fixture missing: {}", flac.display());
 
-    player.load(&flac, true, 1);
+    player.load(&flac, true, 1, 100);
     let loaded_events = wait_for(&rx, TIMEOUT, |ev| {
         matches!(ev, PlayerEvent::Paused { generation: 1 })
     });
@@ -125,7 +125,7 @@ fn load_plays_to_ended_with_sane_duration() {
     // 2. Direct unpaused load on a 3 s fixture (ample headroom against scheduling stalls),
     //    seeking near the end once Playing arrives so the test stays fast.
     let tone = audio_fixture("tone-3s.ogg");
-    player.load(&tone, false, 2);
+    player.load(&tone, false, 2, 100);
     let start_events = wait_for(&rx, TIMEOUT, |ev| {
         matches!(ev, PlayerEvent::Playing { generation: 2 })
     });
@@ -174,8 +174,8 @@ fn set_next_advances_gaplessly_then_ends() {
     let track_b = audio_fixture("tone-3s.ogg");
     let track_c = core_fixture("untagged/plain-tone.wav");
 
-    player.load(&track_a, false, 1);
-    player.set_next(Some(&track_b));
+    player.load(&track_a, false, 1, 100);
+    player.set_next(Some((&track_b, 100)));
 
     let first_leg = wait_for(&rx, TIMEOUT, |ev| {
         matches!(
@@ -191,7 +191,7 @@ fn set_next_advances_gaplessly_then_ends() {
     );
 
     // Queue a third track once mpv advances to track B.
-    player.set_next(Some(&track_c));
+    player.set_next(Some((&track_c, 100)));
 
     let rest = wait_for(&rx, TIMEOUT, |ev| {
         matches!(ev, PlayerEvent::Ended { generation: 1 })
@@ -224,8 +224,8 @@ fn set_next_can_repeat_same_file_gaplessly() {
     let (player, rx) = headless_player();
     let track = core_fixture("untagged/plain-tone.wav");
 
-    player.load(&track, false, 1);
-    player.set_next(Some(&track));
+    player.load(&track, false, 1, 100);
+    player.set_next(Some((&track, 100)));
 
     let events = wait_for(&rx, TIMEOUT, |ev| {
         matches!(ev, PlayerEvent::Ended { generation: 1 })
@@ -255,12 +255,12 @@ fn set_next_none_clears_preloaded_track() {
     let track_a = audio_fixture("tone-3s.ogg");
     let track_b = core_fixture("untagged/plain-tone.wav");
 
-    player.load(&track_a, false, 1);
+    player.load(&track_a, false, 1, 100);
     wait_for(&rx, TIMEOUT, |ev| {
         matches!(ev, PlayerEvent::Playing { generation: 1 })
     });
 
-    player.set_next(Some(&track_b));
+    player.set_next(Some((&track_b, 100)));
     player.set_next(None);
     // Seek near the end so the test finishes quickly.
     player.seek(2_750);
@@ -283,13 +283,13 @@ fn set_next_replaces_previous_next_track() {
     let track_b = core_fixture("tagged/02-cafe.mp3");
     let track_c = core_fixture("untagged/plain-tone.wav");
 
-    player.load(&track_a, false, 1);
+    player.load(&track_a, false, 1, 100);
     wait_for(&rx, TIMEOUT, |ev| {
         matches!(ev, PlayerEvent::Playing { generation: 1 })
     });
 
-    player.set_next(Some(&track_b));
-    player.set_next(Some(&track_c));
+    player.set_next(Some((&track_b, 100)));
+    player.set_next(Some((&track_c, 100)));
     player.seek(2_750);
 
     let events = wait_for(&rx, TIMEOUT, |ev| {
@@ -318,14 +318,14 @@ fn load_replaces_active_track_and_preloaded_next() {
     let track_b = core_fixture("untagged/plain-tone.wav");
     let track_c = core_fixture("tagged/02-cafe.mp3");
 
-    player.load(&track_a, false, 1);
+    player.load(&track_a, false, 1, 100);
     wait_for(&rx, TIMEOUT, |ev| {
         matches!(ev, PlayerEvent::Playing { generation: 1 })
     });
-    player.set_next(Some(&track_c));
+    player.set_next(Some((&track_c, 100)));
 
     // Loading track B must interrupt A and discard preloaded C without emitting Ended for A.
-    player.load(&track_b, false, 2);
+    player.load(&track_b, false, 2, 100);
     let events = wait_for(&rx, TIMEOUT, |ev| {
         matches!(ev, PlayerEvent::Ended { generation: 2 })
     });
@@ -350,8 +350,8 @@ fn corrupt_preloaded_next_emits_error_without_track_advanced() {
     let valid = core_fixture("untagged/plain-tone.wav");
     let corrupt = core_fixture("broken/corrupt.mp3");
 
-    player.load(&valid, false, 1);
-    player.set_next(Some(&corrupt));
+    player.load(&valid, false, 1, 100);
+    player.set_next(Some((&corrupt, 100)));
 
     let events = wait_for(&rx, TIMEOUT, |ev| {
         matches!(ev, PlayerEvent::Error { generation: 1, .. })
@@ -376,7 +376,7 @@ fn corrupt_preloaded_next_emits_error_without_track_advanced() {
     );
 
     // Player stays usable after a preloaded next track fails.
-    player.load(&valid, false, 2);
+    player.load(&valid, false, 2, 100);
     wait_for(&rx, TIMEOUT, |ev| {
         matches!(ev, PlayerEvent::Ended { generation: 2 })
     });
@@ -388,8 +388,8 @@ fn failing_load_with_set_next_does_not_auto_advance() {
     let corrupt = core_fixture("broken/corrupt.mp3");
     let valid = core_fixture("untagged/plain-tone.wav");
 
-    player.load(&corrupt, false, 1);
-    player.set_next(Some(&valid));
+    player.load(&corrupt, false, 1, 100);
+    player.set_next(Some((&valid, 100)));
 
     let events = wait_for(&rx, TIMEOUT, |ev| {
         matches!(ev, PlayerEvent::Error { generation: 1, .. })
@@ -423,7 +423,7 @@ fn failing_load_with_set_next_does_not_auto_advance() {
     );
 
     // Caller explicitly loads `valid` under a new generation and it plays cleanly.
-    player.load(&valid, false, 2);
+    player.load(&valid, false, 2, 100);
     let recovery = wait_for(&rx, TIMEOUT, |ev| {
         matches!(ev, PlayerEvent::Ended { generation: 2 })
     });
@@ -442,7 +442,7 @@ fn seek_before_file_loaded_is_applied_without_error() {
     let tone = audio_fixture("tone-3s.ogg");
 
     // Issue Load + Seek back-to-back before FileLoaded can arrive (paused).
-    player.load(&tone, true, 1);
+    player.load(&tone, true, 1, 100);
     player.seek(1_500);
 
     let events = wait_for(&rx, TIMEOUT, |ev| {
@@ -468,7 +468,7 @@ fn seek_before_file_loaded_is_applied_without_error() {
     );
 
     // Also test unpaused Load + immediate Seek near end -> finishes quickly without Error.
-    player.load(&tone, false, 2);
+    player.load(&tone, false, 2, 100);
     player.seek(2_600);
     let play_events = wait_for(&rx, TIMEOUT, |ev| {
         matches!(ev, PlayerEvent::Ended { generation: 2 })
@@ -488,8 +488,8 @@ fn back_to_back_loads_fence_events_to_latest_generation() {
     let valid = core_fixture("untagged/plain-tone.wav");
 
     // Load a corrupt file (gen 1) and immediately supersede it with a valid file (gen 2).
-    player.load(&corrupt, false, 1);
-    player.load(&valid, false, 2);
+    player.load(&corrupt, false, 1, 100);
+    player.load(&valid, false, 2, 100);
 
     let events = wait_for(&rx, TIMEOUT, |ev| {
         matches!(ev, PlayerEvent::Ended { generation: 2 })
@@ -516,7 +516,7 @@ fn seek_emits_position_near_target_playing_and_paused() {
     assert!(tone.exists(), "fixture missing: {}", tone.display());
 
     // Start paused so we can test paused seek first.
-    player.load(&tone, true, 1);
+    player.load(&tone, true, 1, 100);
     let loaded_events = wait_for(&rx, TIMEOUT, |ev| {
         matches!(ev, PlayerEvent::Paused { generation: 1 })
     });
@@ -574,7 +574,7 @@ fn pause_resume_toggle_and_stop() {
     let (player, rx) = headless_player();
     let tone = audio_fixture("tone-3s.ogg");
 
-    player.load(&tone, false, 1);
+    player.load(&tone, false, 1, 100);
     wait_for(&rx, TIMEOUT, |ev| {
         matches!(ev, PlayerEvent::Playing { generation: 1 })
     });
@@ -609,7 +609,7 @@ fn pause_resume_toggle_and_stop() {
     player.stop();
     // Stop must not emit Ended; verify player stays usable afterwards.
     let short = core_fixture("untagged/plain-tone.wav");
-    player.load(&short, false, 2);
+    player.load(&short, false, 2, 100);
     let events = wait_for(&rx, TIMEOUT, |ev| {
         matches!(ev, PlayerEvent::Ended { generation: 2 })
     });
@@ -645,7 +645,7 @@ fn position_updates_are_throttled_while_playing() {
     let (player, rx) = headless_player();
     let tone = audio_fixture("tone-3s.ogg");
 
-    player.load(&tone, false, 1);
+    player.load(&tone, false, 1, 100);
     wait_for(&rx, TIMEOUT, |ev| {
         matches!(ev, PlayerEvent::Playing { generation: 1 })
     });
@@ -687,7 +687,7 @@ fn missing_and_corrupt_files_emit_error_and_player_recovers() {
     let corrupt = core_fixture("broken/corrupt.mp3");
     let valid = core_fixture("untagged/plain-tone.wav");
 
-    player.load(missing, false, 1);
+    player.load(missing, false, 1, 100);
     let missing_events = wait_for(&rx, TIMEOUT, |ev| {
         matches!(ev, PlayerEvent::Error { generation: 1, .. })
     });
@@ -710,7 +710,7 @@ fn missing_and_corrupt_files_emit_error_and_player_recovers() {
         "missing file must not emit Ended: {missing_events:#?}"
     );
 
-    player.load(&corrupt, false, 2);
+    player.load(&corrupt, false, 2, 100);
     let corrupt_events = wait_for(&rx, TIMEOUT, |ev| {
         matches!(ev, PlayerEvent::Error { generation: 2, .. })
     });
@@ -728,7 +728,7 @@ fn missing_and_corrupt_files_emit_error_and_player_recovers() {
     );
 
     // Player must not get stuck; loading a valid file afterwards must play to Ended.
-    player.load(&valid, false, 3);
+    player.load(&valid, false, 3, 100);
     let recovery = wait_for(&rx, TIMEOUT, |ev| {
         matches!(ev, PlayerEvent::Ended { generation: 3 })
     });
@@ -758,7 +758,7 @@ fn drop_shuts_down_cleanly_while_playing_and_idle() {
     {
         let (player, rx) = headless_player();
         let tone = audio_fixture("tone-3s.ogg");
-        player.load(&tone, false, 1);
+        player.load(&tone, false, 1, 100);
         wait_for(&rx, TIMEOUT, |ev| {
             matches!(ev, PlayerEvent::Playing { generation: 1 })
         });

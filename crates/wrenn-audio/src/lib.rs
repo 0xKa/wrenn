@@ -119,10 +119,19 @@ pub trait Player: Send {
     ///
     /// When `start_paused` is `true`, the track loads in the paused state without starting audio
     /// output until [`Player::play`] or [`Player::toggle`] is called.
-    fn load(&self, path: &Path, start_paused: bool, generation: u64);
+    ///
+    /// `level` (`0..=100`) is this track's own volume, on top of [`Player::set_volume`]. It belongs
+    /// to the track's audio, so it never leaks into the track before or after it.
+    fn load(&self, path: &Path, start_paused: bool, generation: u64, level: u8);
 
-    /// Sets or clears the next track to preload for gapless playback after the current track.
-    fn set_next(&self, path: Option<&Path>);
+    /// Sets or clears the next track to preload for gapless playback after the current track, with
+    /// its level (see [`Player::load`]).
+    fn set_next(&self, next: Option<(&Path, u8)>);
+
+    /// Changes the level of the track at `path`, if it is the current one. Playback may have moved on
+    /// to the next track before the caller heard of it, and that one has its own level. Audio that is already buffered keeps the old one, so
+    /// it is heard about 0.2 s later.
+    fn set_level(&self, path: &Path, level: u8);
 
     /// Resumes playback if paused.
     fn play(&self);
@@ -139,7 +148,8 @@ pub trait Player: Send {
     /// Seeks to an absolute position in milliseconds within the current track.
     fn seek(&self, position_ms: u64);
 
-    /// Sets the playback volume (`0..=100`; values above `100` are clamped to `100`).
+    /// Sets the volume of the whole output (`0..=100`; values above `100` are clamped to `100`).
+    /// It is heard at once, also in what is left of a previous track.
     fn set_volume(&self, volume: u8);
 
     /// Sets whether audio output is muted.

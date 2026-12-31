@@ -10,13 +10,14 @@ audio, or platform dependencies.
 `Library::open(path)` and `Library::open_in_memory()` open SQLite with `foreign_keys = ON`,
 `journal_mode = WAL`, `synchronous = NORMAL`, and `busy_timeout = 5000`.
 
-Schema migrations live in `MIGRATIONS` and are tracked via `PRAGMA user_version` (currently `3`).
+Schema migrations live in `MIGRATIONS` and are tracked via `PRAGMA user_version` (currently `4`).
 Opening a database whose `user_version` is newer than this build returns
 `Error::UnsupportedSchemaVersion`.
 
 - **v1:** initial schema (`covers`, `albums`, `tracks`, `playlists`, `playlist_entries`, `settings`).
 - **v2:** adds nullable `mbid TEXT` (MusicBrainz recording ID) and `idx_tracks_mbid` to `tracks`.
 - **v3:** adds `previous_covers` and `previous_cover_pictures`.
+- **v4:** adds `song_volumes`.
 
 Tables:
 
@@ -27,8 +28,9 @@ Tables:
 | `tracks` | Indexed audio files keyed by `UNIQUE(path)` with a foreign key to `albums(id)`, optional `covers(id)`, and optional `mbid` (MusicBrainz recording ID). Upserts use `ON CONFLICT(path) DO UPDATE` so `TrackId` stays stable across rescans. |
 | `playlists` | Playlist headers (`id`, `name`, `created_at`, `updated_at`). |
 | `playlist_entries` | Ordered entries (`(playlist_id, position)`). Stores a nullable `track_id` (`ON DELETE SET NULL`) plus a metadata snapshot (`path`, `title`, `artist`, `album`, `duration_ms`) so entries remain readable if their file disappears. `Library::commit_scan` (and `upsert_covers_and_tracks`) automatically relink `track_id IS NULL` entries *after* both upserts and missing-file removals in the same transaction using Wrenn's conservative playlist matcher (exact path, configured-folder relative path, MBID captured from removed tracks, conservative ≥2-component suffix without metadata contradiction, and normalized artist + title within ±2 s with album tie-breaking). |
-| `settings` | Key/value strings. `music_folders` stores the configured root directories as a `serde_json` string array, `previous_cover_days` how long previous covers are kept, `theme` the app's theme, and `window` the window's normal size in logical points and whether it was maximized (`1280x800 maximized`). |
+| `settings` | Key/value strings. `music_folders` stores the configured root directories as a `serde_json` string array, `previous_cover_days` how long previous covers are kept, `theme` the app's theme, `song_volumes` whether each song has its own volume (`on` or `off`), and `window` the window's normal size in logical points and whether it was maximized (`1280x800 maximized`). |
 | `previous_covers` | How to undo the last cover change of a song, one row per `path`. `id` is never reused, so an Undo for one change can't undo a later one. See "Previous covers". |
+| `song_volumes` | The volume of each song the user gave its own (`path TEXT PRIMARY KEY`, `volume` 1 to 100). Songs without a row play at the volume stored with the playback state. Rows are kept when a song leaves the library, and don't follow a file that is moved or renamed. |
 | `previous_cover_pictures` | The pictures of each `previous_covers` row to put back, and those to take out, when restoring. |
 
 `Library::peek(path, read)` reads settings read-only, without creating or upgrading the database. The

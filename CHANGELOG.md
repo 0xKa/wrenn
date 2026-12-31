@@ -7,6 +7,11 @@ and Removed. See docs/releasing.md.
 ## Unreleased
 
 - Wrenn reopens at the size you left it, and maximized if it was maximized.
+- Wrenn remembers the volume of each song. The volume slider now changes only the song that is
+  playing, and that song plays at the same volume every time. All other songs play at "Volume for
+  other songs", under Playback in Settings, which starts at the volume you have now. To have one volume
+  for all songs again, turn off "Remember volume for each song" there.
+- Once this version has opened your library, Wrenn 1.0.0 can't open it anymore.
 
 ## 1.0.0 - 2026-12-31
 

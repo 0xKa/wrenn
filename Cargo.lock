@@ -2402,6 +2402,7 @@ name = "wrenn-audio"
 version = "1.0.0"
 dependencies = [
  "libmpv2",
+ "tempfile",
  "thiserror",
 ]
 

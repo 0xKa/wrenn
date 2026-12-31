@@ -5,11 +5,14 @@
 
 use std::borrow::Cow;
 
-use rune::{Cursor, El, GrowthSpec, Key, KeyEvent, ScrollSpec, Tx, col, el, icon, row, text};
+use rune::{
+    Align, Cursor, El, GrowthSpec, Key, KeyEvent, ScrollSpec, Tx, col, el, icon, row, text,
+};
 use rune_kit::{Kit, Placement, Popover, SegmentedControl, TextInput};
 use wrenn_core::{MAX_PREVIOUS_COVER_DAYS, unix_now};
 
 use super::cover::cover;
+use super::now_playing::volume_slider;
 use crate::icons;
 use crate::paths::tilde_path;
 use crate::settings::{Theme, parse_days};
@@ -24,6 +27,7 @@ const SECTIONS: &[(SettingsPage, &str, &str)] = &[
         "settings-nav-appearance",
         "Appearance",
     ),
+    (SettingsPage::Playback, "settings-nav-playback", "Playback"),
     (SettingsPage::Covers, "settings-nav-covers", "Covers"),
     (SettingsPage::About, "settings-nav-about", "About"),
 ];
@@ -63,6 +67,7 @@ pub fn sheet(
         SettingsPage::Appearance => {
             scrolling("settings-appearance", small, appearance(s, k, t, stacked))
         }
+        SettingsPage::Playback => scrolling("settings-playback", small, playback(s, k, t, stacked)),
         SettingsPage::Covers => scrolling("settings-covers", small, covers(s, k, t, stacked)),
         SettingsPage::SavedCovers => saved_covers(s, t, small, stacked),
         SettingsPage::About => scrolling("settings-about", small, about(s, t)),
@@ -310,6 +315,62 @@ fn appearance(s: &State, k: &Kit, t: &Tokens, stacked: bool) -> El {
         stacked,
         t,
     ))
+}
+
+// ---- Playback ------------------------------------------------------------------------------
+
+fn playback(s: &State, k: &Kit, t: &Tokens, stacked: bool) -> El {
+    let on = s.settings.song_volumes;
+    let control = SegmentedControl::new(&["On", "Off"], Some(usize::from(!on)))
+        .key("settings-song-volumes")
+        .segment_key(0, "song-volumes-on")
+        .segment_key(1, "song-volumes-off")
+        .label("Remember volume for each song")
+        .on_pick(|s: &mut State, i, _tx: &mut Tx| s.set_song_volumes(i == 0));
+    let mut page = col().w_full().child(setting(
+        "Remember volume for each song",
+        description(
+            "When you change the volume, only the song that is playing changes. It plays at that \
+             volume every time.",
+            t,
+        ),
+        Some(segments(control, stacked).build(k)),
+        stacked,
+        t,
+    ));
+    if on {
+        let volume = s.volumes.base();
+        let control = row()
+            .gap(8.0)
+            .center_y()
+            .child(volume_slider(
+                "other-songs-volume",
+                "Volume for other songs",
+                volume,
+                t,
+                |s, vol, _| s.set_base_volume(vol),
+            ))
+            .child(
+                text(format!("{volume}%"))
+                    .key("other-songs-volume-pct")
+                    .font(theme::MONO_SM)
+                    .color(t.muted)
+                    .w(36.0)
+                    .align(Align::End),
+            );
+        page = page.child(setting(
+            "Volume for other songs",
+            description("For every song you haven't changed.", t),
+            Some(if stacked {
+                control.w_full()
+            } else {
+                control.w(190.0)
+            }),
+            stacked,
+            t,
+        ));
+    }
+    page
 }
 
 // ---- Covers --------------------------------------------------------------------------------

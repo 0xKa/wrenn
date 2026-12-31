@@ -136,6 +136,9 @@ back button, `Esc`, the gear or any tab closes it.
 - **Changes apply at once.** There is no Save button. A typed number counts when the user is done
   typing, and an invalid one goes back to the last valid one.
 - **Appearance:** Theme, **System | Light | Dark**.
+- **Playback:** Remember volume for each song, **On | Off**, on by default. While it is on, *Volume for
+  other songs* (1 to 100) sets the songs the user hasn't changed. It starts at 75, so a quiet song can
+  still be turned up. The slider in the now-playing sheet always shows what the current song plays at.
 - **Covers:** how long previous covers are kept, **7 days | 30 days | 90 days | Custom** (1 to 3650
   days), and how many are saved. **Show covers** opens *Saved covers*, a list with *Restore…* and a
   delete button per song, and *Delete all…*, which asks first. Songs that are no longer in the

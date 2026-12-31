@@ -42,6 +42,9 @@ pub struct MpvConfig {
     pub client_name: String,
     /// Initial volume in `0..=100` (values above `100` are clamped).
     pub initial_volume: u8,
+    /// Writes the audio to this WAV file, faster than real time, instead of playing it. For tests
+    /// that check what is heard.
+    pub record_to: Option<PathBuf>,
 }
 
 impl Default for MpvConfig {
@@ -50,8 +53,15 @@ impl Default for MpvConfig {
             audio_output: None,
             client_name: "wrenn".to_owned(),
             initial_volume: 100,
+            record_to: None,
         }
     }
+}
+
+#[derive(Clone)]
+struct NextTrack {
+    path: PathBuf,
+    level: u8,
 }
 
 enum Command {
@@ -59,8 +69,10 @@ enum Command {
         path: PathBuf,
         start_paused: bool,
         generation: u64,
+        level: u8,
     },
-    SetNext(Option<PathBuf>),
+    SetNext(Option<NextTrack>),
+    SetLevel(PathBuf, u8),
     Play,
     Pause,
     Toggle,
@@ -142,16 +154,24 @@ impl MpvPlayer {
 }
 
 impl Player for MpvPlayer {
-    fn load(&self, path: &Path, start_paused: bool, generation: u64) {
+    fn load(&self, path: &Path, start_paused: bool, generation: u64, level: u8) {
         self.send(Command::Load {
             path: path.to_path_buf(),
             start_paused,
             generation,
+            level: level.min(100),
         });
     }
 
-    fn set_next(&self, path: Option<&Path>) {
-        self.send(Command::SetNext(path.map(Path::to_path_buf)));
+    fn set_next(&self, next: Option<(&Path, u8)>) {
+        self.send(Command::SetNext(next.map(|(path, level)| NextTrack {
+            path: path.to_path_buf(),
+            level: level.min(100),
+        })));
+    }
+
+    fn set_level(&self, path: &Path, level: u8) {
+        self.send(Command::SetLevel(path.to_path_buf(), level.min(100)));
     }
 
     fn play(&self) {
@@ -211,6 +231,10 @@ fn init_mpv(config: &MpvConfig, initial_volume: u8) -> Result<Mpv> {
         init.set_option("volume", i64::from(initial_volume))?;
         if let Some(ao) = &config.audio_output {
             init.set_option("ao", ao.as_str())?;
+        }
+        if let Some(file) = config.record_to.as_deref().and_then(Path::to_str) {
+            init.set_option("ao", "pcm")?;
+            init.set_option("ao-pcm-file", file)?;
         }
         // Disable built-in mpv Lua/OSD scripts (`load-scripts=no` only skips user scripts).
         // Set best-effort because option names vary between libmpv 2.2 (mpv 0.37) and 2.5 (0.41).
@@ -280,7 +304,10 @@ struct BackendState {
     current_gen: u64,
     awaiting_start_file: bool,
     current_path: Option<PathBuf>,
-    next_path: Option<PathBuf>,
+    /// The current track's level, and the one mpv was last given for it.
+    level: u8,
+    applied_level: u8,
+    next: Option<NextTrack>,
     next_appended: bool,
     file_loaded: bool,
     loaded_emitted: bool,
@@ -305,7 +332,9 @@ impl BackendState {
             current_gen: 0,
             awaiting_start_file: false,
             current_path: None,
-            next_path: None,
+            level: 100,
+            applied_level: 100,
+            next: None,
             next_appended: false,
             file_loaded: false,
             loaded_emitted: false,
@@ -331,7 +360,7 @@ impl BackendState {
         self.active = false;
         self.awaiting_start_file = false;
         self.current_path = None;
-        self.next_path = None;
+        self.next = None;
         self.next_appended = false;
         self.file_loaded = false;
         self.loaded_emitted = false;
@@ -351,6 +380,7 @@ impl BackendState {
                 path,
                 start_paused,
                 generation,
+                level,
             } => {
                 self.current_gen = generation;
                 let Some(path_str) = path.to_str() else {
@@ -368,7 +398,9 @@ impl BackendState {
                 self.active = true;
                 self.awaiting_start_file = true;
                 self.current_path = Some(path.clone());
-                self.next_path = None;
+                self.level = level;
+                self.applied_level = level;
+                self.next = None;
                 self.next_appended = false;
                 self.file_loaded = false;
                 self.loaded_emitted = false;
@@ -389,7 +421,7 @@ impl BackendState {
                     );
                 }
 
-                if let Err(err) = mpv.command("loadfile", &[path_str, "replace"]) {
+                if let Err(err) = load_file(mpv, path_str, "replace", level) {
                     self.reset_inactive();
                     self.emit(PlayerEvent::Error {
                         generation,
@@ -401,6 +433,12 @@ impl BackendState {
             }
             Command::SetNext(next) => {
                 self.apply_set_next(mpv, next);
+            }
+            Command::SetLevel(path, level) => {
+                if self.current_path.as_ref() == Some(&path) {
+                    self.level = level;
+                    self.apply_level(mpv);
+                }
             }
             Command::Play => {
                 if self.active && mpv.set_property("pause", false).is_ok() {
@@ -458,6 +496,21 @@ impl BackendState {
         }
     }
 
+    /// Gives the playing track its current level. A track that is still opening gets it on
+    /// `Event::FileLoaded`, because its own `af` option would replace one set before that.
+    fn apply_level(&mut self, mpv: &Mpv) {
+        if !self.active || !self.file_loaded || self.level == self.applied_level {
+            return;
+        }
+        match mpv.set_property("af", level_filter(self.level)) {
+            Ok(()) => self.applied_level = self.level,
+            Err(err) => eprintln!(
+                "wrenn-audio: failed to set the track's level: {}",
+                describe_mpv_error(&err)
+            ),
+        }
+    }
+
     fn apply_seek(&mut self, mpv: &Mpv, position_ms: u64) {
         let target = format!("{:.3}", position_ms as f64 / 1000.0);
         self.seek_in_progress = true;
@@ -472,15 +525,15 @@ impl BackendState {
         }
     }
 
-    fn apply_set_next(&mut self, mpv: &Mpv, next: Option<PathBuf>) {
+    fn apply_set_next(&mut self, mpv: &Mpv, next: Option<NextTrack>) {
         // Nothing is active; there is no current track to advance from.
         if !self.active {
-            self.next_path = None;
+            self.next = None;
             self.next_appended = false;
             return;
         }
 
-        self.next_path = next;
+        self.next = next;
         self.next_appended = false;
 
         // Wait until the current file has loaded (`Event::FileLoaded`) before appending the next
@@ -498,7 +551,7 @@ impl BackendState {
         // Keep only the active entry in mpv's playlist (at most 2 entries total: current + next).
         let Some(keep_idx) = active_playlist_index(pos, count) else {
             // The current track already reached EOF in mpv before this event was processed. Keep
-            // `self.next_path` queued (`next_appended = false`) so the `idle-active` EOF handler
+            // `self.next` queued (`next_appended = false`) so the `idle-active` EOF handler
             // starts it with `start_deferred_next`.
             self.next_appended = false;
             return;
@@ -512,28 +565,28 @@ impl BackendState {
             let _ = mpv.command("playlist-remove", &["0"]);
         }
 
-        let Some(path) = self.next_path.as_ref() else {
+        let Some(next) = self.next.clone() else {
             self.next_appended = false;
             return;
         };
 
-        let Some(path_str) = path.to_str() else {
+        let Some(path_str) = next.path.to_str() else {
             eprintln!(
                 "wrenn-audio: ignoring non-UTF-8 next track path: {}",
-                path.display()
+                next.path.display()
             );
-            self.next_path = None;
+            self.next = None;
             self.next_appended = false;
             return;
         };
 
-        if let Err(err) = mpv.command("loadfile", &[path_str, "append"]) {
+        if let Err(err) = load_file(mpv, path_str, "append", next.level) {
             eprintln!(
                 "wrenn-audio: failed to preload next track {}: {}",
-                path.display(),
+                next.path.display(),
                 describe_mpv_error(&err)
             );
-            self.next_path = None;
+            self.next = None;
             self.next_appended = false;
         } else {
             self.next_appended = true;
@@ -628,11 +681,14 @@ impl BackendState {
         // An explicit `load()` replaces the playlist at index 0. A gapless advance moves from
         // index 0 to index 1 (`pos > 0`), even when repeating the same file (`Repeat::One`).
         if pos > 0 {
-            let next_path = self
-                .next_path
-                .take()
-                .or_else(|| mpv.get_property::<String>("path").ok().map(PathBuf::from));
-            self.current_path = next_path;
+            self.current_path = match self.next.take() {
+                Some(next) => {
+                    self.level = next.level;
+                    self.applied_level = next.level;
+                    Some(next.path)
+                }
+                None => mpv.get_property::<String>("path").ok().map(PathBuf::from),
+            };
             self.next_appended = false;
             self.pending_track_advanced = true;
             self.pending_seek_ms = None;
@@ -684,7 +740,9 @@ impl BackendState {
             self.sync_playback_state(mpv);
         }
 
-        if self.next_path.is_some() && !self.next_appended {
+        self.apply_level(mpv);
+
+        if self.next.is_some() && !self.next_appended {
             self.sync_mpv_next(mpv);
         }
 
@@ -821,13 +879,13 @@ impl BackendState {
             (PROP_IDLE_ACTIVE, PropertyData::Flag(true)) if self.pending_eof => {
                 self.pending_eof = false;
                 // A next track is still queued, but mpv went idle without a `StartFile` for it
-                // (which would have cleared `pending_eof` and taken `next_path`). Either it was
+                // (which would have cleared `pending_eof` and taken `next`). Either it was
                 // never appended because the current track ended first, or mpv skipped the
                 // appended entry after its `prefetch-playlist` open failed, with no `EndFile`
                 // error. Start it explicitly, so a broken file still reports
                 // `Error { next_track: true }` instead of a silent `Ended`.
-                if let Some(next_path) = self.next_path.take() {
-                    self.start_deferred_next(mpv, next_path);
+                if let Some(next) = self.next.take() {
+                    self.start_deferred_next(mpv, next);
                     return;
                 }
                 let generation = self.current_gen;
@@ -838,11 +896,11 @@ impl BackendState {
         }
     }
 
-    fn start_deferred_next(&mut self, mpv: &Mpv, next_path: PathBuf) {
-        let Some(path_str) = next_path.to_str().map(str::to_owned) else {
+    fn start_deferred_next(&mut self, mpv: &Mpv, next: NextTrack) {
+        let Some(path_str) = next.path.to_str().map(str::to_owned) else {
             eprintln!(
                 "wrenn-audio: ignoring non-UTF-8 next track path: {}",
-                next_path.display()
+                next.path.display()
             );
             let generation = self.current_gen;
             self.reset_inactive();
@@ -850,7 +908,9 @@ impl BackendState {
             return;
         };
 
-        self.current_path = Some(next_path);
+        self.current_path = Some(next.path);
+        self.level = next.level;
+        self.applied_level = next.level;
         self.next_appended = false;
         self.awaiting_start_file = true;
         self.file_loaded = false;
@@ -861,7 +921,7 @@ impl BackendState {
         self.seek_in_progress = false;
         self.seek_event_seen = false;
 
-        if let Err(err) = mpv.command("loadfile", &[path_str.as_str(), "replace"]) {
+        if let Err(err) = load_file(mpv, &path_str, "replace", next.level) {
             self.handle_file_error(mpv, describe_mpv_error(&err));
         }
     }
@@ -893,6 +953,24 @@ impl BackendState {
     }
 }
 
+/// mpv's audio filter for a track's level, with the same loudness curve as mpv's own `volume`.
+///
+/// Every track has the filter, also at 100: mpv only plays two tracks without a gap when their audio
+/// has the same format, and the filter's output is always floating point.
+fn level_filter(level: u8) -> String {
+    let gain = (f64::from(level.min(100)) / 100.0).powi(3);
+    format!("@level:lavfi=[volume=volume={gain:.6}:precision=float]")
+}
+
+/// Runs `loadfile` with the track's level as an option of that file only.
+///
+/// mpv 0.38 put an index before the options, and older versions reject it.
+fn load_file(mpv: &Mpv, path: &str, mode: &str, level: u8) -> libmpv2::Result<()> {
+    let options = format!("af={}", level_filter(level));
+    mpv.command("loadfile", &[path, mode, "-1", &options])
+        .or_else(|_| mpv.command("loadfile", &[path, mode, &options]))
+}
+
 /// The index of the entry mpv is playing, or `None` once the current track has already ended.
 ///
 /// A short track on a busy machine can reach EOF before the event loop handles its `FileLoaded`.
@@ -917,14 +995,21 @@ fn run_event_loop(
             }
         }
 
-        let mut batch = Vec::new();
+        let mut batch: Vec<Command> = Vec::new();
         loop {
             match cmd_rx.try_recv() {
                 Ok(Command::Shutdown) | Err(TryRecvError::Disconnected) => {
                     let _ = mpv.command("quit", &[]);
                     return;
                 }
-                Ok(cmd) => batch.push(cmd),
+                Ok(cmd) => {
+                    // Dragging a slider queues many levels. Each one rebuilds mpv's filter, so only
+                    // a track's last one is worth applying.
+                    if let Command::SetLevel(path, _) = &cmd {
+                        batch.retain(|old| !matches!(old, Command::SetLevel(p, _) if p == path));
+                    }
+                    batch.push(cmd);
+                }
                 Err(TryRecvError::Empty) => break,
             }
         }

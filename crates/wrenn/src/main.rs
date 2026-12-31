@@ -10,6 +10,7 @@ mod state;
 mod theme;
 mod ui;
 mod version;
+mod volume;
 mod window;
 mod worker;
 
@@ -84,6 +85,7 @@ pub const SCENES: &[Scene] = &[
     ("song-menu-restore", scene_song_menu_restore),
     ("settings", scene_settings),
     ("settings-light", scene_settings_light),
+    ("settings-playback", scene_settings_playback),
     ("settings-covers", scene_settings_covers),
     ("settings-saved", scene_settings_saved),
     ("settings-delete-all", scene_settings_delete_all),
@@ -92,6 +94,7 @@ pub const SCENES: &[Scene] = &[
     ("narrow-settings-covers", scene_settings_covers),
     ("narrow-settings-saved", scene_settings_saved),
     ("small-settings", scene_settings),
+    ("small-settings-playback", scene_settings_playback_light),
     ("small-settings-covers", scene_settings_covers),
     ("small-settings-covers-light", scene_settings_covers_light),
     ("small-settings-saved", scene_settings_saved),
@@ -912,6 +915,15 @@ fn scene_settings_light(s: &mut State) {
     s.set_theme(Theme::Light);
 }
 
+fn scene_settings_playback(s: &mut State) {
+    setup_settings(s, SettingsPage::Playback);
+}
+
+fn scene_settings_playback_light(s: &mut State) {
+    setup_settings(s, SettingsPage::Playback);
+    s.set_theme(Theme::Light);
+}
+
 fn scene_settings_covers(s: &mut State) {
     setup_settings(s, SettingsPage::Covers);
     s.pick_previous_cover_days(None);
@@ -951,12 +963,12 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
-    use rune::{Env, FileDialogKind, Key, KeyEvent, Runtime, SaveFileChoice};
+    use rune::{Env, FileDialogKind, Key, KeyEvent, Phase, Runtime, SaveFileChoice};
     use wrenn_audio::{Player, PlayerEvent};
     use wrenn_core::{Library, TrackId, scan};
 
     use super::*;
-    use state::PlayerCommand;
+    use state::{AppIntent, PlayerCommand};
 
     fn headless_rt(state: State) -> Runtime<State> {
         let env = Env {
@@ -1025,18 +1037,24 @@ mod tests {
     }
 
     impl Player for FakePlayer {
-        fn load(&self, path: &Path, start_paused: bool, generation: u64) {
+        fn load(&self, path: &Path, start_paused: bool, generation: u64, level: u8) {
             self.cmds.lock().unwrap().push(PlayerCommand::Load {
                 path: path.to_path_buf(),
                 start_paused,
                 generation,
+                level,
             });
         }
-        fn set_next(&self, path: Option<&Path>) {
+        fn set_next(&self, next: Option<(&Path, u8)>) {
+            self.cmds.lock().unwrap().push(PlayerCommand::SetNext(
+                next.map(|(path, level)| (path.to_path_buf(), level)),
+            ));
+        }
+        fn set_level(&self, path: &Path, level: u8) {
             self.cmds
                 .lock()
                 .unwrap()
-                .push(PlayerCommand::SetNext(path.map(Path::to_path_buf)));
+                .push(PlayerCommand::SetLevel(path.to_path_buf(), level));
         }
         fn play(&self) {
             self.cmds.lock().unwrap().push(PlayerCommand::Play);
@@ -1289,8 +1307,9 @@ mod tests {
                     path: paths[0].clone(),
                     start_paused: false,
                     generation: gen1,
+                    level: volume::DEFAULT_VOLUME,
                 },
-                PlayerCommand::SetNext(Some(paths[1].clone())),
+                PlayerCommand::SetNext(Some((paths[1].clone(), volume::DEFAULT_VOLUME))),
             ]
         );
 
@@ -1304,7 +1323,10 @@ mod tests {
         assert_eq!(s.queue.current_index(), Some(1));
         assert_eq!(
             fake.take_commands(),
-            vec![PlayerCommand::SetNext(Some(paths[2].clone()))]
+            vec![PlayerCommand::SetNext(Some((
+                paths[2].clone(),
+                volume::DEFAULT_VOLUME
+            )))]
         );
 
         // Gapless advance to last track under Repeat::Off preloads None.
@@ -1322,7 +1344,10 @@ mod tests {
         assert_eq!(s.queue.repeat(), Repeat::All);
         assert_eq!(
             fake.take_commands(),
-            vec![PlayerCommand::SetNext(Some(paths[0].clone()))]
+            vec![PlayerCommand::SetNext(Some((
+                paths[0].clone(),
+                volume::DEFAULT_VOLUME
+            )))]
         );
 
         // Switching to Repeat::One preloads the current track (track 2) for gapless repeat.
@@ -1331,7 +1356,10 @@ mod tests {
         assert_eq!(s.queue.repeat(), Repeat::One);
         assert_eq!(
             fake.take_commands(),
-            vec![PlayerCommand::SetNext(Some(paths[2].clone()))]
+            vec![PlayerCommand::SetNext(Some((
+                paths[2].clone(),
+                volume::DEFAULT_VOLUME
+            )))]
         );
     }
 
@@ -1369,6 +1397,7 @@ mod tests {
             path: t1.path.clone(),
             start_paused: false,
             generation: gen2,
+            level: volume::DEFAULT_VOLUME,
         }));
 
         // If track 1 also fails, playback stops instead of looping forever.
@@ -1417,7 +1446,8 @@ mod tests {
             let ids: Vec<TrackId> = rt.state.tracks.iter().map(|t| t.id).collect();
             rt.state.replace_queue(ids.clone(), 1);
             rt.state.position_ms = 120;
-            rt.state.set_volume(62);
+            rt.state.set_base_volume(62);
+            rt.state.set_volume(35);
             rt.state.toggle_mute();
             rt.state.cycle_repeat(); // Repeat::All
             rt.state.toggle_shuffle();
@@ -1444,19 +1474,21 @@ mod tests {
         assert_eq!(rt2.state.current_track, Some(saved_current));
         assert!(!rt2.state.playing, "restored session must start paused");
         assert_eq!(rt2.state.position_ms, 120);
-        assert_eq!(rt2.state.volume, 62);
+        assert_eq!(rt2.state.volume, 35);
+        assert_eq!(rt2.state.volumes.base(), 62);
         assert!(rt2.state.muted);
         assert!(rt2.state.queue.is_shuffled());
         assert_eq!(rt2.state.queue.repeat(), Repeat::All);
 
         let boot_cmds = fake.take_commands();
         let restored_gen = rt2.state.playback_gen;
-        assert!(boot_cmds.contains(&PlayerCommand::SetVolume(62)));
+        assert!(boot_cmds.contains(&PlayerCommand::SetVolume(100)));
         assert!(boot_cmds.contains(&PlayerCommand::SetMuted(true)));
         assert!(boot_cmds.contains(&PlayerCommand::Load {
             path: saved_path.clone(),
             start_paused: true,
             generation: restored_gen,
+            level: 35,
         }));
 
         // Once libmpv reports Loaded, the deferred Seek to the saved position is issued.
@@ -1941,7 +1973,7 @@ mod tests {
         s.sync_media_controls();
         assert_eq!(fake.take(), vec![MediaCall::Volume(0.5)]);
 
-        // Stop pushes empty metadata and Stopped.
+        // Stop pushes empty metadata, Stopped, and the volume of songs without their own.
         s.stop_playback();
         s.sync_media_controls();
         assert_eq!(
@@ -1949,6 +1981,7 @@ mod tests {
             vec![
                 MediaCall::Metadata(MediaMetadata::default()),
                 MediaCall::Playback(MediaPlayback::Stopped),
+                MediaCall::Volume(0.75),
             ]
         );
     }
@@ -2555,8 +2588,9 @@ mod tests {
                     path: t0.path.clone(),
                     start_paused: false,
                     generation: gen2,
+                    level: volume::DEFAULT_VOLUME,
                 },
-                PlayerCommand::SetNext(Some(t1.path.clone())),
+                PlayerCommand::SetNext(Some((t1.path.clone(), volume::DEFAULT_VOLUME))),
             ]
         );
     }
@@ -2594,8 +2628,9 @@ mod tests {
                     path: t1.path.clone(),
                     start_paused: false,
                     generation: gen2,
+                    level: volume::DEFAULT_VOLUME,
                 },
-                PlayerCommand::SetNext(Some(t2.path.clone())),
+                PlayerCommand::SetNext(Some((t2.path.clone(), volume::DEFAULT_VOLUME))),
             ]
         );
 
@@ -2640,6 +2675,7 @@ mod tests {
                     path: t1.path.clone(),
                     start_paused: true,
                     generation: next_gen,
+                    level: 70,
                 },
                 PlayerCommand::SetNext(None),
             ]
@@ -2685,8 +2721,9 @@ mod tests {
                     path: t0.path.clone(),
                     start_paused: false,
                     generation: gen2,
+                    level: volume::DEFAULT_VOLUME,
                 },
-                PlayerCommand::SetNext(Some(t1.path.clone())),
+                PlayerCommand::SetNext(Some((t1.path.clone(), volume::DEFAULT_VOLUME))),
             ]
         );
 
@@ -2714,6 +2751,7 @@ mod tests {
                     path: t2.path.clone(),
                     start_paused: false,
                     generation: gen4,
+                    level: volume::DEFAULT_VOLUME,
                 },
                 PlayerCommand::SetNext(None),
             ]
@@ -2840,6 +2878,7 @@ mod tests {
                     path: t0.path.clone(),
                     start_paused: false,
                     generation: gen2,
+                    level: volume::DEFAULT_VOLUME,
                 },
                 PlayerCommand::SetNext(None),
             ]
@@ -2895,7 +2934,10 @@ mod tests {
         let expected_first_next = s.track(shuffled_order[1]).unwrap().path.clone();
         assert_eq!(
             fake.take_commands(),
-            vec![PlayerCommand::SetNext(Some(expected_first_next))]
+            vec![PlayerCommand::SetNext(Some((
+                expected_first_next,
+                volume::DEFAULT_VOLUME
+            )))]
         );
 
         // Drag the last row in shuffled playback order (pos 5) right after current (pos 1).
@@ -2908,7 +2950,10 @@ mod tests {
         assert_eq!(s.queue.upcoming()[0], dragged_id);
         assert_eq!(
             fake.take_commands(),
-            vec![PlayerCommand::SetNext(Some(dragged_path.clone()))]
+            vec![PlayerCommand::SetNext(Some((
+                dragged_path.clone(),
+                volume::DEFAULT_VOLUME
+            )))]
         );
 
         // Verify clicking/jumping and removing in shuffled playback order act on playback rows,
@@ -3018,7 +3063,8 @@ mod tests {
         let first_id = rt.state.tracks[0].id;
         rt.state.replace_queue(vec![first_id], 0);
         rt.state.position_ms = 42_000;
-        rt.state.set_volume(88);
+        rt.state.set_base_volume(88);
+        rt.state.set_volume(35);
 
         // `flush_on_quit` must send remaining intents + final SavePlayback + Shutdown FIFO and join
         // `wrenn-library` before returning.
@@ -3037,6 +3083,13 @@ mod tests {
 
         let saved = persistence::load_playback_state(&lib);
         assert_eq!(saved.volume, 88);
+        assert_eq!(
+            lib.song_volumes()
+                .unwrap()
+                .into_values()
+                .collect::<Vec<_>>(),
+            [35]
+        );
         assert_eq!(saved.position_ms, 42_000);
         assert!(!saved.muted);
     }
@@ -4798,6 +4851,212 @@ mod tests {
         assert!(state.loading && !state.is_dark(true));
         let mut rt = reopen(&data);
         assert_eq!(rt.state.settings.theme, Theme::Light);
+        rt.state.flush_on_quit();
+    }
+
+    /// A paused song at the default volume, with a fake player that has loaded it.
+    fn playing_two_songs() -> (State, FakePlayer, [PathBuf; 2]) {
+        let mut s = State::demo();
+        let fake = FakePlayer::default();
+        s.set_player(Box::new(fake.clone()));
+        let (a, b) = (s.tracks[0].clone(), s.tracks[1].clone());
+        s.replace_queue(vec![a.id, b.id], 0);
+        s.flush_player_commands();
+        fake.take_commands();
+        (s, fake, [a.path, b.path])
+    }
+
+    fn pump(s: &mut State, now_s: f64) {
+        s.poll_background(now_s, &mut Tx::default());
+    }
+
+    #[test]
+    fn a_song_keeps_its_volume_and_the_next_one_has_its_own() {
+        let (mut s, fake, [a, b]) = playing_two_songs();
+        s.set_volume(40);
+        s.next_track();
+        assert_eq!(s.volume, 75);
+        s.flush_player_commands();
+        let cmds = fake.take_commands();
+        assert_eq!(cmds[0], PlayerCommand::SetLevel(a.clone(), 40));
+        assert!(matches!(
+            &cmds[1],
+            PlayerCommand::Load { path, level: 75, .. } if *path == b
+        ));
+        // Skipping right away still saves it, for the song it was meant for.
+        assert_eq!(
+            s.drain_intents(),
+            vec![AppIntent::SaveSongVolume {
+                path: a.clone(),
+                volume: Some(40)
+            }]
+        );
+        s.prev_track();
+        assert_eq!(s.volume, 40);
+        s.flush_player_commands();
+        assert!(matches!(
+            &fake.take_commands()[0],
+            PlayerCommand::Load { path, level: 40, .. } if *path == a
+        ));
+        // The volume of the other songs is what is stored with the queue.
+        assert_eq!(s.persisted_playback().volume, 75);
+    }
+
+    #[test]
+    fn a_drag_ends_with_the_song() {
+        let (mut s, fake, [_, b]) = playing_two_songs();
+        s.drag_volume(60, Phase::Down);
+        s.drag_volume(30, Phase::Move);
+        let generation = s.playback_gen;
+        s.apply_player_event(PlayerEvent::TrackAdvanced {
+            generation,
+            path: b.clone(),
+        });
+        assert_eq!(s.volume, 75);
+        s.drag_volume(10, Phase::Move);
+        s.drag_volume(5, Phase::Up);
+        assert_eq!(s.volume, 75, "the rest of the drag was for the last song");
+        s.flush_player_commands();
+        assert!(
+            !fake
+                .take_commands()
+                .contains(&PlayerCommand::SetLevel(b, 10))
+        );
+        s.drag_volume(50, Phase::Down);
+        assert_eq!(s.volume, 50);
+    }
+
+    #[test]
+    fn a_repeated_song_is_preloaded_again_at_its_new_volume() {
+        let (mut s, fake, [a, _]) = playing_two_songs();
+        s.queue.set_repeat(Repeat::One);
+        pump(&mut s, 0.0);
+        s.set_volume(40);
+        pump(&mut s, 1.0);
+        fake.take_commands();
+        pump(&mut s, 1.6);
+        assert_eq!(
+            fake.take_commands(),
+            vec![PlayerCommand::SetNext(Some((a.clone(), 40)))]
+        );
+
+        // It repeats before a change could be preloaded, so it's corrected as it starts.
+        s.set_volume(20);
+        s.flush_player_commands();
+        fake.take_commands();
+        let generation = s.playback_gen;
+        s.apply_player_event(PlayerEvent::TrackAdvanced {
+            generation,
+            path: a.clone(),
+        });
+        s.flush_player_commands();
+        assert_eq!(
+            fake.take_commands(),
+            vec![
+                PlayerCommand::SetLevel(a.clone(), 20),
+                PlayerCommand::SetNext(Some((a, 20)))
+            ]
+        );
+    }
+
+    #[test]
+    fn the_volume_of_other_songs_leaves_changed_songs_alone() {
+        let (mut s, fake, [a, b]) = playing_two_songs();
+        s.set_base_volume(50);
+        assert_eq!(s.volume, 50);
+        pump(&mut s, 0.0);
+        pump(&mut s, 0.6);
+        assert_eq!(
+            fake.take_commands(),
+            vec![
+                PlayerCommand::SetLevel(a, 50),
+                PlayerCommand::SetNext(Some((b, 50)))
+            ]
+        );
+        s.set_volume(80);
+        s.set_base_volume(30);
+        assert_eq!(s.volume, 80);
+        assert!(fake.take_commands().is_empty());
+    }
+
+    #[test]
+    fn turning_song_volumes_off_and_on_never_makes_the_song_louder() {
+        let (mut s, fake, [a, b]) = playing_two_songs();
+        s.set_volume(40);
+        s.flush_player_commands();
+        fake.take_commands();
+
+        // The output goes down before the song's level goes up.
+        s.set_song_volumes(false);
+        assert_eq!(s.volume, 75);
+        s.flush_player_commands();
+        assert_eq!(
+            fake.take_commands(),
+            vec![
+                PlayerCommand::SetVolume(75),
+                PlayerCommand::SetLevel(a.clone(), 100),
+                PlayerCommand::SetNext(Some((b.clone(), 100))),
+            ]
+        );
+        s.set_volume(60);
+        s.flush_player_commands();
+        assert_eq!(fake.take_commands(), vec![PlayerCommand::SetVolume(60)]);
+
+        // The output goes up once the song's level is heard.
+        s.position_ms = 1_000;
+        s.set_song_volumes(true);
+        assert_eq!(s.volume, 40);
+        s.flush_player_commands();
+        assert_eq!(
+            fake.take_commands(),
+            vec![
+                PlayerCommand::SetLevel(a, 40),
+                PlayerCommand::SetNext(Some((b, 60))),
+            ]
+        );
+        let generation = s.playback_gen;
+        for (position_ms, raised) in [(1_300, false), (1_500, true), (1_700, false)] {
+            s.apply_player_event(PlayerEvent::Position {
+                generation,
+                position_ms,
+            });
+            s.flush_player_commands();
+            let expected = if raised {
+                vec![PlayerCommand::SetVolume(100)]
+            } else {
+                Vec::new()
+            };
+            assert_eq!(fake.take_commands(), expected, "at {position_ms} ms");
+        }
+    }
+
+    #[test]
+    fn song_volumes_and_the_setting_survive_a_restart() {
+        let (_tmp, mut rt, data) = one_song("song.flac");
+        let id = rt.state.tracks[0].id;
+        rt.state.replace_queue(vec![id], 0);
+        rt.state.set_volume(40);
+        rt.state.flush_on_quit();
+
+        let mut rt = reopen(&data);
+        assert_eq!((rt.state.volume, rt.state.volumes.base()), (40, 75));
+        rt.click("settings-btn");
+        rt.frame(0.1);
+        rt.click("settings-nav-playback");
+        rt.frame(0.1);
+        rt.settle_all();
+        assert!(rt.find("other-songs-volume").is_some());
+        rt.click("song-volumes-off");
+        rt.frame(0.1);
+        rt.settle_all();
+        assert_eq!(rt.state.volume, 75);
+        assert!(rt.find("other-songs-volume").is_none());
+        rt.state.flush_on_quit();
+
+        let mut rt = reopen(&data);
+        assert_eq!(rt.state.volume, 75);
+        rt.state.set_song_volumes(true);
+        assert_eq!(rt.state.volume, 40);
         rt.state.flush_on_quit();
     }
 

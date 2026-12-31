@@ -210,6 +210,7 @@ pub enum BgEvent {
         snapshot: LibrarySnapshot,
         persisted: PersistedPlayback,
         settings: Settings,
+        song_volumes: HashMap<PathBuf, u8>,
     },
     LibraryError(String),
     ScanStarted,
@@ -290,6 +291,11 @@ pub enum LibraryCommand {
     Rescan,
     SavePlayback(PersistedPlayback),
     SaveWindow(WindowState),
+    /// `None` when the song goes back to the volume of the others.
+    SaveSongVolume {
+        path: PathBuf,
+        volume: Option<u8>,
+    },
     CreatePlaylist {
         seq: u64,
         name: String,
@@ -718,6 +724,7 @@ fn run_library_worker(
                     snapshot,
                     persisted,
                     settings: Settings::load(&lib),
+                    song_volumes: lib.song_volumes().unwrap_or_default(),
                 },
             );
             folders
@@ -860,6 +867,15 @@ fn run_library_worker(
             }
             LibraryCommand::SavePlayback(pb) => {
                 let _ = save_playback_state(&mut lib, &pb);
+            }
+            LibraryCommand::SaveSongVolume { path, volume } => {
+                if let Err(err) = lib.set_song_volume(&path, volume) {
+                    send_event(
+                        &bg_tx,
+                        &waker,
+                        BgEvent::LibraryError(format!("Couldn't save the song's volume: {err}")),
+                    );
+                }
             }
             LibraryCommand::SaveWindow(window) => {
                 let _ = window.save(&mut lib);

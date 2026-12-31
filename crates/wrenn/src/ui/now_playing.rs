@@ -124,7 +124,15 @@ pub fn sheet(s: &State, k: &Kit, t: &Tokens, cover_size: f32, layer: &mut Vec<El
                 .on_press(|s: &mut State| s.toggle_mute())
                 .child(icon(vol_icon, 16.0).color(if s.muted { t.accent_text } else { t.muted })),
         )
-        .child(volume_slider(effective_vol as f32 / 100.0, t))
+        .child(volume_slider(
+            "np-volume",
+            "Volume",
+            effective_vol,
+            t,
+            |s, vol, phase| {
+                s.drag_volume(vol, phase);
+            },
+        ))
         .child(
             text(format!("{effective_vol}%"))
                 .key("np-vol-pct")
@@ -842,8 +850,14 @@ fn seek_slider(frac: f32, knob_size: f32, t: &Tokens) -> El {
         .child(knob_layer)
 }
 
-fn volume_slider(frac: f32, t: &Tokens) -> El {
-    let f = frac.clamp(0.0, 1.0);
+pub fn volume_slider(
+    key: &'static str,
+    label: &'static str,
+    volume: u8,
+    t: &Tokens,
+    on_drag: impl Fn(&mut State, u8, Phase) + 'static,
+) -> El {
+    let f = (f32::from(volume) / 100.0).clamp(0.0, 1.0);
     let track = row()
         .key("vol-track")
         .pin(Some(0.0), Some(7.0), Some(0.0), None)
@@ -877,23 +891,20 @@ fn volume_slider(frac: f32, t: &Tokens) -> El {
         .child(knob)
         .child(el().grow((1.0 - f).max(0.0001)).h(1.0));
 
-    el().key("np-volume")
+    el().key(key)
         .grow(1.0)
         .min_w(60.0)
         .h(18.0)
         .role("slider")
-        .label("Volume")
+        .label(label)
         .cursor(Cursor::Pointer)
-        .on_drag(|s: &mut State, d: &mut Drag, _tx: &mut Tx| {
+        .on_drag(move |s: &mut State, d: &mut Drag, _tx: &mut Tx| {
             let f = if d.w > 0.0 {
                 (d.x / d.w).clamp(0.0, 1.0)
             } else {
                 0.0
             };
-            let vol = (f * 100.0).round() as u8;
-            if matches!(d.phase, Phase::Down | Phase::Move | Phase::Up) {
-                s.set_volume(vol);
-            }
+            on_drag(s, (f * 100.0).round() as u8, d.phase);
         })
         .child(track)
         .child(knob_layer)

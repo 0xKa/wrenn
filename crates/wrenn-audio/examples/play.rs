@@ -33,9 +33,9 @@ fn main() -> ExitCode {
 
     let mut current_idx: usize = 0;
     let mut generation: u64 = 1;
-    player.load(&files[0], false, generation);
+    player.load(&files[0], false, generation, 100);
     if let Some(next) = files.get(1) {
-        player.set_next(Some(next));
+        player.set_next(Some((next, 100)));
     }
 
     while let Ok(event) = rx.recv() {
@@ -47,15 +47,15 @@ fn main() -> ExitCode {
             PlayerEvent::TrackAdvanced { .. } => {
                 current_idx += 1;
                 let next = files.get(current_idx + 1).map(PathBuf::as_path);
-                player.set_next(next);
+                player.set_next(next.map(|f| (f, 100)));
             }
             PlayerEvent::Ended { .. } => break,
             PlayerEvent::Error { next_track, .. } => {
                 current_idx += if next_track { 2 } else { 1 };
                 if let Some(next_start) = files.get(current_idx) {
                     generation += 1;
-                    player.load(next_start, false, generation);
-                    player.set_next(files.get(current_idx + 1).map(PathBuf::as_path));
+                    player.load(next_start, false, generation, 100);
+                    player.set_next(files.get(current_idx + 1).map(|f| (f.as_path(), 100)));
                 } else {
                     return ExitCode::FAILURE;
                 }

@@ -44,7 +44,7 @@ uses `use_zbus` instead:
   Ordinary `PlayerEvent::Position` ticks do **not** push D-Bus updates because MPRIS clients
   interpolate elapsed time themselves.
 - **Volume** is pushed when effective volume or mute state changes, and echoed back after an
-  incoming `ControlEvent::SetVolume`.
+  incoming `ControlEvent::SetVolume`. It is the current song's volume, so it can change with the song.
 
 ### Incoming `ControlEvent` handling
 
@@ -54,7 +54,8 @@ are applied on the UI thread like Wrenn's own controls:
 - `Play`, `Pause`, `Toggle`, `Next`, `Previous`, `Stop` → transport handlers (`Play` after `Stop`
   reloads the current queue track).
 - `Seek(delta_ms)`, `SetPosition(ms)` → relative or absolute seek clamped to track duration.
-- `SetVolume(0.0..=1.0)` → sets `State::volume` (`0..=100`), unmuting when raised above 0.
+- `SetVolume(0.0..=1.0)` → sets `State::volume` (`0..=100`), unmuting when raised above 0. Like the
+  slider, it changes only the current song when volumes per song are on.
 - `Raise` → `tx.focus_window(...)` on the main window.
 - `Quit` → `tx.quit()`, which runs `App::on_quit` to flush SQLite state and cleanly release the
   MPRIS bus name.

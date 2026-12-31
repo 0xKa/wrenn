@@ -13,12 +13,13 @@ non-blocking: commands are queued over an unbounded `std::sync::mpsc` channel to
 
 | Method | Behavior |
 |---|---|
-| `load(&Path, start_paused: bool, generation: u64)` | Immediately replaces any active or preloaded track with `path`, starting paused when `start_paused` is `true`. `generation` is a caller-owned monotonically increasing tag echoed on all playback events from this load (including gapless advances) until the next `load` or `stop`. |
-| `set_next(Option<&Path>)` | Preloads the following track for gapless playback (or clears any previously preloaded track when `None`). Deferred until `FileLoaded` if the current track is still opening. |
+| `load(&Path, start_paused: bool, generation: u64, level: u8)` | Immediately replaces any active or preloaded track with `path`, played at `level` (see "Track levels") and starting paused when `start_paused` is `true`. `generation` is a caller-owned monotonically increasing tag echoed on all playback events from this load (including gapless advances) until the next `load` or `stop`. |
+| `set_next(Option<(&Path, u8)>)` | Preloads the following track, with its level, for gapless playback (or clears any previously preloaded track when `None`). Deferred until `FileLoaded` if the current track is still opening. |
 | `play()` / `pause()` / `toggle()` | Resumes, pauses, or toggles playback when a track is loaded. |
 | `stop()` | Stops playback and clears both the current and preloaded tracks (does not emit `Ended`). |
 | `seek(position_ms: u64)` | Seeks to an absolute position (`absolute+exact`) within the current track. If called before `FileLoaded`, the target is stored as a pending seek and applied automatically on `FileLoaded`. |
-| `set_volume(volume: u8)` | Sets volume (`0..=100`; values above `100` are clamped). |
+| `set_level(&Path, level: u8)` | Changes the current track's level. Ignored if another track is current by then. |
+| `set_volume(volume: u8)` | Sets the output's volume (`0..=100`; values above `100` are clamped). It applies on top of the track's level. |
 | `set_muted(muted: bool)` | Sets mute state. |
 
 ## `PlayerEvent` callback
@@ -41,7 +42,7 @@ queue replacements.
 | `TrackAdvanced { generation, path }` | mpv moved gaplessly from the current track to the preloaded next track (keeps the same `generation`). The caller should verify the path, advance its queue, and call `set_next` with the new following track. |
 | `Ended { generation }` | The current track reached EOF naturally and mpv entered `idle-active` because no next track was preloaded. The backend is now idle; resuming requires a new `load`. |
 | `Error { generation, path, next_track, message }` | A track could not be opened or decoded. `next_track` is `true` when the failure happened while advancing gaplessly to a preloaded next track (without a preceding `TrackAdvanced`). The backend stops playback without auto-advancing so the caller owns error-skipping exclusively. Non-fatal seek/property/preload command failures are logged and never emit `Error`. |
-| `Volume(u8)` / `Muted(bool)` | Echoes whenever volume (`0..=100`) or mute state changes. |
+| `Volume(u8)` / `Muted(bool)` | Echoes whenever the output's volume (`0..=100`) or mute state changes. A track's level isn't in it. |
 
 ## Gapless playback and error-skip ownership
 
@@ -77,10 +78,29 @@ Gapless playback relies on keeping **at most two entries** in mpv's internal pla
    `next_track` is `true` and no `TrackAdvanced` is emitted, allowing `State` to advance past `B`
    exactly once (respecting whether playback was playing or paused).
 
-`loadfile` is always invoked with two arguments (`[path, "replace"]` or `[path, "append"]`) so it
-stays compatible across both older libmpv (2.2 / mpv 0.37, as on Ubuntu 24.04) and newer libmpv
-(2.5 / mpv 0.41 on Fedora and on the Ubuntu 26.04 CI runner, where the third argument became
-`insert-index`).
+`loadfile` takes the track's level as a per-file option. mpv 0.38 put an index before the options, so
+`load_file` runs `[path, mode, "-1", options]` (libmpv 2.5 / mpv 0.41 on Fedora and on the Ubuntu
+26.04 CI runner) and falls back to `[path, mode, options]` for older ones (libmpv 2.2 / mpv 0.37, as
+on Ubuntu 24.04). The fallback hasn't been run against an old libmpv.
+
+## Track levels
+
+Each track has a level (`0..=100`, the same loudness curve as mpv's `volume`: gain = (level/100)³). It
+is an audio filter, `af=@level:lavfi=[volume=...]`, set as an option of that file. So it is part of the
+track's audio, from its first sample to its last.
+
+- **Don't use mpv's `volume` for this**, neither the property nor the per-file option. It changes the
+  output, including what is already waiting to be heard, and mpv moves to the next track about 180 ms
+  before that track is heard. Going from a track at 40 to one at 100, the end of the first was played
+  16 times too loud. With the filter, the change was measured at exactly the first sample of the new
+  track, with no gap (FLAC, MP3, and MP3 to FLAC, through PipeWire).
+- **A changed level is heard about 0.2 s later**, once the audio that was already filtered has played.
+  Setting `af` doesn't interrupt the sound. `set_volume` is heard at once.
+- **Every track has the filter, also at 100.** Its output is floating point, and mpv only plays two
+  tracks without a gap when their audio has the same format.
+- A level set while the track is still opening is applied on `FileLoaded`, because the file's own
+  `af` option would replace it. Of several levels for one track waiting in the channel, only the last
+  is applied.
 
 ## mpv options and backend notes
 
@@ -103,6 +123,7 @@ stays compatible across both older libmpv (2.2 / mpv 0.37, as on Ubuntu 24.04) a
 | `audio-client-name` | `config.client_name` | Application name shown in PipeWire / PulseAudio (defaults to `"wrenn"`). |
 | `volume` | `config.initial_volume` | Initial volume (`0..=100`, defaults to `100`). |
 | `ao` | `config.audio_output` | Optional audio output driver override (headless tests set `Some("null")`). |
+| `ao=pcm`, `ao-pcm-file` | `config.record_to` | Records the audio as WAV instead of playing it. For tests only: it runs faster than real time and ignores pause. |
 
 ### Implementation notes on `libmpv2` 7.0.1
 
@@ -149,6 +170,11 @@ Integration tests in `crates/wrenn-audio/tests/mpv_playback.rs` run headless wit
 `audio_output = Some("null".into())` against the tiny fixtures in `crates/wrenn-core/tests/fixtures/`
 and the 3-second mono Ogg Vorbis tone in `crates/wrenn-audio/tests/fixtures/tone-3s.ogg` (regenerated
 by `scripts/fixtures`). No sound server or `ffmpeg` binary is required at test time.
+
+`crates/wrenn-audio/tests/levels.rs` records what is played and checks the level of every sample
+across a gapless change, and after a changed level and a seek. A recording has no output buffer, so
+it can't show a level that reaches the end of the previous track. The tests therefore also check that
+the output's volume never changes.
 
 To play local files from a terminal through your system audio output and inspect the emitted
 events:
