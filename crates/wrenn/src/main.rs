@@ -1460,12 +1460,14 @@ mod tests {
 
         // Second session: verify state is restored paused and seeks once Loaded arrives.
         let fake = FakePlayer::default();
-        let mut rt2 = headless_rt(State::for_backend(BackendConfig {
+        let mut state = State::for_backend(BackendConfig {
             paths,
             audio: AudioBackendMode::Disabled,
             media_controls: false,
-        }));
-        rt2.state.set_player(Box::new(fake.clone()));
+        });
+        // Before the first frame, which may already restore the session.
+        state.set_player(Box::new(fake.clone()));
+        let mut rt2 = headless_rt(state);
         wait_until(&mut rt2, Duration::from_secs(5), |s| {
             !s.loading && s.tracks.len() == 2 && s.scan_progress.is_none()
         });
