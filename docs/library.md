@@ -30,7 +30,7 @@ Tables:
 | `playlist_entries` | Ordered entries (`(playlist_id, position)`). Stores a nullable `track_id` (`ON DELETE SET NULL`) plus a metadata snapshot (`path`, `title`, `artist`, `album`, `duration_ms`) so entries remain readable if their file disappears. `Library::commit_scan` (and `upsert_covers_and_tracks`) automatically relink `track_id IS NULL` entries *after* both upserts and missing-file removals in the same transaction using Wrenn's conservative playlist matcher (exact path, configured-folder relative path, MBID captured from removed tracks, conservative ≥2-component suffix without metadata contradiction, and normalized artist + title within ±2 s with album tie-breaking). |
 | `settings` | Key/value strings. `music_folders` stores the configured root directories as a `serde_json` string array, `previous_cover_days` how long previous covers are kept, `theme` the app's theme, `song_volumes` whether each song has its own volume (`on` or `off`), and `window` the window's normal size in logical points and whether it was maximized (`1280x800 maximized`). |
 | `previous_covers` | How to undo the last cover change of a song, one row per `path`. `id` is never reused, so an Undo for one change can't undo a later one. See "Previous covers". |
-| `song_volumes` | The volume of each song the user gave its own (`path TEXT PRIMARY KEY`, `volume` 1 to 100). Songs without a row play at the volume stored with the playback state. Rows are kept when a song leaves the library, and don't follow a file that is moved or renamed. |
+| `song_volumes` | The volume of each song the user gave its own (`path TEXT PRIMARY KEY`, `volume` 1 to 100). Songs without a row play at the volume stored with the playback state. Rows are kept when a song leaves the library, and follow a song renamed in Wrenn, but not a file moved or renamed elsewhere. |
 | `previous_cover_pictures` | The pictures of each `previous_covers` row to put back, and those to take out, when restoring. |
 
 `Library::peek(path, read)` reads settings read-only, without creating or upgrading the database. The
@@ -92,10 +92,18 @@ Scanning runs in three phases:
 
 Missing or whitespace-only tags fall back to:
 
-- `title` ← file stem (or `"Unknown title"`)
+- `title` ← file stem (or `"Unknown title"`). It isn't shown, see "Song names"
 - `album` ← parent folder name (or `"Unknown album"`)
 - `artist` ← `"Unknown artist"`
 - `album_artist` ← resolved `artist`
+
+### Song names
+
+A song is called what its file is called, without the extension (`file_title`), so Wrenn and the file
+manager always agree. `Track::title`, `PlaylistEntry::title` and `PreviousCover::title` are that name,
+worked out from the path when a row is read. The title stored in the file is still in the `title`
+columns, and is `tag_title` in Rust. Only playlist files and relinking use it, because it stays the same
+when a file is renamed. Search looks at the shown name. Artists and albums come from the tags.
 
 ### Cover art
 
@@ -169,9 +177,27 @@ picture share the file. If saving fails, the song isn't changed.
   `previous_cover_days` (1 to 3650, default 30). The app calls it at start and once a day, and the
   CLI after a cover command. `delete_previous_cover` and `delete_all_previous_covers` are for the
   Saved covers page.
-- **Moved, renamed and removed songs** lose the link to their previous cover. Its record stays with
+- **Songs moved, renamed or removed outside Wrenn** lose the link to their previous cover. Its record stays with
   `track: None` until it's due, and links up again if the file returns to its path.
 - `ensure_previous_cover_thumbnails` makes the thumbnails again after the cache was cleared.
+
+## Renaming songs (`rename`)
+
+`rename_song(lib, paths, id, name)` renames the song's file in its folder, and `undo_song_rename` gives
+it back the exact name it had. The app uses them for *Rename…*. There is no terminal command.
+
+- **The name:** `renamed_path` trims it, keeps the file's extension (also if it was typed), and refuses
+  an empty name, `/`, control characters and more than 255 bytes, with a sentence the app shows. On
+  Windows it also refuses the characters Windows does.
+- **Everything follows:** the track keeps its `TrackId`. Its path changes in `tracks`,
+  `playlist_entries`, `song_volumes` and `previous_covers`, in one transaction that is only committed
+  once the file is renamed. If either fails, both stay as they were. What was stored about a deleted
+  file that had the new name goes away.
+- **No file is ever replaced:** `RENAME_NOREPLACE` fails if the name is taken, without a gap between
+  checking and renaming. Drives that don't support it are checked first. On drives that ignore case,
+  "song" can still become "Song".
+- **The file's contents don't change,** including the stored title.
+- It holds the lock of the previous covers, because a cover change replaces the file at its path.
 
 ## Play queue (`queue`)
 

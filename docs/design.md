@@ -18,6 +18,8 @@ designing or styling any UI, and update it when a decision changes.
 | Covers that aren't square | **Natural shape:** centred in the square slot with the usual rounded corners, and no bars, border or background. | Shows the picture as it is, without frames that look like part of it. |
 | Changing a cover | **A preview dialog, then Save cover** (below). | The image is written into the user's file, so nothing happens on a menu click or a drop alone. |
 | Undoing a cover change | **Undo in the toast, and Restore previous cover…** for 30 days (below). | A wrong picture or a wrong song is noticed right away or much later, and both should be fixable. |
+| Song names | **The file's name,** without the extension, everywhere. | The user wants a song to be called the same in Wrenn and in the file manager. |
+| Renaming a song | **A small dialog, then Undo in the toast** (below). | It renames the user's file, so it takes a confirmation, and a typo should be easy to take back. |
 | Albums | **Not shown anywhere in the app:** no tab, pages, column or album names. | The user doesn't browse by album. The library still stores them, and the terminal commands still list and play them. |
 | Settings | **A page in the library sheet** (below), opened by a gear on the desk. | No second window and no overlay, and it has room to grow. |
 | UI icons | **Sharp origami** — custom minimal SVGs (`1.75 px` stroke, square caps, miter joins, solid transport). | Echoes the faceted isometric paper wren and crisp 3 px sheet corners; embeds directly via `rune::Icon::svg`. |
@@ -125,6 +127,17 @@ Below 680 px wide, the two sheets stack vertically with no overlays or scrims (w
 - **One song only.** There is no whole-album version.
 - The dialog closes at once and a toast reports the result. Unreadable images show a toast and
   never open the dialog.
+
+## Renaming a song and finding its file
+
+- **Where:** *Show in file manager* and *Rename…* are in the context menu of songs, playlist entries,
+  queue rows and the now-playing title, in every layout. The queue's menu also has *Remove from
+  queue*.
+- **Dialog:** the name without the extension, selected and ready to type over. Below it, what the file
+  will be called, or in red why that name can't be used. `Enter` or the amber **Rename** saves.
+- **A name that can't be used** keeps the dialog open, with what was typed. Otherwise it closes, and
+  the toast has an amber **Undo**.
+- **During a scan** the dialog closes at once, and a toast says the song will be renamed after it.
 
 ## Settings
 

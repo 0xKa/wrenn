@@ -22,7 +22,7 @@ use crate::cover::{ape_picture, flatten};
 use crate::error::{Error, Result};
 use crate::library::Library;
 use crate::model::{
-    CoverId, CoverInfo, FileState, NewTrack, UNKNOWN_ARTIST, fallback_album, fallback_title,
+    CoverId, CoverInfo, FileState, NewTrack, UNKNOWN_ARTIST, fallback_album, file_title,
 };
 
 /// Audio file extensions recognized by the scanner (case-insensitive).
@@ -518,7 +518,7 @@ pub(crate) fn track_from_tagged(
 
     let title = tag
         .and_then(|t| non_empty(t.title().as_deref()))
-        .unwrap_or_else(|| fallback_title(path));
+        .unwrap_or_else(|| file_title(path));
 
     let artist = tag
         .and_then(|t| non_empty(t.artist().as_deref()))

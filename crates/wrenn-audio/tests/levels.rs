@@ -230,3 +230,40 @@ fn a_level_changed_in_the_last_moments_is_never_too_loud() {
         }
     });
 }
+
+#[test]
+fn renamed_files_play_on_without_a_gap() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = square_wave(dir.path(), "a.wav", LONG);
+    let b = square_wave(dir.path(), "b.wav", NEXT);
+    let recorder = recorder(dir.path().join("out"));
+    let player = &recorder.player;
+    player.load(&a, false, 1, 60);
+    player.set_next(Some((&b, 80)));
+    // Renamed while it plays.
+    loop {
+        match recorder.events.recv_timeout(TIMEOUT).unwrap() {
+            PlayerEvent::Loaded { .. } => break,
+            event => assert!(!matches!(event, PlayerEvent::Error { .. }), "{event:?}"),
+        }
+    }
+    let (new_a, new_b) = (dir.path().join("new a.wav"), dir.path().join("new b.wav"));
+    std::fs::rename(&a, &new_a).unwrap();
+    player.renamed(&a, &new_a);
+    std::fs::rename(&b, &new_b).unwrap();
+    player.renamed(&b, &new_b);
+    player.set_next(Some((&new_b, 80)));
+    // The song only answers to its new name.
+    player.set_level(&a, 10);
+    player.set_level(&new_a, 50);
+
+    let heard = recorder.finish();
+    assert_eq!(
+        heard.len(),
+        (LONG + NEXT) * SECOND,
+        "no gap and nothing lost"
+    );
+    let (first, second) = heard.split_at(LONG * SECOND);
+    assert_about(&first[(LONG - 1) * SECOND..], 50, "renamed track");
+    assert_level(&second[(NEXT - 1) * SECOND..], 80, "renamed next track");
+}

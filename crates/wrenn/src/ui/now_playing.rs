@@ -8,8 +8,9 @@ use rune_kit::Kit;
 
 use super::cover::cover;
 use super::cover_dialog::now_playing_target;
+use super::menu;
 use crate::icons;
-use crate::state::{State, View};
+use crate::state::{SongMenuPlace, State, View};
 use crate::theme::{self, Tokens};
 
 const FOLD_DESKTOP: f32 = 34.0;
@@ -53,7 +54,10 @@ pub fn sheet(s: &State, k: &Kit, t: &Tokens, cover_size: f32, layer: &mut Vec<El
         .key("np-meta")
         .w_full()
         .gap(3.0)
-        .child(
+        .child(title_with_menu(
+            s,
+            k,
+            t,
             text(title.clone())
                 .key("np-title")
                 .font(theme::NP_TITLE)
@@ -61,7 +65,8 @@ pub fn sheet(s: &State, k: &Kit, t: &Tokens, cover_size: f32, layer: &mut Vec<El
                 .truncate()
                 .w_full()
                 .help_when_truncated(title),
-        )
+            layer,
+        ))
         .child(
             text(subtitle.clone())
                 .key("np-subtitle")
@@ -205,7 +210,10 @@ pub fn narrow_expanded(s: &State, k: &Kit, t: &Tokens, cover_size: f32, layer: &
         .key("np-meta")
         .w_full()
         .gap(2.0)
-        .child(
+        .child(title_with_menu(
+            s,
+            k,
+            t,
             text(title.clone())
                 .key("np-title")
                 .font(theme::NP_TITLE_NARROW)
@@ -213,7 +221,8 @@ pub fn narrow_expanded(s: &State, k: &Kit, t: &Tokens, cover_size: f32, layer: &
                 .truncate()
                 .w_full()
                 .help_when_truncated(title),
-        )
+            layer,
+        ))
         .child(
             text(subtitle.clone())
                 .key("np-subtitle")
@@ -407,7 +416,10 @@ pub fn narrow_tucked(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> El 
                 .gap(1.0)
                 .cursor(Cursor::Pointer)
                 .on_press(|s: &mut State| s.toggle_narrow_rail())
-                .child(
+                .child(title_with_menu(
+                    s,
+                    k,
+                    t,
                     text(title.clone())
                         .key("np-title")
                         .font(theme::MICRO_BOLD)
@@ -416,7 +428,8 @@ pub fn narrow_tucked(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> El 
                         .w_full()
                         .align(Align::Center)
                         .help_when_truncated(title),
-                )
+                    layer,
+                ))
                 .child(
                     text(artist.clone())
                         .key("np-subtitle")
@@ -499,7 +512,10 @@ pub fn small_sheet(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> El {
         .min_w(0.0)
         .pr(14.0)
         .gap(2.0)
-        .child(
+        .child(title_with_menu(
+            s,
+            k,
+            t,
             text(title.clone())
                 .key("np-title")
                 .font(theme::NP_TITLE_SMALL)
@@ -507,7 +523,8 @@ pub fn small_sheet(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> El {
                 .truncate()
                 .w_full()
                 .help_when_truncated(title),
-        )
+            layer,
+        ))
         .child(artist_el);
 
     let header_row = row()
@@ -885,4 +902,13 @@ pub fn volume_slider(
         })
         .child(track)
         .child(knob_layer)
+}
+
+/// Adds the current song's right-click menu to its title.
+fn title_with_menu(s: &State, k: &Kit, t: &Tokens, title: El, layer: &mut Vec<El>) -> El {
+    let Some(track) = s.current_track.filter(|id| s.track(*id).is_some()) else {
+        return title;
+    };
+    let title = title.on_secondary_press(menu::open_song_menu(SongMenuPlace::NowPlaying, track));
+    menu::wrap_with_song_menu(s, k, t, "np-title-menu", title, layer)
 }

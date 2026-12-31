@@ -258,6 +258,11 @@ approach. Add a pattern when it first appears in the code.
   `FileDialogOptions::filter(...)`, and export uses `Tx::save_file_with_filter` (`SaveFileChoice`
   with `filter_index`) so `.wrenn` and `.m3u8` format selection works across platforms and headless
   tests.
+- **Showing a file in the file manager:** `Tx::reveal_path(&path)`. Tests read it back with
+  `Runtime::take_path_requests()`, and nothing opens.
+- **One menu for many rows:** `menu::wrap_with_song_menu` wraps the whole list in a `context_menu`, and
+  the rows open it with `on_secondary_press(menu::open_song_menu(..))`, which stores the press and the
+  song in `State::song_menu`.
 - **Settings (`crates/wrenn/src/settings.rs`, `ui/settings.rs`):** `Settings` is loaded with the
   library, and each `SettingChange` is saved through `AppIntent` on `wrenn-library`. Pages are `SettingsPage` values listed in
   `SECTIONS`, built from `setting(..)` rows. `State::small_layout` is a `Cell` the view fills in, so

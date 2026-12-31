@@ -95,7 +95,8 @@ fn wrenn_round_trip_and_missing_entry_preservation() {
     assert_eq!(imported_entries.len(), 4);
     assert!(imported_entries[0..3].iter().all(|e| !e.is_missing()));
     assert!(imported_entries[3].is_missing());
-    assert_eq!(imported_entries[3].title, "Ghost Song");
+    assert_eq!(imported_entries[3].title, "ghost-song");
+    assert_eq!(imported_entries[3].tag_title, "Ghost Song");
     assert_eq!(imported_entries[3].artist, "Phantom Band");
     assert_eq!(imported_entries[3].album, "Lost Tape");
     assert_eq!(imported_entries[3].duration_ms, 215_000);

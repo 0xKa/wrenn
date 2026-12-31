@@ -64,8 +64,11 @@ pub struct Track {
     pub id: TrackId,
     /// Path to the audio file on disk.
     pub path: PathBuf,
-    /// Track title (falls back to file stem).
+    /// The name Wrenn shows: the file's, without its extension. See [`file_title`].
     pub title: String,
+    /// Title stored in the file (falls back to file stem). Playlists use it to find the song on
+    /// another computer, where the file may have another name.
+    pub tag_title: String,
     /// Track artist (falls back to [`UNKNOWN_ARTIST`]).
     pub artist: String,
     /// Album title (falls back to parent folder name).
@@ -97,7 +100,7 @@ pub struct Track {
 pub struct NewTrack {
     /// Path to the audio file on disk.
     pub path: PathBuf,
-    /// Track title (falls back to file stem).
+    /// Title stored in the file (falls back to file stem).
     pub title: String,
     /// Track artist (falls back to [`UNKNOWN_ARTIST`]).
     pub artist: String,
@@ -125,14 +128,31 @@ pub struct NewTrack {
     pub mbid: Option<String>,
 }
 
-/// Metadata fallback resolution for a file when tags are missing or empty.
-pub fn fallback_title(path: &Path) -> String {
+/// The name of a song: that of its file, without the extension.
+pub fn file_title(path: &Path) -> String {
     path.file_stem()
         .and_then(|s| s.to_str())
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_owned)
         .unwrap_or_else(|| UNKNOWN_TITLE.to_owned())
+}
+
+/// [`file_title`] for a playlist entry. Its path may come from another computer or be missing, in
+/// which case it is called by its `stored` title.
+pub(crate) fn entry_title(path: &Path, stored: &str) -> String {
+    let raw = path.to_str().unwrap_or_default();
+    let bytes = raw.as_bytes();
+    let windows = bytes.len() > 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
+    let name = match raw.rsplit_once('\\') {
+        Some((_, name)) if windows => Path::new(name),
+        _ => path,
+    };
+    if name.file_name().is_some() {
+        file_title(name)
+    } else {
+        stored.to_owned()
+    }
 }
 
 /// Fallback album name derived from the file's parent directory name.
@@ -203,8 +223,10 @@ pub struct PlaylistEntry {
     pub track_id: Option<TrackId>,
     /// Stored path to the track file.
     pub path: PathBuf,
-    /// Stored track title.
+    /// The name Wrenn shows: the file's, without its extension.
     pub title: String,
+    /// Stored track title. See [`Track::tag_title`].
+    pub tag_title: String,
     /// Stored track artist.
     pub artist: String,
     /// Stored album title.
@@ -227,7 +249,7 @@ pub struct NewPlaylistEntry {
     pub track_id: Option<TrackId>,
     /// Path to the track file.
     pub path: PathBuf,
-    /// Track title snapshot.
+    /// Snapshot of the title stored in the file.
     pub title: String,
     /// Track artist snapshot.
     pub artist: String,
@@ -243,7 +265,7 @@ impl NewPlaylistEntry {
         Self {
             track_id: Some(track.id),
             path: track.path.clone(),
-            title: track.title.clone(),
+            title: track.tag_title.clone(),
             artist: track.artist.clone(),
             album: track.album.clone(),
             duration_ms: track.duration_ms,
@@ -269,4 +291,20 @@ pub struct CoverInfo {
     pub width: u32,
     /// Thumbnail height in pixels.
     pub height: u32,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_song_is_called_what_its_file_is() {
+        assert_eq!(file_title(Path::new("/m/01 - Hello.mp3")), "01 - Hello");
+        assert_eq!(file_title(Path::new("/m/Vol. 2.flac")), "Vol. 2");
+        let entry = |path: &str| entry_title(Path::new(path), "Stored");
+        assert_eq!(entry("/m/01 - Hello.mp3"), "01 - Hello");
+        assert_eq!(entry(r"C:\Music\01 - Hello.mp3"), "01 - Hello");
+        assert_eq!(entry(r"/m/back\slash.mp3"), r"back\slash");
+        assert_eq!(entry(""), "Stored");
+    }
 }

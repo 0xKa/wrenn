@@ -267,6 +267,8 @@ integer `duration_ms`, and absolute filesystem paths as strings. Errors are writ
 
 ### `search` and `tracks`
 
+`title` is the name of the song's file without its extension, everywhere in the terminal commands.
+
 Array of track objects:
 
 ```json
@@ -283,7 +285,7 @@ Array of track objects:
     "year": 2024,
     "genre": "Indie",
     "duration_ms": 227000,
-    "path": "/music/Harbor/01-paper-boats.flac"
+    "path": "/music/Harbor/Paper Boats.flac"
   }
 ]
 ```
@@ -347,7 +349,7 @@ Array of track objects:
       "artist": "The Lanterns",
       "album": "Harbor",
       "duration_ms": 227000,
-      "path": "/music/Harbor/01-paper-boats.flac"
+      "path": "/music/Harbor/Paper Boats.flac"
     }
   ]
 }
@@ -492,7 +494,7 @@ Forwarded to a running Wrenn window (`scan`, `folder add`, `folder remove`):
     "year": 2024,
     "genre": "Indie",
     "duration_ms": 227000,
-    "path": "/music/Harbor/01-paper-boats.flac"
+    "path": "/music/Harbor/Paper Boats.flac"
   },
   "position_ms": 86000,
   "duration_ms": 227000,

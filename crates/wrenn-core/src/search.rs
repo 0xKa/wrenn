@@ -260,6 +260,7 @@ mod tests {
             id: TrackId(id),
             path: PathBuf::from(format!("/music/{id}.flac")),
             title: title.to_owned(),
+            tag_title: title.to_owned(),
             artist: artist.to_owned(),
             album: album.to_owned(),
             album_artist: artist.to_owned(),

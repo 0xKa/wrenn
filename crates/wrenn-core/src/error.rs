@@ -65,6 +65,10 @@ pub enum Error {
     #[error("another app changed this song's cover, so it was left as it is")]
     CoverChangedElsewhere,
 
+    /// A song can't be renamed. Its file is unchanged.
+    #[error("{0}")]
+    Rename(String),
+
     /// A position or index was outside the valid range.
     #[error("index {index} out of bounds for length {len}")]
     IndexOutOfBounds {

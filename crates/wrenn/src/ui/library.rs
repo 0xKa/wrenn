@@ -152,7 +152,7 @@ pub fn small_sheet(s: &State, k: &Kit, t: &Tokens, win_w: f32, layer: &mut Vec<E
     let body = if let Some(page) = s.settings_page {
         settings::sheet(s, page, k, t, true, sheet_w, layer)
     } else if show_queue {
-        queue::small_list(s, k, t)
+        queue::small_list(s, k, t, layer)
     } else {
         match &s.view {
             View::Songs => tracks::compact_list(s, k, t, layer),

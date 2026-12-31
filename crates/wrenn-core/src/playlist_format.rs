@@ -12,7 +12,7 @@ use crate::error::{Error, Result};
 use crate::library::Library;
 use crate::model::{
     NewPlaylistEntry, Playlist, PlaylistEntry, PlaylistId, Track, TrackId, UNKNOWN_ARTIST,
-    fallback_title,
+    file_title,
 };
 use crate::search::fold_for_search;
 
@@ -257,7 +257,7 @@ pub fn build_wrenn_playlist(
             Some(tr) => WrennTrack {
                 path: tr.path.to_string_lossy().into_owned(),
                 relative_path,
-                title: tr.title.clone(),
+                title: tr.tag_title.clone(),
                 artist: tr.artist.clone(),
                 album: tr.album.clone(),
                 album_artist: Some(tr.album_artist.clone()),
@@ -270,7 +270,7 @@ pub fn build_wrenn_playlist(
             None => WrennTrack {
                 path: entry.path.to_string_lossy().into_owned(),
                 relative_path,
-                title: entry.title.clone(),
+                title: entry.tag_title.clone(),
                 artist: entry.artist.clone(),
                 album: entry.album.clone(),
                 album_artist: None,
@@ -383,7 +383,7 @@ pub fn export_m3u8_with_tracks(
         let linked = entry.track_id.and_then(|id| track_by_id.get(&id).copied());
         let duration_ms = linked.map_or(entry.duration_ms, |t| t.duration_ms);
         let artist = linked.map_or(entry.artist.as_str(), |t| t.artist.as_str());
-        let title = linked.map_or(entry.title.as_str(), |t| t.title.as_str());
+        let title = linked.map_or(entry.tag_title.as_str(), |t| t.tag_title.as_str());
         let path = linked.map_or(entry.path.as_path(), |t| t.path.as_path());
 
         let secs = duration_ms.saturating_add(500) / 1_000;
@@ -531,7 +531,7 @@ pub fn match_wrenn_tracks(
                 missing += 1;
                 let path = PathBuf::from(&entry.path);
                 let title = if entry.title.trim().is_empty() {
-                    fallback_title(&path)
+                    file_title(&path)
                 } else {
                     entry.title.clone()
                 };
@@ -616,7 +616,7 @@ pub fn import_m3u_str(
             None => {
                 missing += 1;
                 let title = if item.title.trim().is_empty() {
-                    fallback_title(&item.path)
+                    file_title(&item.path)
                 } else {
                     item.title.clone()
                 };
@@ -706,7 +706,7 @@ impl<'a> LibraryMatcher<'a> {
             by_size.entry(tr.file_size).or_default().push(i);
             folded_meta.push((
                 fold_for_search(&tr.artist),
-                fold_for_search(&tr.title),
+                fold_for_search(&tr.tag_title),
                 fold_for_search(&tr.album),
             ));
         }
@@ -1387,7 +1387,7 @@ mod tests {
         // Tie-broken to "Live Tape" (ids[2]) rather than "Debut" (ids[1]).
         assert_eq!(entries[1].track_id, Some(ids[2]));
         assert!(entries[2].is_missing());
-        assert_eq!(entries[2].title, "Ghost Track");
+        assert_eq!(entries[2].tag_title, "Ghost Track");
     }
 
     #[test]
@@ -1438,6 +1438,7 @@ mod tests {
             track_id: Some(TrackId(1)),
             path: PathBuf::from("/home/user/Music/Harbor/01 - Paper Boats.flac"),
             title: "Paper Boats".to_owned(),
+            tag_title: "Paper Boats".to_owned(),
             artist: "The Lanterns".to_owned(),
             album: "Harbor".to_owned(),
             duration_ms: 227_400,

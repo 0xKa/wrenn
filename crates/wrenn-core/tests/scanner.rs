@@ -66,7 +66,11 @@ fn scans_fixtures_checks_tags_fallbacks_covers_and_incremental_rescan() {
 
     // 1. Tagged FLAC with embedded cover.
     let sunrise = find_by_file("01-sunrise.flac");
-    assert_eq!(sunrise.title, "Sunrise");
+    assert_eq!(
+        sunrise.title, "01-sunrise",
+        "songs are called what their file is"
+    );
+    assert_eq!(sunrise.tag_title, "Sunrise");
     assert_eq!(sunrise.artist, "The Wrens");
     assert_eq!(sunrise.album, "Morning Songs");
     assert_eq!(sunrise.album_artist, "The Wrens");
@@ -82,7 +86,7 @@ fn scans_fixtures_checks_tags_fallbacks_covers_and_incremental_rescan() {
 
     // 2. Tagged MP3 with diacritics and identical embedded cover -> deduped to same CoverId!
     let cafe = find_by_file("02-cafe.mp3");
-    assert_eq!(cafe.title, "Café");
+    assert_eq!(cafe.tag_title, "Café");
     assert_eq!(cafe.artist, "Björk & Friends");
     assert_eq!(cafe.album, "Morning Songs");
     assert_eq!(cafe.album_artist, "The Wrens");
@@ -93,12 +97,12 @@ fn scans_fixtures_checks_tags_fallbacks_covers_and_incremental_rescan() {
     // 3 & 4. Ogg + Opus picking up folder-cover/cover.jpg, album_artist falling back to artist.
     let rain = find_by_file("01-rain.ogg");
     let wind = find_by_file("02-wind.opus");
-    assert_eq!(rain.title, "Rain");
+    assert_eq!(rain.tag_title, "Rain");
     assert_eq!(rain.artist, "Cloudy");
     assert_eq!(rain.album, "Grey Sky");
     assert_eq!(rain.album_artist, "Cloudy");
     assert_eq!(rain.year, Some(2021));
-    assert_eq!(wind.title, "Wind");
+    assert_eq!(wind.tag_title, "Wind");
     assert_eq!(wind.artist, "Cloudy");
     let folder_cover = rain
         .cover

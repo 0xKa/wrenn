@@ -247,10 +247,9 @@ pub fn generate() -> DemoLibrary {
         next_id += 1;
         tracks.push(Track {
             id,
-            path: PathBuf::from(format!(
-                "/demo/{artist}/{album}/{track_no:02} - {title}.flac"
-            )),
+            path: PathBuf::from(format!("/demo/{artist}/{album}/{track_no:02}/{title}.flac")),
             title: title.to_owned(),
+            tag_title: title.to_owned(),
             artist: artist.to_owned(),
             album: album.to_owned(),
             album_artist: artist.to_owned(),
@@ -292,8 +291,9 @@ pub fn generate() -> DemoLibrary {
         tracks.push(Track {
             id,
             path: PathBuf::from(format!(
-                "/demo/{alb_artist}/{alb_title}/{track_no:02} - {title}.flac"
+                "/demo/{alb_artist}/{alb_title}/{track_no:02}/{title}.flac"
             )),
+            tag_title: title.clone(),
             title,
             artist: alb_artist.clone(),
             album: alb_title.clone(),
@@ -360,6 +360,7 @@ pub fn generate() -> DemoLibrary {
         track_id: Some(tr.id),
         path: tr.path.clone(),
         title: tr.title.clone(),
+        tag_title: tr.tag_title.clone(),
         artist: tr.artist.clone(),
         album: tr.album.clone(),
         duration_ms: tr.duration_ms,
@@ -377,6 +378,7 @@ pub fn generate() -> DemoLibrary {
             track_id: None,
             path: PathBuf::from("/Volumes/Archive/Old Tape/04 - Paper Cranes.flac"),
             title: "Paper Cranes (Original Demo)".to_owned(),
+            tag_title: "Paper Cranes (Original Demo)".to_owned(),
             artist: "The Lanterns".to_owned(),
             album: "Harbor B-Sides".to_owned(),
             duration_ms: 214_000,
@@ -389,6 +391,7 @@ pub fn generate() -> DemoLibrary {
             track_id: None,
             path: PathBuf::from("/Volumes/Archive/Sketches/09 - Rain on Tin.ogg"),
             title: "Rain on Tin".to_owned(),
+            tag_title: "Rain on Tin".to_owned(),
             artist: "Owen Hart".to_owned(),
             album: "Uncollected".to_owned(),
             duration_ms: 189_000,
@@ -413,6 +416,7 @@ pub fn generate() -> DemoLibrary {
         track_id: None,
         path: PathBuf::from("/music/removed/midnight-sketch.mp3"),
         title: "Midnight Sketch".to_owned(),
+        tag_title: "Midnight Sketch".to_owned(),
         artist: "Nora Lind".to_owned(),
         album: "Glasshouse Outtakes".to_owned(),
         duration_ms: 205_000,

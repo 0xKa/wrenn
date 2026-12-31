@@ -4,12 +4,13 @@ use rune::{Align, Cursor, El, Shadow, col, el, icon, row, text};
 use rune_kit::{Kit, ScrollBar, SortableItem, SortableList, SortableMove};
 
 use super::cover::cover;
+use super::menu;
 use crate::icons;
-use crate::state::{State, format_count};
+use crate::state::{SongMenuPlace, State, format_count};
 use crate::theme::{self, Tokens};
 
 /// Desktop queue stack (≥ 1080 px).
-pub fn sheet(s: &State, k: &Kit, t: &Tokens) -> El {
+pub fn sheet(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> El {
     let display_count = upcoming_display_count(s);
 
     let mut header = row()
@@ -38,7 +39,7 @@ pub fn sheet(s: &State, k: &Kit, t: &Tokens) -> El {
         header = header.child(save_queue_button(t, false));
     }
 
-    let list_body = sortable_queue_body(s, k, t, 46.0, 34.0, 12.0);
+    let list_body = sortable_queue_body(s, k, t, 46.0, 34.0, 12.0, layer);
 
     // Underlying slightly rotated paper sheet giving the "top of a small stack" silhouette.
     let back_sheet = theme::paper_sheet(
@@ -67,7 +68,7 @@ pub fn sheet(s: &State, k: &Kit, t: &Tokens) -> El {
 }
 
 /// Narrow-window expanded queue stack (264 px rail, compact header and 3-item Up Next height).
-pub fn narrow_expanded(s: &State, k: &Kit, t: &Tokens) -> El {
+pub fn narrow_expanded(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> El {
     let display_count = upcoming_display_count(s);
 
     let mut header = row()
@@ -95,7 +96,7 @@ pub fn narrow_expanded(s: &State, k: &Kit, t: &Tokens) -> El {
         header = header.child(save_queue_button(t, true));
     }
 
-    let list_body = sortable_queue_body(s, k, t, 42.0, 32.0, 8.0);
+    let list_body = sortable_queue_body(s, k, t, 42.0, 32.0, 8.0, layer);
 
     let back_sheet = theme::paper_sheet(
         el().key("queue-back-sheet")
@@ -206,8 +207,8 @@ pub fn narrow_tucked(s: &State, t: &Tokens) -> El {
 }
 
 /// Queue list embedded directly inside the Small (< 680 px) bottom sheet's `Up next` tab.
-pub fn small_list(s: &State, k: &Kit, t: &Tokens) -> El {
-    let body = sortable_queue_body(s, k, t, 42.0, 30.0, 12.0);
+pub fn small_list(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> El {
+    let body = sortable_queue_body(s, k, t, 42.0, 30.0, 12.0, layer);
     if s.queue.is_empty() {
         return body;
     }
@@ -266,6 +267,7 @@ pub fn upcoming_display_count(s: &State) -> usize {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn sortable_queue_body(
     s: &State,
     k: &Kit,
@@ -273,6 +275,7 @@ fn sortable_queue_body(
     row_h: f32,
     cover_size: f32,
     pad_l: f32,
+    layer: &mut Vec<El>,
 ) -> El {
     if s.queue.is_empty() {
         return col()
@@ -307,7 +310,8 @@ fn sortable_queue_body(
                 let item_idx = s.queue.order_index(i).unwrap_or(i);
                 let tid = s.queue.items()[item_idx];
                 let is_current = s.queue.order_pos() == Some(i);
-                let uid = format!("q{}", s.queue_uids[item_idx]);
+                let queue_uid = s.queue_uids[item_idx];
+                let uid = format!("q{queue_uid}");
                 let (title, subtitle, dur_label, album_id, cover_id) =
                     match s.track_index.get(&tid).copied() {
                         Some(tidx) => {
@@ -359,6 +363,7 @@ fn sortable_queue_body(
                     .fill(if is_current { tk.selected } else { tk.paper })
                     .hover_fill(if is_current { tk.selected } else { tk.hover })
                     .cursor(Cursor::Pointer)
+                    .on_secondary_press(menu::open_song_menu(SongMenuPlace::Queue(queue_uid), tid))
                     .child(cover(s, album_id, cover_id, cover_size, 3.0, &tk))
                     .child(
                         col()
@@ -413,7 +418,7 @@ fn sortable_queue_body(
         .grow(1.0)
         .min_h(0.0);
 
-    col()
+    let list = col()
         .key("queue-list")
         .w_full()
         .grow(1.0)
@@ -421,5 +426,8 @@ fn sortable_queue_body(
         .pl(4.0)
         .pr(theme::SCROLL_BAR_GAP)
         .pb(6.0)
-        .child(sortable)
+        .child(sortable);
+    menu::wrap_with_song_menu(s, k, t, "queue-menu", list, layer)
+        .grow(1.0)
+        .min_h(0.0)
 }

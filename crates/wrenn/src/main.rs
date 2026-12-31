@@ -25,9 +25,12 @@ use wrenn_core::{
 
 use paths::{DataPaths, parse_data_dir_arg, parse_launch_paths};
 use settings::Theme;
-use state::{CoverDialog, DropTarget, ScanStatus, SettingsPage, State, View};
+use state::{
+    CoverDialog, DropTarget, RenameDialog, ScanStatus, SettingsPage, SongMenu, SongMenuPlace,
+    State, View,
+};
 use window::WindowState;
-use worker::{AudioBackendMode, BackendConfig, LoadedCover};
+use worker::{AudioBackendMode, BackendConfig, LoadedCover, Undo};
 
 /// Provisional application ID reported to Wayland/X11 so KDE Plasma groups Wrenn's window and
 /// matches its `.desktop` entry.
@@ -82,6 +85,12 @@ pub const SCENES: &[Scene] = &[
     ("small-cover-crop", scene_cover_crop),
     ("small-cover-crop-light", scene_cover_crop_light),
     ("song-menu-restore", scene_song_menu_restore),
+    ("title-menu", scene_title_menu),
+    ("queue-menu", scene_queue_menu),
+    ("song-rename", scene_song_rename),
+    ("song-rename-light", scene_song_rename_light),
+    ("song-rename-refused", scene_song_rename_refused),
+    ("small-song-rename", scene_song_rename),
     ("settings", scene_settings),
     ("settings-light", scene_settings_light),
     ("settings-playback", scene_settings_playback),
@@ -477,6 +486,16 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         return true;
     }
+    if s.rename_dialog.is_some() {
+        if ev.key != Key::Enter {
+            return false;
+        }
+        match tx.focused() {
+            Some("song-rename-cancel" | "close") => s.close_rename_song(),
+            _ => s.confirm_rename_song(),
+        }
+        return true;
+    }
     let typing = tx.text_focused();
     match &ev.key {
         Key::Escape
@@ -485,6 +504,7 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 // These close first.
                 && !(s.folders_open || s.delete_covers_confirm)
                 && s.menu.is_none()
+                && s.song_menu.is_none()
                 && s.cover_menu.is_none() =>
         {
             s.settings_back();
@@ -635,6 +655,7 @@ fn scene_empty_with_playlists(s: &mut State) {
                 track_id: None,
                 path: PathBuf::from("/music/Harbor/01-paper-boats.flac"),
                 title: "Paper Boats".to_owned(),
+                tag_title: "Paper Boats".to_owned(),
                 artist: "The Lanterns".to_owned(),
                 album: "Harbor".to_owned(),
                 duration_ms: 227_000,
@@ -644,6 +665,7 @@ fn scene_empty_with_playlists(s: &mut State) {
                 track_id: None,
                 path: PathBuf::from("/music/Satellites/03-slow-orbit.flac"),
                 title: "Slow Orbit".to_owned(),
+                tag_title: "Slow Orbit".to_owned(),
                 artist: "Mika Rhee".to_owned(),
                 album: "Satellites".to_owned(),
                 duration_ms: 303_000,
@@ -875,7 +897,7 @@ fn scene_cover_undo(s: &mut State) {
     setup_previous_covers(s);
     s.show_toast("Cover saved", false);
     if let Some(toast) = &mut s.toast {
-        toast.undo = Some(PreviousCoverId(1));
+        toast.undo = Some(Undo::Cover(PreviousCoverId(1)));
     }
 }
 
@@ -886,6 +908,44 @@ fn scene_song_menu_restore(s: &mut State) {
     row.cover = Some(CoverId("demo".to_owned()));
     s.menu_track = Some(row.id);
     s.menu = Some(PointerPress { x: 420.0, y: 274.0 });
+}
+
+fn scene_title_menu(s: &mut State) {
+    setup_showcase_playback(s);
+    s.song_menu = s.current_track.map(|track| SongMenu {
+        place: SongMenuPlace::NowPlaying,
+        press: PointerPress { x: 990.0, y: 395.0 },
+        track,
+    });
+}
+
+fn scene_queue_menu(s: &mut State) {
+    setup_showcase_playback(s);
+    s.song_menu = Some(SongMenu {
+        place: SongMenuPlace::Queue(s.queue_uids[1]),
+        press: PointerPress { x: 990.0, y: 700.0 },
+        track: s.queue.items()[1],
+    });
+}
+
+fn scene_song_rename(s: &mut State) {
+    setup_showcase_playback(s);
+    s.song_name_edit = TextEdit::new("Paper Boats (Live)");
+    s.rename_dialog = s.current_track.map(|track| RenameDialog {
+        track,
+        saving: false,
+        failed: None,
+    });
+}
+
+fn scene_song_rename_light(s: &mut State) {
+    scene_song_rename(s);
+    s.dark_override = Some(false);
+}
+
+fn scene_song_rename_refused(s: &mut State) {
+    scene_song_rename(s);
+    s.song_name_edit = TextEdit::new("Paper/Boats");
 }
 
 fn setup_settings(s: &mut State, page: SettingsPage) {
@@ -1042,6 +1102,12 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push(PlayerCommand::SetLevel(path.to_path_buf(), level));
+        }
+        fn renamed(&self, from: &Path, to: &Path) {
+            self.cmds
+                .lock()
+                .unwrap()
+                .push(PlayerCommand::Renamed(from.to_path_buf(), to.to_path_buf()));
         }
         fn play(&self) {
             self.cmds.lock().unwrap().push(PlayerCommand::Play);
@@ -2268,7 +2334,7 @@ mod tests {
             // Write a separate `.wrenn` file to test drag-and-drop import (1 matched + 1 missing).
             let sunrise = tracks
                 .iter()
-                .find(|t| t.title == "Sunrise")
+                .find(|t| t.tag_title == "Sunrise")
                 .expect("Sunrise fixture track");
             fs::create_dir_all(drop_path.parent().unwrap()).unwrap();
             let drop_json = format!(
@@ -3375,6 +3441,7 @@ mod tests {
                     track_id: None,
                     path: PathBuf::from(format!("/gone/{pos}.flac")),
                     title: format!("Huge {pos}"),
+                    tag_title: format!("Huge {pos}"),
                     artist: "Artist".to_owned(),
                     album: "Album".to_owned(),
                     duration_ms: i64::MAX as u64,
@@ -5346,5 +5413,251 @@ mod tests {
         assert_eq!(toast(&rt.state), "Version copied");
         let copied = rt.take_copy_request().unwrap();
         assert_eq!(copied.content().text(), version::version_line());
+    }
+
+    // ---- Renaming songs ----------------------------------------------------------------------
+
+    fn song_id(s: &State, title: &str) -> TrackId {
+        s.tracks.iter().find(|t| t.title == title).unwrap().id
+    }
+
+    fn song_files(tmp: &tempfile::TempDir) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(tmp.path().join("music"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// Types over the name in the rename dialog, which must be selected and focused.
+    fn type_name(rt: &mut Runtime<State>, name: &str) {
+        rt.frame(0.1);
+        rt.settle_all();
+        rt.key(key(Key::Text(name.to_owned())));
+        rt.frame(0.1);
+        assert_eq!(rt.state.song_name_edit.text, name);
+    }
+
+    /// `song.flac` and `song.mp3`, called "one" and "two", queued with a fake player.
+    fn two_real_songs() -> (tempfile::TempDir, Runtime<State>, FakePlayer) {
+        let tmp = tempfile::tempdir().unwrap();
+        let songs = [tmp.path().join("one.flac"), tmp.path().join("two.mp3")];
+        for (from, to) in ["song.flac", "song.mp3"].iter().zip(&songs) {
+            fs::copy(cover_song(from), to).unwrap();
+        }
+        let (mut rt, _) = cover_rt(tmp.path(), &songs, AudioBackendMode::Disabled, false);
+        let fake = FakePlayer::default();
+        rt.state.set_player(Box::new(fake.clone()));
+        let queue = ["one", "two"].map(|title| song_id(&rt.state, title));
+        rt.state.replace_queue(queue.to_vec(), 0);
+        rt.state.flush_player_commands();
+        rt.frame(0.1);
+        rt.settle_all();
+        fake.take_commands();
+        (tmp, rt, fake)
+    }
+
+    #[test]
+    fn renaming_from_the_song_list_renames_the_file_and_undo_brings_it_back() {
+        let (tmp, mut rt, data) = one_song("song.flac");
+        let row = rt.state.track_keys[0].clone();
+        right_click(&mut rt, &row);
+        rt.click("ctx-rename");
+        assert!(rt.state.menu.is_none());
+        type_name(&mut rt, "Hello, Wörld?");
+        rt.key(key(Key::Enter));
+        wait_until(&mut rt, SOON, |s| toast(s) == "Renamed to Hello, Wörld?");
+        assert!(rt.state.rename_dialog.is_none());
+        assert_eq!(rt.state.tracks[0].title, "Hello, Wörld?");
+        assert_eq!(song_files(&tmp), ["Hello, Wörld?.flac"]);
+
+        rt.settle_all();
+        rt.click("toast-undo");
+        wait_until(&mut rt, SOON, |s| toast(s) == "Renamed to song");
+        assert_eq!(rt.state.tracks[0].title, "song");
+        assert_eq!(song_files(&tmp), ["song.flac"]);
+        rt.state.flush_on_quit();
+        assert_eq!(reopen(&data).state.tracks[0].title, "song");
+    }
+
+    #[test]
+    fn a_name_that_cannot_be_used_keeps_the_dialog_open_and_says_why() {
+        let (tmp, mut rt, _) = one_song("song.flac");
+        let id = rt.state.tracks[0].id;
+        // Not in the library, so only the disk knows about it.
+        fs::write(tmp.path().join("music/Taken.flac"), b"keep me").unwrap();
+        let row = rt.state.track_keys[0].clone();
+        right_click(&mut rt, &row);
+        rt.click("ctx-rename");
+
+        type_name(&mut rt, "AC/DC");
+        assert!(rt.state.new_file_name().is_err());
+        rt.key(key(Key::Enter));
+        rt.frame(0.1);
+        assert!(!rt.state.rename_dialog.as_ref().unwrap().saving);
+
+        rt.key(key(Key::Command('a')));
+        type_name(&mut rt, "Taken");
+        rt.click("song-rename-save");
+        wait_until(&mut rt, SOON, |s| {
+            s.rename_dialog.as_ref().is_some_and(|d| d.failed.is_some())
+        });
+        let why = rt.state.new_file_name().unwrap_err();
+        assert!(why.contains("already has this name"), "{why}");
+        assert_eq!(
+            fs::read(tmp.path().join("music/Taken.flac")).unwrap(),
+            b"keep me"
+        );
+
+        // Another name can be tried right away.
+        rt.key(key(Key::Command('a')));
+        type_name(&mut rt, "Free");
+        assert_eq!(rt.state.new_file_name().unwrap(), "Free.flac");
+        rt.key(key(Key::Escape));
+        rt.frame(0.1);
+        assert!(rt.state.rename_dialog.is_none());
+        assert_eq!(rt.state.track(id).unwrap().title, "song");
+        assert_eq!(song_files(&tmp), ["Taken.flac", "song.flac"]);
+    }
+
+    #[test]
+    fn the_playing_song_plays_on_under_its_new_name() {
+        let (tmp, mut rt, fake) = two_real_songs();
+        let music = tmp.path().join("music");
+        let (one, two) = (music.join("one.flac"), music.join("two.mp3"));
+        // Chosen just before, so it isn't stored yet.
+        rt.state.set_volume(40);
+        rt.state.flush_player_commands();
+        fake.take_commands();
+
+        right_click(&mut rt, "np-title");
+        rt.click("np-rename");
+        type_name(&mut rt, "uno");
+        rt.click("song-rename-save");
+        wait_until(&mut rt, SOON, |s| toast(s) == "Renamed to uno");
+        let uno = music.join("uno.flac");
+        rt.state.flush_player_commands();
+        let commands = fake.take_commands();
+        assert!(commands.contains(&PlayerCommand::Renamed(one.clone(), uno.clone())));
+        assert!(
+            !commands
+                .iter()
+                .any(|c| matches!(c, PlayerCommand::Load { .. } | PlayerCommand::Stop)),
+            "{commands:?}"
+        );
+        assert!(rt.state.playing);
+        assert_eq!(rt.state.volume, 40);
+        rt.state.set_volume(30);
+        rt.state.flush_player_commands();
+        assert!(
+            fake.take_commands()
+                .contains(&PlayerCommand::SetLevel(uno.clone(), 30))
+        );
+
+        // The next song is loaded already, so the player must hear of its new name too.
+        let id = song_id(&rt.state, "two");
+        rt.state.open_rename_song(id, &mut Tx::default());
+        rt.state.song_name_edit = TextEdit::new("dos");
+        rt.state.confirm_rename_song();
+        wait_until(&mut rt, SOON, |s| toast(s) == "Renamed to dos");
+        let dos = music.join("dos.mp3");
+        rt.state.flush_player_commands();
+        assert!(
+            fake.take_commands()
+                .contains(&PlayerCommand::SetNext(Some((dos.clone(), 75))))
+        );
+
+        // It may still have gotten to that song under the old name.
+        let generation = rt.state.playback_gen;
+        rt.state.apply_player_event(PlayerEvent::TrackAdvanced {
+            generation,
+            path: two,
+        });
+        assert_eq!(rt.state.current_track, Some(id));
+
+        rt.state.flush_on_quit();
+        let rt = reopen(&tmp.path().join("data"));
+        assert_eq!(rt.state.volumes.of(&uno), 30);
+        assert_eq!(rt.state.volumes.of(&one), 75);
+    }
+
+    #[test]
+    fn a_song_that_starts_just_as_it_is_renamed_is_loaded_again() {
+        let (tmp, mut rt, fake) = two_real_songs();
+        let id = song_id(&rt.state, "one");
+        rt.state.open_rename_song(id, &mut Tx::default());
+        rt.state.song_name_edit = TextEdit::new("uno");
+        rt.state.confirm_rename_song();
+        wait_until(&mut rt, SOON, |s| toast(s) == "Renamed to uno");
+        rt.state.flush_player_commands();
+        fake.take_commands();
+
+        let generation = rt.state.playback_gen;
+        rt.state.apply_player_event(PlayerEvent::Error {
+            generation,
+            path: tmp.path().join("music/one.flac"),
+            message: "no such file".to_owned(),
+            next_track: false,
+        });
+        rt.state.flush_player_commands();
+        let uno = tmp.path().join("music/uno.flac");
+        assert!(matches!(
+            &fake.take_commands()[0],
+            PlayerCommand::Load { path, start_paused: false, .. } if *path == uno
+        ));
+        assert_eq!(toast(&rt.state), "Renamed to uno", "no error is shown");
+    }
+
+    #[test]
+    fn the_queue_menu_acts_on_the_song_it_was_opened_for() {
+        let (_tmp, mut rt, _) = two_real_songs();
+        let two = song_id(&rt.state, "two");
+        let row = format!("queue-item-q{}", rt.state.queue_uids[1]);
+        right_click(&mut rt, &row);
+        rt.click("queue-rename");
+        rt.frame(0.1);
+        assert_eq!(rt.state.rename_dialog.as_ref().unwrap().track, two);
+        assert_eq!(rt.state.song_name_edit.text, "two");
+        rt.settle_all();
+        rt.click("song-rename-cancel");
+        rt.frame(0.1);
+        rt.settle_all();
+        assert!(rt.state.rename_dialog.is_none());
+
+        right_click(&mut rt, &row);
+        // The queue may change while the menu is open.
+        rt.state.move_queue_item(1, 0);
+        rt.click("queue-remove");
+        assert!(rt.state.song_menu.is_none());
+        assert_eq!(rt.state.queue.items(), [song_id(&rt.state, "one")]);
+    }
+
+    #[test]
+    fn show_in_file_manager_is_in_every_song_menu() {
+        let (_tmp, mut rt, _) = two_real_songs();
+        let path = |rt: &Runtime<State>, title: &str| {
+            rt.state
+                .track(song_id(&rt.state, title))
+                .unwrap()
+                .path
+                .clone()
+        };
+        let (one, two) = (path(&rt, "one"), path(&rt, "two"));
+        let row = format!("t{}", song_id(&rt.state, "two").0);
+        let queued = format!("queue-item-q{}", rt.state.queue_uids[1]);
+        for (place, item, song) in [
+            (row.as_str(), "ctx-show-file", &two),
+            (queued.as_str(), "queue-show-file", &two),
+            ("np-title", "np-show-file", &one),
+        ] {
+            right_click(&mut rt, place);
+            rt.click(item);
+            let requests = rt.take_path_requests();
+            assert_eq!(requests.len(), 1, "{item}");
+            assert_eq!(&requests[0].path, song, "{item}");
+            rt.frame(0.1);
+            rt.settle_all();
+        }
     }
 }

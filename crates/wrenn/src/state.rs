@@ -21,10 +21,10 @@ use wrenn_cli::control::{
 use wrenn_core::{
     Album, AlbumId, Artist, CoverFit, CoverId, CoverRemoval, CoverRestoration, ImportReport,
     NewPlaylistEntry, Playlist, PlaylistEntry, PlaylistId, PreviousCover, PreviousCoverId,
-    PreviousCovers, Queue, Repeat, SUPPORTED_COVER_EXTENSIONS, SearchIndex, Track, TrackId,
-    TrackSortColumn, fold_for_search, is_supported_audio_path, is_supported_cover_path,
-    is_supported_playlist_path, preview_cover_removal, preview_cover_restoration,
-    sort_track_indices, unix_now,
+    PreviousCovers, Queue, Repeat, SUPPORTED_COVER_EXTENSIONS, SearchIndex, SongRename, Track,
+    TrackId, TrackSortColumn, file_title, fold_for_search, is_supported_audio_path,
+    is_supported_cover_path, is_supported_playlist_path, preview_cover_removal,
+    preview_cover_restoration, renamed_path, sort_track_indices, unix_now,
 };
 use wrenn_platform::{
     ControlEvent, MediaControls, Metadata as MediaMetadata, Playback as MediaPlayback,
@@ -39,7 +39,7 @@ use crate::volume::{DEFAULT_VOLUME, Volumes};
 use crate::window::{WindowMemory, WindowState};
 use crate::worker::{
     BackendConfig, BackendHandles, BgEvent, LibraryCommand, LibrarySnapshot, LoadedCover,
-    PlaylistsSnapshot, PreparedLibrary, SharedCover, spawn_backend,
+    PlaylistsSnapshot, PreparedLibrary, SharedCover, Undo, spawn_backend,
 };
 
 /// Bounded timeout when joining `wrenn-library` on quit so pending saves/edits finish without
@@ -122,6 +122,7 @@ pub enum PlayerCommand {
     /// The next song and its level.
     SetNext(Option<(PathBuf, u8)>),
     SetLevel(PathBuf, u8),
+    Renamed(PathBuf, PathBuf),
     Play,
     Pause,
     Stop,
@@ -196,6 +197,11 @@ pub enum AppIntent {
     },
     DeletePreviousCover(PreviousCoverId),
     DeleteAllPreviousCovers,
+    RenameSong {
+        track: TrackId,
+        name: String,
+    },
+    UndoRename(SongRename),
     SaveSetting(SettingChange),
     SaveSongVolume {
         path: PathBuf,
@@ -258,6 +264,31 @@ impl SetCover {
     }
 }
 
+/// The open "Rename song" dialog. What is typed is in [`State::song_name_edit`].
+pub struct RenameDialog {
+    pub track: TrackId,
+    /// Waiting for the library to rename the song.
+    pub saving: bool,
+    /// The last name that couldn't be used, and why.
+    pub failed: Option<(String, String)>,
+}
+
+/// A right-click menu outside the lists of songs, and the song it was opened for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SongMenu {
+    pub place: SongMenuPlace,
+    pub press: PointerPress,
+    pub track: TrackId,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SongMenuPlace {
+    /// The title in the now-playing sheet.
+    NowPlaying,
+    /// The queue row with this ID in [`State::queue_uids`].
+    Queue(u64),
+}
+
 /// What an image dragged from another app is over.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DropTarget {
@@ -277,8 +308,8 @@ pub struct ScanStatus {
 pub struct ToastNotice {
     pub message: String,
     pub is_error: bool,
-    /// Adds an "Undo" button for this cover change.
-    pub undo: Option<PreviousCoverId>,
+    /// Adds an "Undo" button for this change.
+    pub undo: Option<Undo>,
     pub expires_at: Option<f64>,
 }
 
@@ -402,6 +433,8 @@ pub struct State {
     media_position_dirty: bool,
     media_volume_dirty: bool,
     pending_restore_seek: Option<(PathBuf, u64)>,
+    /// The last song file that was renamed. The player may still report it under its old path.
+    last_rename: Option<SongRename>,
     consecutive_errors: usize,
     persist_dirty: bool,
     persist_due_at: Option<f64>,
@@ -456,6 +489,9 @@ pub struct State {
     pub menu_playlist_entry: Option<(PlaylistId, usize)>,
     /// The now-playing cover's context menu, and the song it was opened for.
     pub cover_menu: Option<(PointerPress, TrackId)>,
+    pub song_menu: Option<SongMenu>,
+    pub rename_dialog: Option<RenameDialog>,
+    pub song_name_edit: TextEdit,
     pub cover_dialog: Option<CoverDialog>,
     /// Bumped per image or removal preview requested, so only the latest one opens a dialog.
     cover_request: u64,
@@ -567,6 +603,7 @@ impl State {
             media_position_dirty: false,
             media_volume_dirty: false,
             pending_restore_seek: None,
+            last_rename: None,
             consecutive_errors: 0,
             persist_dirty: false,
             persist_due_at: None,
@@ -598,6 +635,9 @@ impl State {
             menu_playlist_sub: false,
             menu_playlist_entry: None,
             cover_menu: None,
+            song_menu: None,
+            rename_dialog: None,
+            song_name_edit: TextEdit::new(""),
             cover_dialog: None,
             cover_request: 0,
             drop_target: None,
@@ -1046,6 +1086,16 @@ impl State {
         {
             self.cover_menu = None;
         }
+        if let Some(menu) = self.song_menu
+            && !self.track_index.contains_key(&menu.track)
+        {
+            self.song_menu = None;
+        }
+        if let Some(dialog) = &self.rename_dialog
+            && !self.track_index.contains_key(&dialog.track)
+        {
+            self.rename_dialog = None;
+        }
 
         // Preserve table selection by TrackId key (`t<id>`) if the selected track still exists.
         if let Some(sel) = selected_keys.first() {
@@ -1248,13 +1298,15 @@ impl State {
         });
     }
 
-    /// Undoes the cover change the visible toast is about.
+    /// Undoes the change the visible toast is about.
     pub fn undo_from_toast(&mut self) {
-        if let Some(id) = self.toast.take().and_then(|toast| toast.undo) {
-            self.queue_cover_change(AppIntent::RestoreCover {
+        match self.toast.take().and_then(|toast| toast.undo) {
+            Some(Undo::Cover(id)) => self.queue_cover_change(AppIntent::RestoreCover {
                 id,
                 overwrite: false,
-            });
+            }),
+            Some(Undo::Rename(rename)) => self.queue_rename(AppIntent::UndoRename(rename)),
+            None => {}
         }
     }
 
@@ -1270,6 +1322,7 @@ impl State {
         self.menu_playlist_sub = false;
         self.menu_playlist_entry = None;
         self.cover_menu = None;
+        self.song_menu = None;
     }
 
     // ---- Covers ----------------------------------------------------------------------------
@@ -1448,8 +1501,8 @@ impl State {
             self.cover_dialog = None;
         }
         // The song got yet another cover, for example from the command line.
-        if let Some(id) = self.toast.as_ref().and_then(|t| t.undo)
-            && !exists(id)
+        if let Some(Undo::Cover(id)) = self.toast.as_ref().and_then(|t| t.undo.as_ref())
+            && !exists(*id)
         {
             self.toast = None;
         }
@@ -1493,6 +1546,154 @@ impl State {
                 if n == 1 { "cover" } else { "covers" },
                 format_size(self.saved_covers_bytes)
             ),
+        }
+    }
+
+    // ---- Renaming songs --------------------------------------------------------------------
+
+    /// Shows the song's file in the desktop's file manager.
+    pub fn show_in_file_manager(&mut self, track: TrackId, tx: &mut Tx) {
+        let Some(path) = self.track(track).map(|tr| tr.path.clone()) else {
+            return;
+        };
+        if let Err(err) = tx.reveal_path(&path) {
+            self.show_toast(format!("Couldn't open the file manager: {err}"), true);
+        }
+    }
+
+    /// Opens the "Rename song" dialog with the current name selected, ready to be typed over.
+    pub fn open_rename_song(&mut self, track: TrackId, tx: &mut Tx) {
+        let Some(name) = self.track(track).map(|tr| tr.title.clone()) else {
+            return;
+        };
+        let end = name.len();
+        self.song_name_edit = TextEdit::new(name);
+        self.song_name_edit.set_selection(0, end);
+        self.rename_dialog = Some(RenameDialog {
+            track,
+            saving: false,
+            failed: None,
+        });
+        tx.focus_when_shown("song-name-input", true);
+    }
+
+    pub fn close_rename_song(&mut self) {
+        self.rename_dialog = None;
+    }
+
+    /// What the file will be called, or why the typed name can't be used.
+    pub fn new_file_name(&self) -> Result<String, String> {
+        let name = self.song_name_edit.text.trim();
+        let Some(dialog) = &self.rename_dialog else {
+            return Ok(String::new());
+        };
+        if let Some((failed, why)) = &dialog.failed
+            && failed == name
+        {
+            return Err(why.clone());
+        }
+        let path = self.track(dialog.track).map(|tr| tr.path.as_path());
+        let new = renamed_path(path.unwrap_or(Path::new("")), name).map_err(|e| e.to_string())?;
+        Ok(new
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default())
+    }
+
+    /// Renames the song in the background. The dialog closes when that worked.
+    pub fn confirm_rename_song(&mut self) {
+        if self.new_file_name().is_err() {
+            return;
+        }
+        let name = self.song_name_edit.text.trim().to_owned();
+        let Some(dialog) = &mut self.rename_dialog else {
+            return;
+        };
+        if dialog.saving {
+            return;
+        }
+        let track = dialog.track;
+        if self.scan_progress.is_some() {
+            // It can take a while, so don't keep the user waiting.
+            self.rename_dialog = None;
+        } else {
+            dialog.saving = true;
+        }
+        self.queue_rename(AppIntent::RenameSong { track, name });
+    }
+
+    fn queue_rename(&mut self, intent: AppIntent) {
+        // Runs on the library thread, which a scan keeps busy.
+        if self.scan_progress.is_some() {
+            self.show_toast("The song will be renamed after the scan", false);
+        }
+        // So that a volume chosen just now is stored before it moves along.
+        self.settle_volumes();
+        self.intents.push(intent);
+    }
+
+    /// Follows a song to its new name everywhere its path is remembered.
+    fn song_renamed(&mut self, rename: SongRename) {
+        let (from, to) = (&rename.from, &rename.to);
+        if let Some(&row) = self.track_index.get(&rename.track) {
+            self.tracks[row].title = file_title(to);
+            self.tracks[row].path.clone_from(to);
+        }
+        if self
+            .rename_dialog
+            .as_ref()
+            .is_some_and(|d| d.track == rename.track)
+        {
+            self.rename_dialog = None;
+        }
+
+        let volume = self.volumes.renamed(from, to);
+        // A volume saved while the library was busy may have gone to the old path.
+        for (path, volume) in [(from, None), (to, volume)] {
+            self.intents.push(AppIntent::SaveSongVolume {
+                path: path.clone(),
+                volume,
+            });
+        }
+
+        if let Some((path, _)) = &mut self.pending_restore_seek
+            && path == from
+        {
+            path.clone_from(to);
+        }
+        // Commands wait here until the player has started.
+        for command in &mut self.pending {
+            if let PlayerCommand::Load { path, .. }
+            | PlayerCommand::SetLevel(path, _)
+            | PlayerCommand::SetNext(Some((path, _))) = command
+                && path == from
+            {
+                path.clone_from(to);
+            }
+        }
+        if self.loaded_in_player {
+            self.pending
+                .push(PlayerCommand::Renamed(from.clone(), to.clone()));
+            self.push_set_next();
+        }
+        self.last_rename = Some(rename);
+    }
+
+    fn song_not_renamed(&mut self, track: TrackId, failed: Option<(String, String)>) {
+        let dialog = self
+            .rename_dialog
+            .as_mut()
+            .filter(|d| d.track == track && d.saving);
+        match (dialog, failed) {
+            (Some(dialog), Some(failed)) => {
+                dialog.saving = false;
+                dialog.failed = Some(failed);
+            }
+            (Some(_), None) => self.rename_dialog = None,
+            (None, Some((name, why))) => {
+                self.show_toast(format!("Couldn't rename to {name}: {why}"), true);
+            }
+            (None, None) => {}
         }
     }
 
@@ -2021,8 +2222,9 @@ impl State {
             .map(|(pos, e)| PlaylistEntry {
                 position: pos as u32,
                 track_id: e.track_id,
+                title: file_title(&e.path),
                 path: e.path,
-                title: e.title,
+                tag_title: e.title,
                 artist: e.artist,
                 album: e.album,
                 duration_ms: e.duration_ms,
@@ -2167,7 +2369,8 @@ impl State {
             position: pos,
             track_id: new_entry.track_id,
             path: new_entry.path.clone(),
-            title: new_entry.title.clone(),
+            title: track.title.clone(),
+            tag_title: new_entry.title.clone(),
             artist: new_entry.artist.clone(),
             album: new_entry.album.clone(),
             duration_ms: new_entry.duration_ms,
@@ -2371,6 +2574,17 @@ impl State {
                 self.push_set_next();
                 self.mark_persist_dirty();
             }
+        }
+    }
+
+    /// Removes the row with this ID in [`Self::queue_uids`], wherever it is by now.
+    pub fn remove_queue_uid(&mut self, uid: u64) {
+        let row = (0..self.queue.len()).find(|&row| {
+            let item = self.queue.order_index(row).unwrap_or(row);
+            self.queue_uids.get(item) == Some(&uid)
+        });
+        if let Some(row) = row {
+            self.remove_queue_index(row);
         }
     }
 
@@ -2856,11 +3070,22 @@ impl State {
 
     /// Applies one [`PlayerEvent`] from the audio backend to UI state. Returns `true` if visible
     /// state changed.
-    pub fn apply_player_event(&mut self, ev: PlayerEvent) -> bool {
+    pub fn apply_player_event(&mut self, mut ev: PlayerEvent) -> bool {
         if let Some(ev_gen) = ev.generation()
             && ev_gen != self.playback_gen
         {
             return false;
+        }
+        // A file that was renamed since the player heard of it.
+        let mut old_name = false;
+        if let Some(rename) = &self.last_rename
+            && let PlayerEvent::Loaded { path, .. }
+            | PlayerEvent::TrackAdvanced { path, .. }
+            | PlayerEvent::Error { path, .. } = &mut ev
+            && *path == rename.from
+        {
+            path.clone_from(&rename.to);
+            old_name = true;
         }
         match ev {
             PlayerEvent::Loaded {
@@ -2966,6 +3191,14 @@ impl State {
             } => {
                 let was_playing = self.playing;
                 self.loaded_in_player = false;
+                if old_name {
+                    // The player got to the song just as its file was renamed.
+                    let is_current = self.current_path().as_ref() == Some(&path);
+                    if is_current || self.queue.next().is_some() {
+                        self.load_current(!was_playing);
+                        return true;
+                    }
+                }
                 let title = self.title_for_error(&path);
                 self.show_toast(format!("Couldn't play {title}"), true);
                 self.consecutive_errors += 1;
@@ -3083,6 +3316,7 @@ impl State {
                     player.set_next(next.as_ref().map(|(path, level)| (path.as_path(), *level)));
                 }
                 PlayerCommand::SetLevel(path, level) => player.set_level(&path, level),
+                PlayerCommand::Renamed(from, to) => player.renamed(&from, &to),
                 PlayerCommand::Play => player.play(),
                 PlayerCommand::Pause => player.pause(),
                 PlayerCommand::Stop => player.stop(),
@@ -3356,6 +3590,18 @@ impl State {
                 }
                 BgEvent::CoverFailed(msg) => {
                     self.show_toast(msg, true);
+                    changed = true;
+                }
+                BgEvent::SongRenamed(rename) => {
+                    self.song_renamed(rename);
+                    changed = true;
+                }
+                BgEvent::SongNotRenamed { track, failed } => {
+                    self.song_not_renamed(track, failed);
+                    if self.rename_dialog.is_some() {
+                        // Pressing "Rename" took the focus. Another name can be typed right away.
+                        tx.focus("song-name-input", true);
+                    }
                     changed = true;
                 }
                 BgEvent::PreviousCoversUpdated(covers) => {
@@ -3717,6 +3963,21 @@ impl State {
                         let _ = backend.lib_tx.send(LibraryCommand::DeleteAllPreviousCovers);
                     }
                 }
+                AppIntent::RenameSong { track, name } => {
+                    if let Some(backend) = &self.backend {
+                        let _ = backend
+                            .lib_tx
+                            .send(LibraryCommand::RenameSong { track, name });
+                    } else {
+                        let why = "Renaming a song requires a library database".to_owned();
+                        self.song_not_renamed(track, Some((name, why)));
+                    }
+                }
+                AppIntent::UndoRename(rename) => {
+                    if let Some(backend) = &self.backend {
+                        let _ = backend.lib_tx.send(LibraryCommand::UndoRename(rename));
+                    }
+                }
                 AppIntent::SaveSetting(change) => {
                     if let Some(backend) = &self.backend {
                         let _ = backend.lib_tx.send(LibraryCommand::SaveSetting(change));
@@ -3912,6 +4173,14 @@ impl State {
                     }
                     AppIntent::DeleteAllPreviousCovers => {
                         let _ = backend.lib_tx.send(LibraryCommand::DeleteAllPreviousCovers);
+                    }
+                    AppIntent::RenameSong { track, name } => {
+                        let _ = backend
+                            .lib_tx
+                            .send(LibraryCommand::RenameSong { track, name });
+                    }
+                    AppIntent::UndoRename(rename) => {
+                        let _ = backend.lib_tx.send(LibraryCommand::UndoRename(rename));
                     }
                     AppIntent::SaveSetting(change) => {
                         let _ = backend.lib_tx.send(LibraryCommand::SaveSetting(change));

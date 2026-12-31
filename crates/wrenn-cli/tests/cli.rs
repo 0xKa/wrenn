@@ -87,7 +87,7 @@ fn seed_library(data_dir: &Path) -> Vec<i64> {
     let ids = lib
         .upsert_tracks(&[
             make_track(TrackSeed {
-                path: "/music/Harbor/01-paper-boats.flac",
+                path: "/music/Harbor/Paper Boats.flac",
                 title: "Paper Boats",
                 artist: "The Lanterns",
                 album: "Harbor",
@@ -97,7 +97,7 @@ fn seed_library(data_dir: &Path) -> Vec<i64> {
                 duration_ms: 227_000,
             }),
             make_track(TrackSeed {
-                path: "/music/Harbor/02-sea-glass.flac",
+                path: "/music/Harbor/Sea Glass.flac",
                 title: "Sea Glass",
                 artist: "The Lanterns",
                 album: "Harbor",
@@ -107,7 +107,7 @@ fn seed_library(data_dir: &Path) -> Vec<i64> {
                 duration_ms: 195_000,
             }),
             make_track(TrackSeed {
-                path: "/music/Agaetis/01-svefn.flac",
+                path: "/music/Agaetis/Svefn-g-englar.flac",
                 title: "Svefn-g-englar",
                 artist: "Sigur Rós",
                 album: "Ágætis byrjun",
@@ -117,7 +117,7 @@ fn seed_library(data_dir: &Path) -> Vec<i64> {
                 duration_ms: 604_000,
             }),
             make_track(TrackSeed {
-                path: "/music/Morning/01-cafe.mp3",
+                path: "/music/Morning/Café.mp3",
                 title: "Café",
                 artist: "Björk & Friends",
                 album: "Morning Songs",
@@ -204,7 +204,7 @@ fn search_matches_with_diacritics_folding_and_limit() {
     assert_eq!(items[0]["title"], "Café");
     assert_eq!(items[0]["artist"], "Björk & Friends");
     assert_eq!(items[0]["duration_ms"], 182_000);
-    assert_eq!(items[0]["path"], "/music/Morning/01-cafe.mp3");
+    assert_eq!(items[0]["path"], "/music/Morning/Café.mp3");
     assert!(items[0]["id"].is_i64());
     assert!(items[0]["album_id"].is_i64());
 
@@ -469,7 +469,7 @@ fn playlist_show_displays_missing_entries() {
             pl.id,
             &[NewPlaylistEntry {
                 track_id: None,
-                path: PathBuf::from("/gone/track.flac"),
+                path: PathBuf::from("/gone/Vanished.flac"),
                 title: "Vanished".to_owned(),
                 artist: "Nobody".to_owned(),
                 album: "Void".to_owned(),
@@ -683,7 +683,8 @@ fn folders_add_scan_incremental_cancel_and_remove_with_audio_fixtures() {
     let search = run_cli(&data_dir, &["search", "cafe", "bjork", "--json"]);
     assert_eq!(search.code, EXIT_OK);
     assert_eq!(search.json().as_array().unwrap().len(), 1);
-    assert_eq!(search.json()[0]["title"], "Café");
+    // The name of the file, not the title stored in it.
+    assert_eq!(search.json()[0]["title"], "02-cafe");
 
     // Pre-cancelled scan returns exit 1 without corrupting the library.
     let cancel_args = vec![
@@ -1045,7 +1046,7 @@ fn cover_commands_change_the_song_file() {
     assert_eq!(restored.json()["has_cover"], true);
     assert_eq!(fs::read(&song).unwrap(), bytes);
     let back = run_cli(&data, &["cover", "restore", &id]);
-    assert_eq!(back.stdout, format!("Restored cover of #{id}: Tëst song\n"));
+    assert_eq!(back.stdout, format!("Restored cover of #{id}: song\n"));
     assert_ne!(fs::read(&song).unwrap(), bytes);
 
     // Another app's cover isn't overwritten.

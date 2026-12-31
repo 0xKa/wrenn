@@ -14,6 +14,7 @@ pub mod paths;
 pub mod playlist_format;
 pub mod previous_covers;
 pub mod queue;
+pub mod rename;
 pub mod scanner;
 pub mod search;
 
@@ -29,6 +30,7 @@ pub use library::Library;
 pub use model::{
     Album, AlbumId, Artist, CoverId, CoverInfo, FileState, NewPlaylistEntry, NewTrack, Playlist,
     PlaylistEntry, PlaylistId, Track, TrackId, UNKNOWN_ALBUM, UNKNOWN_ARTIST, UNKNOWN_TITLE,
+    file_title,
 };
 #[cfg(unix)]
 pub use paths::{
@@ -52,6 +54,7 @@ pub use previous_covers::{
     delete_previous_cover, ensure_previous_cover_thumbnails, unix_now,
 };
 pub use queue::{Queue, Repeat};
+pub use rename::{SongRename, rename_song, renamed_path, undo_song_rename};
 pub use scanner::{
     SUPPORTED_EXTENSIONS, ScanProgress, ScanReport, is_supported_audio_path, scan, scan_cancellable,
 };

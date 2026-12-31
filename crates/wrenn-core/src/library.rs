@@ -9,7 +9,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, params};
 use crate::error::{Error, Result};
 use crate::model::{
     Album, AlbumId, Artist, CoverId, CoverInfo, FileState, NewPlaylistEntry, NewTrack, Playlist,
-    PlaylistEntry, PlaylistId, Track, TrackId,
+    PlaylistEntry, PlaylistId, Track, TrackId, entry_title, file_title,
 };
 use crate::playlist_format::{LibraryMatcher, WrennTrack, compute_relative_path};
 use crate::previous_covers;
@@ -843,8 +843,9 @@ fn track_from_row(row: &Row<'_>) -> rusqlite::Result<Track> {
 
     Ok(Track {
         id: TrackId(row.get(0)?),
+        title: file_title(Path::new(&path)),
         path: PathBuf::from(path),
-        title: row.get(2)?,
+        tag_title: row.get(2)?,
         artist: row.get(3)?,
         album: row.get(4)?,
         album_artist: row.get(5)?,
@@ -1074,7 +1075,7 @@ fn relink_missing_entries_in_tx(
             update.execute(params![
                 track.id.0,
                 matched_path,
-                &track.title,
+                &track.tag_title,
                 &track.artist,
                 &track.album,
                 u64_to_i64(track.duration_ms),
@@ -1103,19 +1104,22 @@ fn ensure_playlist_exists(conn: &Connection, id: PlaylistId) -> Result<()> {
 
 fn load_playlist_entries(conn: &Connection, id: PlaylistId) -> Result<Vec<PlaylistEntry>> {
     let mut stmt = conn.prepare_cached(
-        "SELECT position, track_id, path, title, artist, album, duration_ms
-         FROM playlist_entries
-         WHERE playlist_id = ?1
-         ORDER BY position",
+        "SELECT e.position, e.track_id, COALESCE(t.path, e.path), e.title, e.artist, e.album,
+                e.duration_ms
+         FROM playlist_entries e LEFT JOIN tracks t ON t.id = e.track_id
+         WHERE e.playlist_id = ?1
+         ORDER BY e.position",
     )?;
     let rows = stmt.query_map(params![id.0], |row| {
         let track_id: Option<i64> = row.get(1)?;
-        let path: String = row.get(2)?;
+        let path = PathBuf::from(row.get::<_, String>(2)?);
+        let tag_title: String = row.get(3)?;
         Ok(PlaylistEntry {
             position: i64_to_u32(row.get(0)?),
             track_id: track_id.map(TrackId),
-            path: PathBuf::from(path),
-            title: row.get(3)?,
+            title: entry_title(&path, &tag_title),
+            path,
+            tag_title,
             artist: row.get(4)?,
             album: row.get(5)?,
             duration_ms: i64_to_u64(row.get(6)?),
@@ -1137,7 +1141,7 @@ fn load_playlist_entries_as_new(
         .map(|e| NewPlaylistEntry {
             track_id: e.track_id,
             path: e.path,
-            title: e.title,
+            title: e.tag_title,
             artist: e.artist,
             album: e.album,
             duration_ms: e.duration_ms,
@@ -1304,7 +1308,7 @@ mod tests {
         assert_eq!(lib.schema_version().unwrap(), 4);
         let tracks = lib.all_tracks().unwrap();
         assert_eq!(tracks.len(), 1);
-        assert_eq!(tracks[0].title, "Paper Boats");
+        assert_eq!(tracks[0].tag_title, "Paper Boats");
         assert_eq!(tracks[0].mbid, None);
         assert_eq!(lib.music_folders().unwrap(), vec![PathBuf::from("/music")]);
 
@@ -1378,14 +1382,14 @@ mod tests {
         assert_eq!(updated_ids[0], ids[0]);
         assert_eq!(lib.albums().unwrap()[0].id, first_album_id);
         assert_eq!(
-            lib.track(ids[0]).unwrap().unwrap().title,
+            lib.track(ids[0]).unwrap().unwrap().tag_title,
             "One (Remastered)"
         );
 
         let album_tracks = lib.tracks_of_album(first_album_id).unwrap();
         assert_eq!(album_tracks.len(), 2);
-        assert_eq!(album_tracks[0].title, "One (Remastered)");
-        assert_eq!(album_tracks[1].title, "Two");
+        assert_eq!(album_tracks[0].tag_title, "One (Remastered)");
+        assert_eq!(album_tracks[1].tag_title, "Two");
 
         let artists = lib.artists().unwrap();
         assert_eq!(artists.len(), 2);
@@ -1421,7 +1425,7 @@ mod tests {
         let entries = lib.playlist_entries(pl.id).unwrap();
         assert_eq!(entries.len(), 1);
         assert!(entries[0].is_missing());
-        assert_eq!(entries[0].title, "A");
+        assert_eq!(entries[0].tag_title, "A");
         assert_eq!(entries[0].path, PathBuf::from("/music/a.mp3"));
 
         // Re-adding /music/a.mp3 re-links the playlist entry automatically.
@@ -1465,7 +1469,7 @@ mod tests {
             .playlist_entries(pl.id)
             .unwrap()
             .into_iter()
-            .map(|e| e.title)
+            .map(|e| e.tag_title)
             .collect();
         assert_eq!(titles, vec!["Three", "One", "Two"]);
 
@@ -1474,9 +1478,9 @@ mod tests {
         let entries = lib.playlist_entries(pl.id).unwrap();
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[0].position, 0);
-        assert_eq!(entries[0].title, "Three");
+        assert_eq!(entries[0].tag_title, "Three");
         assert_eq!(entries[1].position, 1);
-        assert_eq!(entries[1].title, "Two");
+        assert_eq!(entries[1].tag_title, "Two");
 
         // Out-of-bounds returns an error.
         assert!(matches!(
@@ -1542,7 +1546,7 @@ mod tests {
             .all_tracks()
             .unwrap()
             .into_iter()
-            .map(|t| t.title)
+            .map(|t| t.tag_title)
             .collect();
         assert_eq!(remaining, vec!["Extra", "Stone"]);
         assert_eq!(lib.albums().unwrap().len(), 2);
@@ -1551,7 +1555,7 @@ mod tests {
         let entries = lib.playlist_entries(pl.id).unwrap();
         assert_eq!(entries.len(), 1);
         assert!(entries[0].is_missing());
-        assert_eq!(entries[0].title, "Blue");
+        assert_eq!(entries[0].tag_title, "Blue");
     }
 
     #[test]

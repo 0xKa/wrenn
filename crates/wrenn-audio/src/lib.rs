@@ -134,6 +134,11 @@ pub trait Player: Send {
     /// heard at once.
     fn set_level(&self, path: &Path, level: u8);
 
+    /// The file at `from` is now at `to`. A track that is playing plays on, and `to` is what
+    /// [`Player::set_level`] and later events call it. For the next track, call
+    /// [`Player::set_next`] again.
+    fn renamed(&self, from: &Path, to: &Path);
+
     /// Resumes playback if paused.
     fn play(&self);
 

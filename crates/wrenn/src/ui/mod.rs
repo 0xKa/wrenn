@@ -12,6 +12,7 @@ pub mod menu;
 pub mod now_playing;
 pub mod playlists;
 pub mod queue;
+mod rename_dialog;
 pub mod settings;
 pub mod tracks;
 
@@ -117,7 +118,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                     .min_h(0.0)
                     .gap(18.0)
                     .child(now_playing::sheet(s, k, &t, cover_size, &mut layer))
-                    .child(queue::sheet(s, k, &t));
+                    .child(queue::sheet(s, k, &t, &mut layer));
 
                 row()
                     .key("desk-body")
@@ -160,7 +161,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                         .child(now_playing::narrow_expanded(
                             s, k, &t, cover_size, &mut layer,
                         ))
-                        .child(queue::narrow_expanded(s, k, &t))
+                        .child(queue::narrow_expanded(s, k, &t, &mut layer))
                 } else {
                     col()
                         .key("rail-tucked")
@@ -215,6 +216,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     folders::popover(s, k, &t, win_w, &mut layer);
     playlists::delete_popover(s, k, &t, win_w, &mut layer);
     cover_dialog::dialog(s, k, &t, win_w, &mut layer);
+    rename_dialog::dialog(s, k, &t, win_w, &mut layer);
 
     if let Some(notice) = &s.toast {
         let toast = if notice.undo.is_some() {

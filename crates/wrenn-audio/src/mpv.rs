@@ -78,6 +78,7 @@ enum Command {
     },
     SetNext(Option<NextTrack>),
     SetLevel(PathBuf, u8),
+    Renamed(PathBuf, PathBuf),
     Play,
     Pause,
     Toggle,
@@ -177,6 +178,10 @@ impl Player for MpvPlayer {
 
     fn set_level(&self, path: &Path, level: u8) {
         self.send(Command::SetLevel(path.to_path_buf(), level.min(100)));
+    }
+
+    fn renamed(&self, from: &Path, to: &Path) {
+        self.send(Command::Renamed(from.to_path_buf(), to.to_path_buf()));
     }
 
     fn play(&self) {
@@ -450,6 +455,12 @@ impl BackendState {
                 if self.current_path.as_ref() == Some(&path) {
                     self.level.set(level, Instant::now());
                     self.apply_level(mpv);
+                }
+            }
+            // mpv has the file open, so its name doesn't matter to it anymore.
+            Command::Renamed(from, to) => {
+                if self.current_path.as_ref() == Some(&from) {
+                    self.current_path = Some(to);
                 }
             }
             Command::Play => {

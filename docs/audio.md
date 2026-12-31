@@ -19,6 +19,7 @@ non-blocking: commands are queued over an unbounded `std::sync::mpsc` channel to
 | `stop()` | Stops playback and clears both the current and preloaded tracks (does not emit `Ended`). |
 | `seek(position_ms: u64)` | Seeks to an absolute position (`absolute+exact`) within the current track. If called before `FileLoaded`, the target is stored as a pending seek and applied automatically on `FileLoaded`. |
 | `set_level(&Path, level: u8)` | Changes the current track's level, heard at once. Ignored if another track is current by then. |
+| `renamed(from: &Path, to: &Path)` | Tells the player that a file has a new name. If it's the current track, it plays on without a gap, and `set_level` and later events use the new path. Call `set_next` again if it's the next one. |
 | `set_volume(volume: u8)` | Sets the output's volume (`0..=100`; values above `100` are clamped). It applies on top of the track's level. |
 | `set_muted(muted: bool)` | Sets mute state. |
 

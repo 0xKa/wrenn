@@ -27,7 +27,7 @@ uses `use_zbus` instead:
 | Bus name | `org.mpris.MediaPlayer2.wrenn` (or `...wrenn.instance<pid>` if already owned) |
 | `Identity` | `"Wrenn"` |
 | `DesktopEntry` | `Config::desktop_entry` defaults to `Some("dev.wrenn.Wrenn")`, matching `rune::set_app_id` (note: `souvlaki` 0.9.3 does not yet expose the `DesktopEntry` property on either `use_zbus` or `use_dbus`, so KDE Plasma currently matches via `Identity` and the bus name; the config field is ready for future `DesktopEntry` support) |
-| `xesam:title` / `artist` / `album` | Current track tags (empty strings omitted) |
+| `xesam:title` / `artist` / `album` | The name of the current track's file without its extension, then its artist and album tags (empty strings omitted) |
 | `mpris:length` | Track duration in microseconds (clamped to signed 64-bit MPRIS limits) |
 | `mpris:artUrl` | Percent-encoded `file://` URL to the cached JPEG thumbnail in `$XDG_CACHE_HOME/wrenn/covers/<hash>.jpg` |
 | `PlaybackStatus` & `Position` | `Playing`, `Paused`, or `Stopped`, with position anchor in microseconds |

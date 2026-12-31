@@ -15,7 +15,7 @@ use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 
 use crate::error::{Error, Result};
 use crate::library::{Library, path_to_str};
-use crate::model::{CoverId, Track, TrackId};
+use crate::model::{CoverId, Track, TrackId, entry_title};
 use crate::paths::DataPaths;
 use crate::scanner::SharedCoverCache;
 
@@ -72,11 +72,11 @@ pub struct PreviousCover {
     pub track: Option<TrackId>,
     /// The song's file.
     pub path: PathBuf,
-    /// Title, as it is now or as it was when the cover changed if the song is gone.
+    /// The song's name: its file's, without the extension.
     pub title: String,
-    /// Artist, like `title`.
+    /// Artist, as it is now or as it was when the cover changed if the song is gone.
     pub artist: String,
-    /// Album, like `title`.
+    /// Album, like `artist`.
     pub album: String,
     /// When the cover was changed, in Unix seconds.
     pub changed_at: i64,
@@ -246,7 +246,7 @@ impl Library {
     /// Lists every previous cover.
     pub fn previous_covers(&self) -> Result<PreviousCovers> {
         let mut stmt = self.conn.prepare_cached(
-            "SELECT p.id, t.id, p.path, COALESCE(t.title, p.title), COALESCE(t.artist, p.artist),
+            "SELECT p.id, t.id, p.path, p.title, COALESCE(t.artist, p.artist),
                     COALESCE(t.album, p.album), p.changed_at, p.cover_id, p.embedded_after,
                     (SELECT COALESCE(SUM(size), 0) FROM previous_cover_pictures
                      WHERE previous_id = p.id AND put_back = 1)
@@ -255,11 +255,12 @@ impl Library {
         )?;
         let items = stmt
             .query_map([], |row| {
+                let path = PathBuf::from(row.get::<_, String>(2)?);
                 Ok(PreviousCover {
                     id: PreviousCoverId(row.get(0)?),
                     track: row.get::<_, Option<i64>>(1)?.map(TrackId),
-                    path: PathBuf::from(row.get::<_, String>(2)?),
-                    title: row.get(3)?,
+                    title: entry_title(&path, &row.get::<_, String>(3)?),
+                    path,
                     artist: row.get(4)?,
                     album: row.get(5)?,
                     changed_at: row.get(6)?,

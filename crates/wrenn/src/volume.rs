@@ -72,6 +72,21 @@ impl Volumes {
         }
     }
 
+    /// Moves a song's volume along to its new name. Returns what is stored for it.
+    pub fn renamed(&mut self, from: &Path, to: &Path) -> Option<u8> {
+        if let Some((song, _)) = &mut self.adjusting
+            && song == from
+        {
+            *song = to.to_owned();
+        }
+        let own = self.own.remove(from);
+        match own {
+            Some(volume) => self.own.insert(to.to_owned(), volume),
+            None => self.own.remove(to),
+        };
+        own
+    }
+
     pub fn adjust(&mut self, song: &Path, volume: u8) {
         self.adjusting = Some((song.to_owned(), volume));
         self.settles_at = None;
@@ -207,5 +222,21 @@ mod tests {
         assert_eq!(volumes.settles_in(2.0, 0.5), Some(0.0));
         volumes.settle();
         assert_eq!(volumes.settles_in(3.0, 0.5), None);
+    }
+
+    #[test]
+    fn a_volume_moves_along_when_its_song_is_renamed() {
+        let (a, b) = (Path::new(A), Path::new(B));
+        let mut volumes = Volumes::default();
+        volumes.load([(a.to_owned(), 40), (b.to_owned(), 10)].into());
+        // Being changed right now, which counts for the new name too.
+        volumes.adjust(a, 30);
+        assert_eq!(volumes.renamed(a, b), Some(40));
+        assert_eq!((volumes.of(a), volumes.of(b)), (75, 30));
+        assert_eq!(volumes.settle(), song(B, Some(30)));
+
+        // The song that had the name before is gone, and so is its volume.
+        assert_eq!(volumes.renamed(a, b), None);
+        assert_eq!(volumes.of(b), 75);
     }
 }

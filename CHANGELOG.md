@@ -17,6 +17,13 @@ and Removed. See docs/releasing.md.
 - Small windows have an Artists tab, where the Albums tab was.
 - Long lists have a scroll bar: a thin line at the right edge that grows when you point near it. Drag
   it, or click above or below it.
+- Songs are now called what their files are called, without the extension, everywhere in Wrenn and in the
+  terminal commands. Before, Wrenn showed the title stored in the file. That title isn't changed, and
+  artists still come from the file.
+- Rename a song: right-click it in a list, in the queue or under the big cover, and choose "Rename…".
+  This renames its file. The song stays in your playlists and keeps its volume, and plays on if it's
+  playing. The message at the bottom has an "Undo" button.
+- "Show in file manager" in the same right-click menus opens the folder of a song.
 - Once this version has opened your library, Wrenn 1.0.0 can't open it anymore.
 
 ## 1.0.0 - 2026-12-31

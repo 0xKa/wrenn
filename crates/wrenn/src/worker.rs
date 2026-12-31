@@ -16,11 +16,12 @@ use wrenn_audio::{MpvConfig, MpvPlayer, Player, PlayerEvent};
 use wrenn_core::{
     Album, AlbumId, Artist, CoverChange, CoverFit, CoverRemoval, CoverRestoration, CoverSource,
     ImportReport, Library, NewPlaylistEntry, Playlist, PlaylistEntry, PlaylistId, PreviousCover,
-    PreviousCoverId, PreviousCovers, ScanReport, SearchIndex, Track, TrackId,
+    PreviousCoverId, PreviousCovers, ScanReport, SearchIndex, SongRename, Track, TrackId,
     delete_all_previous_covers, delete_expired_previous_covers, delete_previous_cover,
-    ensure_previous_cover_thumbnails, export_playlist_file, fold_for_search, format_duration,
-    import_playlist_file, preview_cover_removal, preview_cover_restoration, remove_track_cover,
-    restore_cover, scan_cancellable, set_track_cover, unix_now,
+    ensure_previous_cover_thumbnails, export_playlist_file, file_title, fold_for_search,
+    format_duration, import_playlist_file, preview_cover_removal, preview_cover_restoration,
+    remove_track_cover, rename_song, restore_cover, scan_cancellable, set_track_cover,
+    undo_song_rename, unix_now,
 };
 use wrenn_platform::{Config as MediaControlsConfig, ControlEvent, MediaControls};
 
@@ -151,6 +152,13 @@ pub struct PlaylistsSnapshot {
     pub playlist_entries: HashMap<PlaylistId, Vec<PlaylistEntry>>,
 }
 
+/// A change that the toast about it can undo.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Undo {
+    Cover(PreviousCoverId),
+    Rename(SongRename),
+}
+
 /// A decoded cover image shared between the dialog and the worker that saves it.
 #[derive(Clone)]
 pub struct SharedCover(pub Arc<CoverSource>);
@@ -222,11 +230,20 @@ pub enum BgEvent {
         snapshot: LibrarySnapshot,
         playlist_seq: u64,
         toast: Option<String>,
-        /// The cover change the toast is about, if it can be undone.
-        undo: Option<PreviousCoverId>,
+        /// The change the toast is about, if it can be undone.
+        undo: Option<Undo>,
     },
     /// Saving, removing or restoring a cover failed; the song is unchanged.
     CoverFailed(String),
+    /// A song and its file have a new name. Sent before the reloaded library, which takes longer,
+    /// because the player must know at once.
+    SongRenamed(SongRename),
+    /// Renaming a song failed, or wasn't needed. The song is unchanged.
+    SongNotRenamed {
+        track: TrackId,
+        /// The name that didn't work, and why.
+        failed: Option<(String, String)>,
+    },
     /// Previous covers were deleted.
     PreviousCoversUpdated(PreviousCovers),
     /// An image picked as a new cover was decoded, or couldn't be.
@@ -340,6 +357,11 @@ pub enum LibraryCommand {
     },
     DeletePreviousCover(PreviousCoverId),
     DeleteAllPreviousCovers,
+    RenameSong {
+        track: TrackId,
+        name: String,
+    },
+    UndoRename(SongRename),
     SaveSetting(SettingChange),
     Shutdown,
 }
@@ -1167,6 +1189,51 @@ fn run_library_worker(
                 let result = delete_all_previous_covers(&mut lib, &paths).map(|_| ());
                 emit_previous_covers_deleted(&lib, &bg_tx, &waker, result);
             }
+            LibraryCommand::RenameSong { track, name } => {
+                match rename_song(&mut lib, &paths, track, &name) {
+                    Ok(Some(rename)) => emit_song_renamed(
+                        &lib,
+                        &bg_tx,
+                        &waker,
+                        &cancel,
+                        rename,
+                        applied_playlist_seq,
+                    ),
+                    Ok(None) => {
+                        let ev = BgEvent::SongNotRenamed {
+                            track,
+                            failed: None,
+                        };
+                        send_event(&bg_tx, &waker, ev);
+                    }
+                    Err(err) => {
+                        let ev = BgEvent::SongNotRenamed {
+                            track,
+                            failed: Some((name, err.to_string())),
+                        };
+                        send_event(&bg_tx, &waker, ev);
+                    }
+                }
+            }
+            LibraryCommand::UndoRename(rename) => {
+                match undo_song_rename(&mut lib, &paths, &rename) {
+                    Ok(undone) => emit_song_renamed(
+                        &lib,
+                        &bg_tx,
+                        &waker,
+                        &cancel,
+                        undone,
+                        applied_playlist_seq,
+                    ),
+                    Err(err) => {
+                        let ev = BgEvent::SongNotRenamed {
+                            track: rename.track,
+                            failed: Some((file_title(&rename.from), err.to_string())),
+                        };
+                        send_event(&bg_tx, &waker, ev);
+                    }
+                }
+            }
             LibraryCommand::SaveSetting(change) => {
                 if let Err(err) = change.save(&mut lib) {
                     send_event(
@@ -1212,7 +1279,7 @@ fn emit_cover_changed(
             waker,
             cancel,
             Some(done),
-            change.undo,
+            change.undo.map(Undo::Cover),
             playlist_seq,
         ),
         Err(err) => send_event(
@@ -1221,6 +1288,26 @@ fn emit_cover_changed(
             BgEvent::CoverFailed(format!("{failed}: {err}")),
         ),
     }
+}
+
+fn emit_song_renamed(
+    lib: &Library,
+    bg_tx: &Sender<BgEvent>,
+    waker: &Waker,
+    cancel: &AtomicBool,
+    rename: SongRename,
+    playlist_seq: u64,
+) {
+    send_event(bg_tx, waker, BgEvent::SongRenamed(rename.clone()));
+    emit_tracks_updated(
+        lib,
+        bg_tx,
+        waker,
+        cancel,
+        Some(&format!("Renamed to {}", file_title(&rename.to))),
+        Some(Undo::Rename(rename)),
+        playlist_seq,
+    );
 }
 
 fn emit_previous_covers_deleted(
@@ -1248,7 +1335,7 @@ fn emit_tracks_updated(
     waker: &Waker,
     cancel: &AtomicBool,
     toast: Option<&str>,
-    undo: Option<PreviousCoverId>,
+    undo: Option<Undo>,
     playlist_seq: u64,
 ) {
     // Quitting: the change is stored, and nobody is left to show it to.

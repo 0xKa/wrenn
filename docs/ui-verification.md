@@ -86,6 +86,12 @@ Current scenes in `SCENES`:
 | `cover-restore-none` | Restore dialog for a song that had no cover (follows `--theme`) |
 | `cover-undo` | "Cover saved" toast with Undo (follows `--theme`) |
 | `song-menu-restore` | Song context menu with "Restore previous cover…" (follows `--theme`) |
+| `title-menu` | The now-playing title's context menu (follows `--theme`) |
+| `queue-menu` | A queue row's context menu (follows `--theme`) |
+| `song-rename` | "Rename song" dialog (follows `--theme`) |
+| `song-rename-light` | `song-rename` in the light theme |
+| `song-rename-refused` | `song-rename` with a name that can't be used (follows `--theme`) |
+| `small-song-rename` | `song-rename` in a small window (`420×620`) (follows `--theme`) |
 | `settings` | Settings, on Appearance (follows `--theme`) |
 | `settings-light` | `settings` in the light theme |
 | `settings-playback` | Settings, on Playback (follows `--theme`) |

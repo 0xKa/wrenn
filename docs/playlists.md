@@ -53,7 +53,7 @@ music library to another directory, renaming audio files, or switching machines:
 |---|---|---|---|
 | `path` | `string` | always written | Absolute path of the audio file at export time. |
 | `relative_path` | `string` | omitted if outside configured folders | Path relative to the deepest matching configured music folder, normalized with `/` separators. |
-| `title` | `string` | always written | Track title snapshot. |
+| `title` | `string` | always written | The title stored in the file, not the file name that Wrenn shows. It finds the song on a computer where the file has another name. |
 | `artist` | `string` | always written | Track artist snapshot. |
 | `album` | `string` | always written | Album title snapshot. |
 | `album_artist` | `string` | omitted for missing entries | Album artist snapshot when linked to a library track. |
@@ -88,7 +88,7 @@ hit wins):
    same-size track matches and `duration_ms > 0`, tracks within ±2 s duration are checked next.
 5. **Conservative path suffix:** component-aligned `Path::ends_with` match on `entry.relative_path`
    ONLY when the normalized path has at least **two** path components (rejecting bare filenames like
-   `01.flac`) AND the candidate does not contradict the entry's metadata (title, known artist, or
+   `01.flac`) AND the candidate does not contradict the entry's metadata (stored title, known artist, or
    duration within ±2 s when present). Running this after MBID and fingerprint ensures common names
    like `Disc 1/01.flac` never preempt stronger identifiers or link unrelated tracks. Suffix ties
    prefer matching folded artist/title and closest duration.
@@ -106,7 +106,7 @@ totals.
 - Entries that fail all five rules are **never dropped**. They are stored in `playlist_entries` with
   `track_id = NULL` and their metadata/path snapshot intact, and reported in
   `ImportReport { playlist_id, name, matched_by: MatchCounts, missing }`.
-- Missing entries render dimmed with a `MISSING` badge and are skipped when playing the playlist.
+- Missing entries render dimmed under their file's name with a `MISSING` badge and are skipped when playing the playlist.
 - When a later scan indexes a matching audio file (or moves/renames a file inside a music folder),
   `Library::commit_scan` (and `Library::upsert_covers_and_tracks`) automatically relinks
   `track_id IS NULL` entries *after* both upserts and missing-file removals in the same SQLite

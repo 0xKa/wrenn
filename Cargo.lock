@@ -2426,6 +2426,7 @@ dependencies = [
  "image",
  "lofty",
  "rusqlite",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",

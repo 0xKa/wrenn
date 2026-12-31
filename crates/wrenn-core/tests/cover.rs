@@ -124,7 +124,7 @@ impl Fixture {
 fn details(t: &Track) -> impl PartialEq + std::fmt::Debug + use<> {
     (
         t.id,
-        t.title.clone(),
+        t.tag_title.clone(),
         t.artist.clone(),
         t.album.clone(),
         t.album_artist.clone(),
@@ -144,7 +144,7 @@ fn sets_replaces_and_removes_covers_in_every_format() {
 
     for song in SONGS {
         let before = fx.track(song);
-        assert_eq!(before.title, "Tëst song", "{song}");
+        assert_eq!(before.tag_title, "Tëst song", "{song}");
         assert_eq!(before.cover, None, "{song}");
 
         let first = set_track_cover(&mut fx.lib, &fx.paths, before.id, &jpeg)
@@ -980,7 +980,7 @@ fn previous_covers_outlive_their_song_and_its_thumbnails() {
     fs::rename(&track.path, &away).unwrap();
     fx.scan();
     let gone = &fx.lib.previous_covers().unwrap().items[0];
-    assert_eq!((gone.track, gone.title.as_str()), (None, "Tëst song"));
+    assert_eq!((gone.track, gone.title.as_str()), (None, "song"));
     assert!(matches!(
         restore_cover(&mut fx.lib, &fx.paths, change.undo.unwrap(), false),
         Err(Error::NoPreviousCover)
