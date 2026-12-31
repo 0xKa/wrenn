@@ -92,6 +92,8 @@ Current scenes in `SCENES`:
 | `song-rename-light` | `song-rename` in the light theme |
 | `song-rename-refused` | `song-rename` with a name that can't be used (follows `--theme`) |
 | `small-song-rename` | `song-rename` in a small window (`420×620`) (follows `--theme`) |
+| `song-rename-undo` | "Renamed to…" toast with Undo and a name too long for it (follows `--theme`) |
+| `small-song-rename-undo` | `song-rename-undo` in a small window (`420×620`) (follows `--theme`) |
 | `settings` | Settings, on Appearance (follows `--theme`) |
 | `settings-light` | `settings` in the light theme |
 | `settings-playback` | Settings, on Playback (follows `--theme`) |

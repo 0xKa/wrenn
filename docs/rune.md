@@ -268,7 +268,9 @@ approach. Add a pattern when it first appears in the code.
   `SECTIONS`, built from `setting(..)` rows. `State::small_layout` is a `Cell` the view fills in, so
   Back and `Esc` know whether the section list is a page of its own.
 - **Toast with a button:** `Toast::custom(id, content)` takes any `El`, which is how the Undo toast is
-  built (`undo_toast` in `ui/mod.rs`). `Toast::new` only takes a message.
+  built (`undo_toast` in `ui/mod.rs`). `Toast::new` only takes a message, which it shortens to fit. In a
+  custom toast, the content has to be `.w_full()` and its text `.min_w(0.0).truncate()`, or long text
+  pushes the button out of the toast.
 - **Text field that opens with its text selected:** `TextEdit::set_selection(0, len)` in the state,
   plus `tx.focus(key, true)`. Focusing alone leaves the caret at the end.
 - **Cover dialog (`crates/wrenn/src/ui/cover_dialog.rs`):** a kit `Dialog` over raw decoded pixels.

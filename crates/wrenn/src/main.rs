@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use rune::{App, AppSpec, ImageCache, Key, KeyEvent, PointerPress, TextEdit, Tx, WindowGeometry};
 use wrenn_core::{
     CoverId, CoverRestoration, CoverSource, PlaylistId, PreviousCover, PreviousCoverId,
-    PreviousCovers, Repeat, unix_now,
+    PreviousCovers, Repeat, SongRename, unix_now,
 };
 
 use paths::{DataPaths, parse_data_dir_arg, parse_launch_paths};
@@ -91,6 +91,8 @@ pub const SCENES: &[Scene] = &[
     ("song-rename-light", scene_song_rename_light),
     ("song-rename-refused", scene_song_rename_refused),
     ("small-song-rename", scene_song_rename),
+    ("song-rename-undo", scene_song_rename_undo),
+    ("small-song-rename-undo", scene_song_rename_undo),
     ("settings", scene_settings),
     ("settings-light", scene_settings_light),
     ("settings-playback", scene_settings_playback),
@@ -946,6 +948,20 @@ fn scene_song_rename_light(s: &mut State) {
 fn scene_song_rename_refused(s: &mut State) {
     scene_song_rename(s);
     s.song_name_edit = TextEdit::new("Paper/Boats");
+}
+
+/// The toast after renaming a song, with a name that is too long for it.
+fn scene_song_rename_undo(s: &mut State) {
+    let track = &s.tracks[13];
+    let undo = Undo::Rename(SongRename {
+        track: track.id,
+        from: track.path.clone(),
+        to: track.path.clone(),
+    });
+    s.show_toast(format!("Renamed to {}", track.title), false);
+    if let Some(toast) = &mut s.toast {
+        toast.undo = Some(undo);
+    }
 }
 
 fn setup_settings(s: &mut State, page: SettingsPage) {
@@ -5519,6 +5535,19 @@ mod tests {
         assert!(rt.state.rename_dialog.is_none());
         assert_eq!(rt.state.track(id).unwrap().title, "song");
         assert_eq!(song_files(&tmp), ["Taken.flac", "song.flac"]);
+    }
+
+    #[test]
+    fn a_long_name_leaves_room_for_undo_in_the_toast() {
+        let undo_at = |scene: fn(&mut State)| {
+            let mut s = State::demo();
+            scene(&mut s);
+            let mut rt = headless_rt(s);
+            rt.settle_all();
+            rt.find("toast-undo").unwrap()
+        };
+        // "Cover saved" has plenty of room, so that is where the button belongs.
+        assert_eq!(undo_at(scene_song_rename_undo), undo_at(scene_cover_undo));
     }
 
     #[test]

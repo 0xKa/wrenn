@@ -251,10 +251,10 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     })
 }
 
-/// A message with an "Undo" button beside it.
+/// A message with an "Undo" button beside it. A long message is cut off, so the buttons always fit.
 fn undo_toast(message: &str, t: &theme::Tokens) -> El {
     row()
-        .grow(1.0)
+        .w_full()
         .min_w(0.0)
         .gap(10.0)
         .center_y()
@@ -262,7 +262,10 @@ fn undo_toast(message: &str, t: &theme::Tokens) -> El {
             text(message.to_owned())
                 .font(theme::BODY_SEMIBOLD)
                 .color(t.ink)
-                .grow(1.0),
+                .grow(1.0)
+                .min_w(0.0)
+                .truncate()
+                .help_when_truncated(message.to_owned()),
         )
         .child(
             row()
