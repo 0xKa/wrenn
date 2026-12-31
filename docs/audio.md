@@ -18,7 +18,7 @@ non-blocking: commands are queued over an unbounded `std::sync::mpsc` channel to
 | `play()` / `pause()` / `toggle()` | Resumes, pauses, or toggles playback when a track is loaded. |
 | `stop()` | Stops playback and clears both the current and preloaded tracks (does not emit `Ended`). |
 | `seek(position_ms: u64)` | Seeks to an absolute position (`absolute+exact`) within the current track. If called before `FileLoaded`, the target is stored as a pending seek and applied automatically on `FileLoaded`. |
-| `set_level(&Path, level: u8)` | Changes the current track's level. Ignored if another track is current by then. |
+| `set_level(&Path, level: u8)` | Changes the current track's level, heard at once. Ignored if another track is current by then. |
 | `set_volume(volume: u8)` | Sets the output's volume (`0..=100`; values above `100` are clamped). It applies on top of the track's level. |
 | `set_muted(muted: bool)` | Sets mute state. |
 
@@ -42,7 +42,7 @@ queue replacements.
 | `TrackAdvanced { generation, path }` | mpv moved gaplessly from the current track to the preloaded next track (keeps the same `generation`). The caller should verify the path, advance its queue, and call `set_next` with the new following track. |
 | `Ended { generation }` | The current track reached EOF naturally and mpv entered `idle-active` because no next track was preloaded. The backend is now idle; resuming requires a new `load`. |
 | `Error { generation, path, next_track, message }` | A track could not be opened or decoded. `next_track` is `true` when the failure happened while advancing gaplessly to a preloaded next track (without a preceding `TrackAdvanced`). The backend stops playback without auto-advancing so the caller owns error-skipping exclusively. Non-fatal seek/property/preload command failures are logged and never emit `Error`. |
-| `Volume(u8)` / `Muted(bool)` | Echoes whenever the output's volume (`0..=100`) or mute state changes. A track's level isn't in it. |
+| `Volume(u8)` / `Muted(bool)` | Echoes whenever the output's volume (`0..=100`) or mute state changes. A track's level isn't in it, although it uses mpv's `volume` too. |
 
 ## Gapless playback and error-skip ownership
 
@@ -85,22 +85,34 @@ on Ubuntu 24.04). The fallback hasn't been run against an old libmpv.
 
 ## Track levels
 
-Each track has a level (`0..=100`, the same loudness curve as mpv's `volume`: gain = (level/100)³). It
-is an audio filter, `af=@level:lavfi=[volume=...]`, set as an option of that file. So it is part of the
-track's audio, from its first sample to its last.
+Each track has a level (`0..=100`, the same loudness curve as mpv's `volume`: gain = (level/100)³). Two
+gains make it up, decided in `crates/wrenn-audio/src/level.rs`:
 
-- **Don't use mpv's `volume` for this**, neither the property nor the per-file option. It changes the
-  output, including what is already waiting to be heard, and mpv moves to the next track about 180 ms
-  before that track is heard. Going from a track at 40 to one at 100, the end of the first was played
-  16 times too loud. With the filter, the change was measured at exactly the first sample of the new
-  track, with no gap (FLAC, MP3, and MP3 to FLAC, through PipeWire).
-- **A changed level is heard about 0.2 s later**, once the audio that was already filtered has played.
-  Setting `af` doesn't interrupt the sound. `set_volume` is heard at once.
+- **The filter**, `af=@level:lavfi=[volume=...]`, set as an option of that file. It is part of the
+  track's audio, from its first sample to its last, so it never reaches another track. A change is
+  heard 0.1 to 0.3 s late, once the audio that was already filtered has played.
+- **The trim**, a factor on mpv's `volume`. A change is heard at once, but it also reaches whatever
+  else is waiting to be heard. mpv moves to the next track about 0.1 to 0.2 s before that one is heard.
+
+A track starts with its level in the filter and a trim of 1. `set_level` changes only the trim. Once
+the level has stood for 0.5 s, the gain moves from the trim to the filter by 2 dB per second of
+playback. The two sides are heard up to 0.3 s apart, which is less than 1 dB at that pace. When the
+trim is back at 1, the next track starts at exactly its own level, without a gap.
+
+- **Don't give tracks their level with `volume` alone.** Going from a track at 40 to one at 100, the
+  end of the first was played 16 times too loud.
+- **Don't change the filter by setting `af` repeatedly.** Each time recreates it, and a drag made
+  about 30 breaks in the sound. `af-command` doesn't, but mpv forgets its value when it recreates the
+  filter, such as on a seek, so `af` is set once before a seek.
+- **If the track ends before the trim is back at 1,** a trim below 1 stays until the old track is over,
+  so the new one is too quiet for its first moments (60 ms measured). A trim above 1 ends as soon as
+  mpv moves on, so the new one is never too loud.
+- **A trim above 1** turns the output up past 100 (hence `volume-max`). The filter is recreated at its
+  current level first if it could otherwise come back louder than 100.
 - **Every track has the filter, also at 100.** Its output is floating point, and mpv only plays two
   tracks without a gap when their audio has the same format.
-- A level set while the track is still opening is applied on `FileLoaded`, because the file's own
-  `af` option would replace it. Of several levels for one track waiting in the channel, only the last
-  is applied.
+
+Measured through PipeWire with 60 changes a second: no breaks, and 6 ms slower than `set_volume`.
 
 ## mpv options and backend notes
 
@@ -122,6 +134,7 @@ track's audio, from its first sample to its last.
 | `ytdl` | `no` | Local files only; disable yt-dlp integration. |
 | `audio-client-name` | `config.client_name` | Application name shown in PipeWire / PulseAudio (defaults to `"wrenn"`). |
 | `volume` | `config.initial_volume` | Initial volume (`0..=100`, defaults to `100`). |
+| `volume-max` | `1000` | Room for a track's trim above 1 (see "Track levels"). |
 | `ao` | `config.audio_output` | Optional audio output driver override (headless tests set `Some("null")`). |
 | `ao=pcm`, `ao-pcm-file` | `config.record_to` | Records the audio as WAV instead of playing it. For tests only: it runs faster than real time and ignores pause. |
 
@@ -172,9 +185,10 @@ and the 3-second mono Ogg Vorbis tone in `crates/wrenn-audio/tests/fixtures/tone
 by `scripts/fixtures`). No sound server or `ffmpeg` binary is required at test time.
 
 `crates/wrenn-audio/tests/levels.rs` records what is played and checks the level of every sample
-across a gapless change, and after a changed level and a seek. A recording has no output buffer, so
-it can't show a level that reaches the end of the previous track. The tests therefore also check that
-the output's volume never changes.
+across a gapless change, after a changed level and a seek, and after a change in a track's last
+moments. A recording has no output buffer, so it can't show a change that reaches the end of the
+previous track, or how late one is heard. The tests therefore also check that nothing but the player
+changes mpv's `volume`. For the rest, record a PipeWire null sink.
 
 To play local files from a terminal through your system audio output and inspect the emitted
 events:

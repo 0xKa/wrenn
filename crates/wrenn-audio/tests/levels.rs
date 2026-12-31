@@ -103,7 +103,8 @@ fn recorder(pipe: PathBuf) -> Recorder {
 }
 
 impl Recorder {
-    /// What was heard until the end. Checks that the output's own volume stayed at 100.
+    /// What was heard until the end. Checks that nobody but the player's levels changed the output's
+    /// own volume.
     ///
     /// The output changes what is already waiting to be heard, so a level set there also reaches
     /// the last moments of the track before. A recording doesn't show that, because nothing waits
@@ -139,6 +140,9 @@ fn assert_level(samples: &[f32], level: u8, what: &str) {
 const SECOND: usize = RATE as usize;
 /// The seconds the first track lasts. Long enough for the commands after `load` to arrive.
 const LONG: usize = 20;
+/// The seconds of the track after a late change. mpv is heard from about every 80 ms, which is more
+/// than a second of a recording.
+const NEXT: usize = 6;
 
 #[test]
 fn each_track_has_its_own_level_from_its_first_to_its_last_sample() {
@@ -163,14 +167,22 @@ fn each_track_has_its_own_level_from_its_first_to_its_last_sample() {
     });
 }
 
+/// Like `assert_level`, for a level that two gains make up. They take turns, and one is heard later.
+fn assert_about(samples: &[f32], level: u8, what: &str) {
+    for (i, heard) in samples.iter().enumerate() {
+        let off = heard / gain(level);
+        assert!((0.9..1.1).contains(&off), "{what}: {off} at sample {i}");
+    }
+}
+
 #[test]
 fn a_changed_level_survives_seeking_and_stays_with_its_track() {
     let dir = tempfile::tempdir().unwrap();
     let a = square_wave(dir.path(), "a.wav", LONG);
-    let b = square_wave(dir.path(), "b.wav", 1);
+    let b = square_wave(dir.path(), "b.wav", NEXT);
     let recorder = recorder(dir.path().join("out"));
     let player = &recorder.player;
-    player.load(&a, false, 1, 100);
+    player.load(&a, false, 1, 60);
     player.set_next(Some((&b, 80)));
     // A quick drag. Only the last level counts.
     for level in [90, 20, 70, 50] {
@@ -183,8 +195,38 @@ fn a_changed_level_survives_seeking_and_stays_with_its_track() {
 
     // What was heard before the seek comes first.
     let heard = recorder.finish();
-    let after_seek = &heard[heard.len() - (left + 1) * SECOND..];
+    let after_seek = &heard[heard.len() - (left + NEXT) * SECOND..];
     let (first, second) = after_seek.split_at(left * SECOND);
-    assert_level(first, 50, "changed track");
-    assert_level(second, 80, "next track");
+    assert_about(first, 50, "changed track");
+    // The change may not have moved into the first track's audio by its end. The second track then
+    // starts quieter, never louder.
+    let loudest = second.iter().copied().fold(0.0, f32::max);
+    assert!(loudest <= gain(80) + 0.001, "next track: {loudest}");
+    assert_level(&second[(NEXT - 1) * SECOND..], 80, "next track");
+}
+
+#[test]
+fn a_level_changed_in_the_last_moments_is_never_too_loud() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = square_wave(dir.path(), "a.wav", LONG);
+    let b = square_wave(dir.path(), "b.wav", NEXT);
+    thread::scope(|scope| {
+        for (from, to, next) in [(80, 30, 100), (30, 90, 40), (100, 0, 60)] {
+            let (a, b, pipe) = (&a, &b, dir.path().join(format!("{from}-{to}-{next}")));
+            scope.spawn(move || {
+                let recorder = recorder(pipe);
+                recorder.player.load(a, false, 1, from);
+                recorder.player.set_next(Some((b, next)));
+                recorder.player.seek((LONG as u64 - 2) * 1000);
+                recorder.player.set_level(a, to);
+
+                let heard = recorder.finish();
+                let (first, second) = heard[heard.len() - (1 + NEXT) * SECOND..].split_at(SECOND);
+                let loudest = |samples: &[f32]| samples.iter().copied().fold(0.0, f32::max);
+                assert!(loudest(first) <= gain(from.max(to)) + 0.001);
+                assert!(loudest(second) <= gain(next) + 0.001);
+                assert_level(&second[(NEXT - 1) * SECOND..], next, "next track");
+            });
+        }
+    });
 }

@@ -4988,7 +4988,7 @@ mod tests {
         s.flush_player_commands();
         fake.take_commands();
 
-        // The output goes down before the song's level goes up.
+        // Whichever makes it quieter goes first.
         s.set_song_volumes(false);
         assert_eq!(s.volume, 75);
         s.flush_player_commands();
@@ -5004,8 +5004,6 @@ mod tests {
         s.flush_player_commands();
         assert_eq!(fake.take_commands(), vec![PlayerCommand::SetVolume(60)]);
 
-        // The output goes up once the song's level is heard.
-        s.position_ms = 1_000;
         s.set_song_volumes(true);
         assert_eq!(s.volume, 40);
         s.flush_player_commands();
@@ -5013,23 +5011,10 @@ mod tests {
             fake.take_commands(),
             vec![
                 PlayerCommand::SetLevel(a, 40),
+                PlayerCommand::SetVolume(100),
                 PlayerCommand::SetNext(Some((b, 60))),
             ]
         );
-        let generation = s.playback_gen;
-        for (position_ms, raised) in [(1_300, false), (1_500, true), (1_700, false)] {
-            s.apply_player_event(PlayerEvent::Position {
-                generation,
-                position_ms,
-            });
-            s.flush_player_commands();
-            let expected = if raised {
-                vec![PlayerCommand::SetVolume(100)]
-            } else {
-                Vec::new()
-            };
-            assert_eq!(fake.take_commands(), expected, "at {position_ms} ms");
-        }
     }
 
     #[test]

@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 use libmpv2::events::{Event, PropertyData};
 use libmpv2::{Format, Mpv, mpv_end_file_reason, mpv_error};
 
+use crate::level::{MAX_OUTPUT, TrackLevel};
 use crate::{Error, EventCallback, Player, PlayerEvent, Result};
 
 const PROP_DURATION: u64 = 1;
@@ -30,6 +31,10 @@ const WAKE_PROPERTY: &str = "user-data/wrenn-wake";
 
 /// Minimum interval between routine `Position` events while playing (~5 updates/second).
 const POSITION_EMIT_INTERVAL: Duration = Duration::from_millis(200);
+
+/// The position, in seconds, from which nothing of the previous track is heard anymore. mpv reports
+/// 0 while that is still playing.
+const HEARD_AT: f64 = 0.05;
 
 /// Configuration for constructing an [`MpvPlayer`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -229,6 +234,7 @@ fn init_mpv(config: &MpvConfig, initial_volume: u8) -> Result<Mpv> {
         init.set_option("ytdl", "no")?;
         init.set_option("audio-client-name", config.client_name.as_str())?;
         init.set_option("volume", i64::from(initial_volume))?;
+        init.set_option("volume-max", MAX_OUTPUT)?;
         if let Some(ao) = &config.audio_output {
             init.set_option("ao", ao.as_str())?;
         }
@@ -304,9 +310,11 @@ struct BackendState {
     current_gen: u64,
     awaiting_start_file: bool,
     current_path: Option<PathBuf>,
-    /// The current track's level, and the one mpv was last given for it.
-    level: u8,
-    applied_level: u8,
+    level: TrackLevel,
+    /// What `set_volume` asked for. mpv's own volume is this times the level's trim.
+    volume: f64,
+    /// The last volume given to mpv.
+    output: f64,
     next: Option<NextTrack>,
     next_appended: bool,
     file_loaded: bool,
@@ -332,8 +340,9 @@ impl BackendState {
             current_gen: 0,
             awaiting_start_file: false,
             current_path: None,
-            level: 100,
-            applied_level: 100,
+            level: TrackLevel::new(100),
+            volume: f64::from(initial_volume),
+            output: f64::from(initial_volume),
             next: None,
             next_appended: false,
             file_loaded: false,
@@ -398,8 +407,11 @@ impl BackendState {
                 self.active = true;
                 self.awaiting_start_file = true;
                 self.current_path = Some(path.clone());
-                self.level = level;
-                self.applied_level = level;
+                // The old track can be heard until the new one starts, so only turn it down.
+                if self.level.trim() > 1.0 {
+                    self.set_output(mpv, 1.0);
+                }
+                self.level = TrackLevel::new(level);
                 self.next = None;
                 self.next_appended = false;
                 self.file_loaded = false;
@@ -436,7 +448,7 @@ impl BackendState {
             }
             Command::SetLevel(path, level) => {
                 if self.current_path.as_ref() == Some(&path) {
-                    self.level = level;
+                    self.level.set(level, Instant::now());
                     self.apply_level(mpv);
                 }
             }
@@ -486,8 +498,8 @@ impl BackendState {
                 }
             }
             Command::SetVolume(volume) => {
-                let clamped = volume.min(100);
-                let _ = mpv.set_property("volume", f64::from(clamped));
+                self.volume = f64::from(volume.min(100));
+                self.set_output(mpv, self.level.trim());
             }
             Command::SetMuted(muted) => {
                 let _ = mpv.set_property("mute", muted);
@@ -496,14 +508,23 @@ impl BackendState {
         }
     }
 
-    /// Gives the playing track its current level. A track that is still opening gets it on
-    /// `Event::FileLoaded`, because its own `af` option would replace one set before that.
+    /// Brings mpv to the current track's level. Until the track has loaded, the previous one may
+    /// still be heard, so it's done on `Event::FileLoaded` then.
     fn apply_level(&mut self, mpv: &Mpv) {
-        if !self.active || !self.file_loaded || self.level == self.applied_level {
+        if !self.active || !self.file_loaded {
             return;
         }
-        match mpv.set_property("af", level_filter(self.level)) {
-            Ok(()) => self.applied_level = self.level,
+        if self.level.needs_recreating() {
+            self.recreate_filter(mpv);
+        }
+        self.set_output(mpv, self.level.trim());
+    }
+
+    /// Gives mpv a filter that starts at the level it has now. Doing this often interrupts the
+    /// sound, so it isn't how a level is changed.
+    fn recreate_filter(&mut self, mpv: &Mpv) {
+        match mpv.set_property("af", level_filter(self.level.filter())) {
+            Ok(()) => self.level.recreated(),
             Err(err) => eprintln!(
                 "wrenn-audio: failed to set the track's level: {}",
                 describe_mpv_error(&err)
@@ -511,7 +532,44 @@ impl BackendState {
         }
     }
 
+    /// Changes the level of the filter without interrupting the sound.
+    fn update_filter(&self, mpv: &Mpv) {
+        let gain = gain(self.level.filter()).to_string();
+        if let Err(err) = mpv.command("af-command", &["level", "volume", &gain, "volume"]) {
+            eprintln!(
+                "wrenn-audio: failed to change the track's level: {}",
+                describe_mpv_error(&err)
+            );
+        }
+    }
+
+    fn set_output(&mut self, mpv: &Mpv, trim: f64) {
+        self.output = self.volume * trim;
+        let _ = mpv.set_property("volume", self.output);
+    }
+
+    /// Follows the playing track with its level.
+    fn level_played_to(&mut self, mpv: &Mpv, position: f64) {
+        if position >= HEARD_AT {
+            let trim = self.level.trim();
+            self.level.heard();
+            if self.level.trim() != trim {
+                self.apply_level(mpv);
+            }
+        }
+        if self.level.play_to(position, Instant::now()) {
+            self.update_filter(mpv);
+            self.apply_level(mpv);
+        }
+    }
+
     fn apply_seek(&mut self, mpv: &Mpv, position_ms: u64) {
+        // A seek drops everything that was waiting to be heard, and recreates the filter.
+        self.level.heard();
+        self.apply_level(mpv);
+        if self.level.is_recreated_differently() {
+            self.recreate_filter(mpv);
+        }
         let target = format!("{:.3}", position_ms as f64 / 1000.0);
         self.seek_in_progress = true;
         self.seek_event_seen = false;
@@ -603,7 +661,7 @@ impl BackendState {
                 change,
                 ..
             }) => {
-                self.handle_global_property_change(prop_id, change);
+                self.handle_global_property_change(mpv, prop_id, change);
                 return true;
             }
             _ => {}
@@ -622,6 +680,8 @@ impl BackendState {
                 self.pending_eof = false;
                 self.seek_in_progress = false;
                 self.seek_event_seen = false;
+                // mpv has dropped what was left of the previous track.
+                self.set_output(mpv, self.level.trim());
             }
             return true;
         }
@@ -645,6 +705,12 @@ impl BackendState {
             Ok(Event::Seek) => {
                 self.seek_in_progress = true;
                 self.seek_event_seen = true;
+            }
+            Ok(Event::AudioReconfig) if self.file_loaded => {
+                // mpv may have recreated the filter, such as for another output device.
+                if self.level.is_recreated_differently() {
+                    self.update_filter(mpv);
+                }
             }
             Ok(Event::PlaybackRestart) => {
                 // Only complete a seek after mpv's own `Event::Seek` has been observed; otherwise
@@ -683,8 +749,8 @@ impl BackendState {
         if pos > 0 {
             self.current_path = match self.next.take() {
                 Some(next) => {
-                    self.level = next.level;
-                    self.applied_level = next.level;
+                    self.level.advance(next.level);
+                    self.set_output(mpv, self.level.trim());
                     Some(next.path)
                 }
                 None => mpv.get_property::<String>("path").ok().map(PathBuf::from),
@@ -804,11 +870,18 @@ impl BackendState {
         });
     }
 
-    fn handle_global_property_change(&mut self, prop_id: u64, change: PropertyData<'_>) {
+    fn handle_global_property_change(&mut self, mpv: &Mpv, prop_id: u64, change: PropertyData<'_>) {
         match (prop_id, change) {
-            (PROP_VOLUME, PropertyData::Double(vol)) => {
-                if vol.is_finite() {
-                    let rounded = vol.clamp(0.0, 100.0).round() as u8;
+            (PROP_VOLUME, PropertyData::Double(_)) => {
+                // The event can be older than the last change, so look at what mpv has now. The
+                // trim isn't part of what is reported.
+                if let Ok(output) = mpv.get_property::<f64>("volume") {
+                    let volume = if (output - self.output).abs() < 0.01 {
+                        self.volume
+                    } else {
+                        output
+                    };
+                    let rounded = volume.clamp(0.0, 100.0).round() as u8;
                     if self.last_volume != rounded {
                         self.last_volume = rounded;
                         self.emit(PlayerEvent::Volume(rounded));
@@ -853,6 +926,7 @@ impl BackendState {
                 if !self.file_loaded || self.seek_in_progress {
                     return;
                 }
+                self.level_played_to(mpv, secs);
                 if self.playback_state != PlaybackState::Playing {
                     return;
                 }
@@ -909,8 +983,7 @@ impl BackendState {
         };
 
         self.current_path = Some(next.path);
-        self.level = next.level;
-        self.applied_level = next.level;
+        self.level = TrackLevel::new(next.level);
         self.next_appended = false;
         self.awaiting_start_file = true;
         self.file_loaded = false;
@@ -957,16 +1030,22 @@ impl BackendState {
 ///
 /// Every track has the filter, also at 100: mpv only plays two tracks without a gap when their audio
 /// has the same format, and the filter's output is always floating point.
-fn level_filter(level: u8) -> String {
-    let gain = (f64::from(level.min(100)) / 100.0).powi(3);
-    format!("@level:lavfi=[volume=volume={gain:.6}:precision=float]")
+fn level_filter(level: f64) -> String {
+    format!(
+        "@level:lavfi=[volume=volume={}:precision=float]",
+        gain(level)
+    )
+}
+
+fn gain(level: f64) -> f64 {
+    (level / 100.0).powi(3)
 }
 
 /// Runs `loadfile` with the track's level as an option of that file only.
 ///
 /// mpv 0.38 put an index before the options, and older versions reject it.
 fn load_file(mpv: &Mpv, path: &str, mode: &str, level: u8) -> libmpv2::Result<()> {
-    let options = format!("af={}", level_filter(level));
+    let options = format!("af={}", level_filter(f64::from(level)));
     mpv.command("loadfile", &[path, mode, "-1", &options])
         .or_else(|_| mpv.command("loadfile", &[path, mode, &options]))
 }
@@ -1003,8 +1082,7 @@ fn run_event_loop(
                     return;
                 }
                 Ok(cmd) => {
-                    // Dragging a slider queues many levels. Each one rebuilds mpv's filter, so only
-                    // a track's last one is worth applying.
+                    // Dragging a slider queues many levels, and only a track's last one counts.
                     if let Command::SetLevel(path, _) = &cmd {
                         batch.retain(|old| !matches!(old, Command::SetLevel(p, _) if p == path));
                     }

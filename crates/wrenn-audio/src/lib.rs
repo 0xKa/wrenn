@@ -6,6 +6,7 @@
 #![forbid(unsafe_code)]
 
 pub mod error;
+mod level;
 pub mod mpv;
 
 use std::path::{Path, PathBuf};
@@ -129,8 +130,8 @@ pub trait Player: Send {
     fn set_next(&self, next: Option<(&Path, u8)>);
 
     /// Changes the level of the track at `path`, if it is the current one. Playback may have moved on
-    /// to the next track before the caller heard of it, and that one has its own level. Audio that is already buffered keeps the old one, so
-    /// it is heard about 0.2 s later.
+    /// to the next track before the caller heard of it, and that one has its own level. A change is
+    /// heard at once.
     fn set_level(&self, path: &Path, level: u8);
 
     /// Resumes playback if paused.

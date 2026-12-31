@@ -59,9 +59,6 @@ const COVER_LIMITS: ImageLimits = ImageLimits::new()
 /// Debounce window before persisting playback state changes to SQLite.
 const PERSIST_DEBOUNCE_SECS: f64 = 0.5;
 
-/// How much of a song has to play before a new level is heard: mpv's audio buffer and a margin.
-const LEVEL_HEARD_AFTER_MS: u64 = 500;
-
 /// Auto-dismiss durations for non-error and error toasts.
 const TOAST_INFO_SECS: f64 = 3.5;
 const TOAST_ERROR_SECS: f64 = 5.0;
@@ -391,9 +388,6 @@ pub struct State {
     volume_drag: bool,
     /// The level the player was last given for the next song.
     next_level: Option<u8>,
-    /// Where the song was when volumes per song were turned on, until its level is heard and the
-    /// output can go up to 100. Going up first would be a burst of noise.
-    raise_output_from: Option<u64>,
     pub seek_preview: Option<f32>,
 
     // Outboxes for audio playback and host intents
@@ -566,7 +560,6 @@ impl State {
             volumes: Volumes::default(),
             volume_drag: false,
             next_level: None,
-            raise_output_from: None,
             muted: false,
             seek_preview: None,
             pending: Vec::new(),
@@ -1877,7 +1870,6 @@ impl State {
                 generation,
                 level,
             });
-            self.raise_output();
             self.push_set_next();
         } else {
             self.duration_ms = 0;
@@ -2739,19 +2731,13 @@ impl State {
         self.settle_volumes();
         self.change_setting(SettingChange::SongVolumes(on));
         self.enter_song();
-        self.raise_output_from = None;
         let volume = PlayerCommand::SetVolume(self.output_volume());
         let current = self.current_path().filter(|_| self.loaded_in_player);
         if let Some(path) = current {
-            // The output changes at once and the level a moment later, so whichever is quieter goes
-            // first.
-            let level = self.level_of(&path);
-            if on {
-                self.raise_output_from = Some(self.position_ms);
-            } else {
-                self.pending.push(volume);
-            }
-            self.push_level(path, level);
+            // Whichever makes it quieter goes first.
+            let level = PlayerCommand::SetLevel(path.clone(), self.level_of(&path));
+            self.pending
+                .extend(if on { [level, volume] } else { [volume, level] });
             self.push_set_next();
         } else {
             self.pending.push(volume);
@@ -2782,13 +2768,6 @@ impl State {
     fn push_level(&mut self, path: PathBuf, level: u8) {
         if self.loaded_in_player {
             self.pending.push(PlayerCommand::SetLevel(path, level));
-        }
-    }
-
-    fn raise_output(&mut self) {
-        if self.raise_output_from.take().is_some() {
-            self.pending
-                .push(PlayerCommand::SetVolume(self.output_volume()));
         }
     }
 
@@ -2954,11 +2933,6 @@ impl State {
                 true
             }
             PlayerEvent::Position { position_ms, .. } => {
-                if let Some(from) = self.raise_output_from
-                    && position_ms.abs_diff(from) >= LEVEL_HEARD_AFTER_MS
-                {
-                    self.raise_output();
-                }
                 if self.seek_preview.is_some() {
                     return false;
                 }
@@ -2991,7 +2965,6 @@ impl State {
                     self.queue.next();
                     self.current_track = self.queue.current();
                     self.enter_song();
-                    self.raise_output();
                     // It was changed too shortly before for the player to preload it again.
                     if let Some(path) = self.current_path()
                         && self.next_level != Some(self.level_of(&path))
@@ -3509,7 +3482,6 @@ impl State {
                 }
                 BgEvent::PlayerReady(player) => {
                     player.set_volume(self.output_volume());
-                    self.raise_output_from = None;
                     if self.muted {
                         player.set_muted(true);
                     }
