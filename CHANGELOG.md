@@ -6,25 +6,35 @@ and Removed. See docs/releasing.md.
 
 ## Unreleased
 
-- Wrenn reopens at the size you left it, and maximized if it was maximized.
-- Wrenn remembers the volume of each song. The volume slider now changes only the song that is
-  playing, and that song plays at the same volume every time. All other songs play at "Volume for
-  other songs", under Playback in Settings, which starts at the volume you have now. To have one volume
-  for all songs again, turn off "Remember volume for each song" there.
-- Albums are gone from the app: the Albums tab and pages, the Album column in Songs and playlists,
-  "Go to album", and album names under songs. Searching for an album's name still finds its songs, and
-  the terminal commands for albums still work.
-- Small windows have an Artists tab, where the Albums tab was.
-- Long lists have a scroll bar: a thin line at the right edge that grows when you point near it. Drag
-  it, or click above or below it.
-- Songs are now called what their files are called, without the extension, everywhere in Wrenn and in the
-  terminal commands. Before, Wrenn showed the title stored in the file. That title isn't changed, and
-  artists still come from the file.
+### Added
+
 - Rename a song: right-click it in a list, in the queue or under the big cover, and choose "Rename…".
   This renames its file. The song stays in your playlists and keeps its volume, and plays on if it's
   playing. The message at the bottom has an "Undo" button.
-- "Show in file manager" in the same right-click menus opens the folder of a song.
-- Once this version has opened your library, Wrenn 1.0.0 can't open it anymore.
+- Wrenn remembers the volume of each song. The volume slider, the media controls and `wrenn volume`
+  now change only the song that is playing, and that song plays at the same volume every time. All
+  other songs play at "Volume for other songs", under Playback in Settings, which starts at the
+  volume you have now. To have one volume for all songs again, turn off "Remember volume for each
+  song" there.
+- "Show in file manager" in the right-click menu of a song opens its folder.
+- Long lists have a scroll bar: a thin line at the right edge that grows when you point near it. Drag
+  it, or click above or below it.
+- Wrenn reopens at the size you left it, and maximized if it was maximized.
+
+### Changed
+
+- This version upgrades your library when it first opens it. Wrenn 1.0.0 and older can't open the
+  library after that.
+- Songs are now called what their files are called, without the extension, everywhere in Wrenn and in
+  the terminal commands. Search looks for these names too. Before, Wrenn showed the title stored in
+  the file. That title isn't changed, and artists still come from the file.
+- Small windows have an Artists tab, where the Albums tab was.
+
+### Removed
+
+- Albums are gone from the app: the Albums tab and pages, the Album column in Songs and playlists,
+  "Go to album", and album names under songs. Searching for an album's name still finds its songs, and
+  the terminal commands for albums still work.
 
 ## 1.0.0 - 2026-12-31
 
