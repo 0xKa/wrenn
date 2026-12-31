@@ -29,8 +29,8 @@ pub const CONTROL_RADIUS: f32 = 6.0;
 pub const SEARCH_RADIUS: f32 = 8.0;
 /// Standard track row height (compact density).
 pub const ROW_HEIGHT: f32 = 32.0;
-/// Room at the end of a row whose last part is a button, so the scroll bar isn't over it.
-pub const SCROLL_BAR_ROOM: f32 = 16.0;
+/// The gap between the rows of a list and the right edge of its sheet, where the scroll bar is.
+pub const SCROLL_BAR_GAP: f32 = 8.0;
 
 // Typography scale from `docs/design.md`.
 pub const WORDMARK: TextStyle = TextStyle::new(16.0, 700.0).tracking(-0.32);
@@ -246,10 +246,11 @@ pub fn kit(dark: bool) -> &'static Kit {
 }
 
 /// The scroll bar of every list: a faint line while there is more to see, which grows as soon as the
-/// pointer is within 14 points of the edge.
-pub fn scroll_bar(t: &Tokens) -> ScrollBarStyle {
+/// pointer is within 14 points of the sheet's edge, which is `gap` points right of the viewport.
+pub fn scroll_bar(t: &Tokens, gap: f32) -> ScrollBarStyle {
     ScrollBarStyle::from_kit(kit(t.dark))
         .always_visible()
+        .track_offset(0.0, -gap)
         .width(3.0)
         .hover_width(7.0)
         .min_thumb(32.0)

@@ -347,7 +347,7 @@ fn sortable_queue_body(
                     .w_full()
                     .h(row_h)
                     .pl(pad_l)
-                    .pr(theme::SCROLL_BAR_ROOM)
+                    .pr(6.0)
                     .gap(9.0)
                     .center_y()
                     .corners(if is_current {
@@ -403,7 +403,9 @@ fn sortable_queue_body(
                     .on_press(move |s: &mut State| s.jump_to_queue_index(i))
             },
         )
-        .decorate_scroll_viewport(move |list| list.scroll_bar_styled(theme::scroll_bar(&tk)))
+        .decorate_scroll_viewport(move |list| {
+            list.scroll_bar_styled(theme::scroll_bar(&tk, theme::SCROLL_BAR_GAP))
+        })
         .on_move(|s: &mut State, mv: SortableMove| {
             s.move_queue_item(mv.from_index, mv.to_index);
         })
@@ -416,7 +418,8 @@ fn sortable_queue_body(
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .px(4.0)
+        .pl(4.0)
+        .pr(theme::SCROLL_BAR_GAP)
         .pb(6.0)
         .child(sortable)
 }

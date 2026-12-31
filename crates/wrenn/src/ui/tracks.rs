@@ -42,6 +42,11 @@ pub fn table(s: &State, k: &Kit, t: &Tokens, compact_cols: bool, layer: &mut Vec
 
     let tk = *t;
 
+    let gap = if compact_cols {
+        6.0
+    } else {
+        theme::SCROLL_BAR_GAP
+    };
     let table_el = Table::new(
         |s: &State| &s.table,
         |s: &mut State| &mut s.table,
@@ -50,7 +55,7 @@ pub fn table(s: &State, k: &Kit, t: &Tokens, compact_cols: bool, layer: &mut Vec
     )
     .name("Tracks")
     .style(style)
-    .scroll_bar_styled(theme::scroll_bar(t))
+    .scroll_bar_styled(theme::scroll_bar(t, gap))
     .column(
         TableColumn::new("num", "#")
             .label("Track number")
@@ -161,6 +166,8 @@ pub fn table(s: &State, k: &Kit, t: &Tokens, compact_cols: bool, layer: &mut Vec
         }
     })
     .build(s, k)
+    // The scroll bar is in the gap beside the table, which clips its sides by default.
+    .clip_y()
     .grow(1.0)
     .min_h(0.0);
 
@@ -169,7 +176,7 @@ pub fn table(s: &State, k: &Kit, t: &Tokens, compact_cols: bool, layer: &mut Vec
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .px(if compact_cols { 6.0 } else { 8.0 })
+        .px(gap)
         .child(table_el);
 
     menu::wrap_with_track_menu(s, k, t, frame, layer)
@@ -323,7 +330,7 @@ pub fn compact_list(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> El {
         })
         .scroll(ScrollSpec::default())
         .child(rows)
-        .scroll_bar_styled(theme::scroll_bar(t));
+        .scroll_bar_styled(theme::scroll_bar(t, 0.0));
 
     menu::wrap_with_track_menu(s, k, t, scroll, layer)
 }

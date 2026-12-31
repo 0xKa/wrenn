@@ -238,7 +238,7 @@ fn scrolling(key: &'static str, small: bool, content: El, t: &Tokens) -> El {
         .px(if small { 18.0 } else { 22.0 })
         .scroll(ScrollSpec::default())
         .child(content.pb(16.0))
-        .scroll_bar_styled(theme::scroll_bar(t))
+        .scroll_bar_styled(theme::scroll_bar(t, 0.0))
 }
 
 /// One setting: its name, an explanation, and its control at the right, or below when `stacked`.
@@ -513,7 +513,7 @@ fn saved_covers(s: &State, t: &Tokens, small: bool, compact: bool) -> El {
         .py(4.0)
         .scroll(ScrollSpec::default())
         .child(rows)
-        .scroll_bar_styled(theme::scroll_bar(t))
+        .scroll_bar_styled(theme::scroll_bar(t, 0.0))
 }
 
 fn saved_cover_row(s: &State, i: usize, compact: bool, t: &Tokens) -> El {

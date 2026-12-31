@@ -216,7 +216,8 @@ pub fn list(s: &State, k: &Kit, t: &Tokens, small: bool) -> El {
     let rows = col()
         .key("playlist-rows")
         .w_full()
-        .px(if small { 4.0 } else { 8.0 })
+        .pl(if small { 4.0 } else { 8.0 })
+        .pr(theme::SCROLL_BAR_GAP)
         .growth(GrowthSpec::default())
         .virtual_rows_version(s.playlists_version)
         .virtual_rows(
@@ -452,7 +453,7 @@ pub fn list(s: &State, k: &Kit, t: &Tokens, small: bool) -> El {
             .py(4.0)
             .scroll(ScrollSpec::default())
             .child(rows)
-            .scroll_bar_styled(theme::scroll_bar(t)),
+            .scroll_bar_styled(theme::scroll_bar(t, 0.0)),
     )
 }
 
@@ -871,7 +872,9 @@ fn sortable_entries_body(s: &State, pid: PlaylistId, k: &Kit, t: &Tokens, small:
                 item
             },
         )
-        .decorate_scroll_viewport(move |list| list.scroll_bar_styled(theme::scroll_bar(&tk)))
+        .decorate_scroll_viewport(move |list| {
+            list.scroll_bar_styled(theme::scroll_bar(&tk, theme::SCROLL_BAR_GAP))
+        })
         .on_move(move |s: &mut State, mv: SortableMove| {
             s.move_playlist_entry(pid, mv.from_index, mv.to_index);
         })
@@ -884,7 +887,8 @@ fn sortable_entries_body(s: &State, pid: PlaylistId, k: &Kit, t: &Tokens, small:
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .px(if small { 4.0 } else { 8.0 })
+        .pl(if small { 4.0 } else { 8.0 })
+        .pr(theme::SCROLL_BAR_GAP)
         .py(4.0)
         .child(sortable)
 }
@@ -896,7 +900,8 @@ fn filtered_entries_body(s: &State, pid: PlaylistId, t: &Tokens, small: bool) ->
     let entry_rows = col()
         .key("playlist-entry-rows")
         .w_full()
-        .px(if small { 4.0 } else { 8.0 })
+        .pl(if small { 4.0 } else { 8.0 })
+        .pr(theme::SCROLL_BAR_GAP)
         .growth(GrowthSpec::default())
         .virtual_rows_version((pid, s.playlists_version))
         .virtual_rows(
@@ -923,7 +928,7 @@ fn filtered_entries_body(s: &State, pid: PlaylistId, t: &Tokens, small: bool) ->
         .py(4.0)
         .scroll(ScrollSpec::default())
         .child(entry_rows)
-        .scroll_bar_styled(theme::scroll_bar(t))
+        .scroll_bar_styled(theme::scroll_bar(t, 0.0))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1005,7 +1010,7 @@ fn render_entry_row(
             .w_full()
             .h(row_h)
             .pl(12.0)
-            .pr(theme::SCROLL_BAR_ROOM)
+            .pr(6.0)
             .gap(8.0)
             .center_y()
             .hover_group()
@@ -1088,7 +1093,7 @@ fn render_entry_row(
             .w_full()
             .h(theme::ROW_HEIGHT)
             .pl(12.0)
-            .pr(theme::SCROLL_BAR_ROOM)
+            .pr(6.0)
             .gap(12.0)
             .center_y()
             .hover_group()

@@ -111,7 +111,7 @@ pub fn list(s: &State, t: &Tokens) -> El {
                 .py(4.0)
                 .scroll(ScrollSpec::default())
                 .child(rows)
-                .scroll_bar_styled(theme::scroll_bar(&tk)),
+                .scroll_bar_styled(theme::scroll_bar(&tk, 0.0)),
         )
 }
 

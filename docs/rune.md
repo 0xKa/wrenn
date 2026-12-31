@@ -114,6 +114,9 @@ entry in the same commit.
 - **`rune_kit::Table` column header keys are `header/<col_id>`** (for example `header/artist`), not
   `<table-key>-col-<col_id>`. Use `rt.find("header/artist")` in headless tests when checking column
   visibility. *Confirmed at `ebcbdc9`.*
+- **`rune_kit::Table` clips everything outside its box, on all four sides.** A scroll bar moved beside
+  the rows disappears and can't be pressed. Call `.clip_y()` on the element `.build(..)` returns, so
+  it only clips top and bottom. *Confirmed at `ebcbdc9`.*
 
 - **`Dialog` paints with `layer_01`**, which is Wrenn's desk color. Set `metrics.dialog.fill` on the
   `Kit`. *Confirmed at `ebcbdc9`.*
@@ -243,10 +246,12 @@ approach. Add a pattern when it first appears in the code.
   `virtual_rows` for both the reorderable Queue sheet and Playlist detail view (using
   `SortableItem::on_double_press` for playback and `on_secondary_press` on the inner row for the
   context menu).
-- **Scroll bars:** every scroll viewport ends in `.scroll_bar_styled(theme::scroll_bar(t))`, after its
+- **Scroll bars:** every scroll viewport ends in `.scroll_bar_styled(theme::scroll_bar(t, gap))`, after its
   children, because it wraps the viewport. `Table` has a builder method of the same name, and
-  `SortableList` takes it through `decorate_scroll_viewport`. The bar takes presses 14 px in from the
-  edge, so rows that end in a button use `theme::SCROLL_BAR_ROOM` as their end padding.
+  `SortableList` takes it through `decorate_scroll_viewport`. The bar belongs in the gap between the
+  rows and the sheet's edge: `track_offset` with a negative end moves it that far out of the viewport.
+  `Table` clips its sides, so it also needs `.clip_y()` after `.build(..)`. The bar takes presses 14 px
+  in from the sheet's edge, so buttons in a row have to end before that.
 - **Context menu submenus & native file dialogs:** `MenuItem::submenu(entries, open)` +
   `.on_submenu(...)` inside `rune_kit::context_menu` powers the "Add to playlist" submenu (which
   flips cleanly to the left inside small windows). Playlist import uses `Tx::open_file` with

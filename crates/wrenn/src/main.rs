@@ -5079,11 +5079,11 @@ mod tests {
         assert!(rt.find(&first).is_some());
 
         // The library sheet's right edge, at the top of the list.
-        rt.pointer_down(866.0, 142.0);
-        rt.pointer_move(866.0, 400.0);
+        rt.pointer_down(874.0, 142.0);
+        rt.pointer_move(874.0, 400.0);
         rt.frame(0.2);
-        rt.pointer_move(866.0, 790.0);
-        rt.pointer_up(866.0, 790.0);
+        rt.pointer_move(874.0, 790.0);
+        rt.pointer_up(874.0, 790.0);
         rt.frame(0.3);
         rt.settle_all();
         assert!(rt.find(&first).is_none());
