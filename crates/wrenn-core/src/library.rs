@@ -106,19 +106,16 @@ impl Library {
         Self::init(conn)
     }
 
-    /// Reads one setting without creating, upgrading or locking the database, for the few things
-    /// that must be known before the window opens. `None` if anything is in the way.
-    pub fn peek_setting(path: impl AsRef<Path>, key: &str) -> Option<String> {
+    /// Runs `read` without creating, upgrading or locking the database, for the few settings that
+    /// must be known before the window opens. `None` if the database can't be opened.
+    pub fn peek<T>(path: impl AsRef<Path>, read: impl FnOnce(&Library) -> T) -> Option<T> {
         let conn = Connection::open_with_flags(
             path,
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )
         .ok()?;
         conn.busy_timeout(Duration::from_millis(50)).ok()?;
-        conn.query_row("SELECT value FROM settings WHERE key = ?1", [key], |row| {
-            row.get(0)
-        })
-        .ok()
+        Some(read(&Library { conn }))
     }
 
     /// Opens an in-memory SQLite library database, primarily for tests.

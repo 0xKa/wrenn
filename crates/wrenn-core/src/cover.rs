@@ -29,7 +29,7 @@ use crate::error::{Error, Result};
 use crate::library::Library;
 use crate::model::{CoverId, FileState, Track, TrackId};
 use crate::paths::DataPaths;
-use crate::previous_covers::{PictureId, PreviousCover, PreviousCoverId, UndoRecord};
+use crate::previous_covers::{PictureId, PreviousCover, PreviousCoverId, UndoRecord, lock_covers};
 use crate::scanner::{
     self, APE_PICTURE_TYPES, SharedCoverCache, embedded_pictures, pick_cover_by, read_file_state,
     read_tagged, track_from_tagged,
@@ -342,6 +342,7 @@ pub fn set_track_cover(
     id: TrackId,
     cover: &CoverData,
 ) -> Result<CoverChange> {
+    let _lock = lock_covers(paths)?;
     let track = lib.track(id)?.ok_or(Error::TrackNotFound(id))?;
     let song = Song::read(&track.path)?;
     let edit = song.setting(cover);
@@ -357,6 +358,7 @@ pub fn remove_track_cover(
     paths: &DataPaths,
     id: TrackId,
 ) -> Result<CoverChange> {
+    let _lock = lock_covers(paths)?;
     let track = lib.track(id)?.ok_or(Error::TrackNotFound(id))?;
     let song = Song::read(&track.path)?;
     let edit = song.removing().ok_or(Error::NoEmbeddedCover)?;
@@ -374,6 +376,7 @@ pub fn restore_cover(
     id: PreviousCoverId,
     overwrite: bool,
 ) -> Result<CoverChange> {
+    let _lock = lock_covers(paths)?;
     let previous = lib
         .previous_covers()?
         .items
@@ -440,7 +443,8 @@ fn open_cache(covers_dir: &Path) -> Result<SharedCoverCache<'_>> {
     Ok(SharedCoverCache::new(covers_dir))
 }
 
-/// Saves how to undo `edit`, applies it to the song, and re-indexes the track.
+/// Saves how to undo `edit`, applies it to the song, and re-indexes the track. The caller holds
+/// [`lock_covers`] since before it read the song.
 fn change_cover(
     lib: &mut Library,
     paths: &DataPaths,
@@ -448,7 +452,7 @@ fn change_cover(
     song: &Song,
     edit: &PictureEdit,
 ) -> Result<CoverChange> {
-    if song.expected(edit) == song.pictures {
+    if song.unchanged_by(edit) {
         // Saving a "previous" cover that equals the current one would only lose the real one.
         return Ok(CoverChange { track, undo: None });
     }
@@ -619,6 +623,23 @@ impl Song {
         }
         pictures[0].splice(0..0, edit.add.iter().map(|p| self.id_of(p)));
         pictures
+    }
+
+    /// Whether the song has the same pictures and cover after `edit`. Other apps store pictures in
+    /// another order, which only means something in MP4.
+    fn unchanged_by(&self, edit: &PictureEdit) -> bool {
+        let after = self.expected(edit);
+        if self.untyped() {
+            return after == self.pictures;
+        }
+        let all_in = |a: &[Vec<PictureId>], b: &[Vec<PictureId>]| {
+            a.iter()
+                .flatten()
+                .all(|p| b.iter().flatten().any(|q| p == q))
+        };
+        shown(&after) == self.shown()
+            && all_in(&after, &self.pictures)
+            && all_in(&self.pictures, &after)
     }
 
     /// The full pictures `edit` takes out, once each.
@@ -1024,9 +1045,18 @@ fn save_id3v2(
                 .is_none_or(|t| t.original_version() != Id3v2Version::V4),
     );
     let mut tag = tag.unwrap_or_else(|| seed_tag(before, TagType::Id3v2));
-    tag.retain(|frame| !matches!(frame, Frame::Picture(p) if edit.removes(&p.picture)));
+    // New pictures go before the others: without a front cover, the first picture is shown.
+    let kept: Vec<Frame<'static>> = (&tag)
+        .into_iter()
+        .filter(|frame| matches!(frame, Frame::Picture(p) if !edit.removes(&p.picture)))
+        .cloned()
+        .collect();
+    tag.retain(|frame| !matches!(frame, Frame::Picture(_)));
     for picture in &edit.add {
         tag.insert_picture(picture.clone());
+    }
+    for frame in kept {
+        tag.insert(frame);
     }
     rewind(file)?;
     tag.save_to(file, options)?;

@@ -42,12 +42,6 @@ impl Theme {
             .find(|theme| theme.encode() == raw)
             .unwrap_or_default()
     }
-
-    /// Reads the saved theme before the library is opened, so the first frame has the right
-    /// colors.
-    pub fn peek(db_path: &Path) -> Self {
-        Library::peek_setting(db_path, THEME_KEY).map_or(Self::default(), |raw| Self::decode(&raw))
-    }
 }
 
 /// Everything on the Settings page.
@@ -68,6 +62,11 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// Reads the settings before the library is loaded, so the first frame has the right theme.
+    pub fn peek(db_path: &Path) -> Self {
+        Library::peek(db_path, Self::load).unwrap_or_default()
+    }
+
     /// Loads the settings, using the default for anything missing or unreadable.
     pub fn load(lib: &Library) -> Self {
         let default = Self::default();

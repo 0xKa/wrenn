@@ -36,7 +36,7 @@ threads) communicate over `std::sync::mpsc` channels and Rune's `Waker`:
   exits `0` on success (or `1` if the running instance fails to respond) without opening a second
   window; unreachable stale sockets are unlinked and rebound only while holding `control.lock`. The
   first frame renders immediately with zero libmpv or D-Bus I/O. Its only disk access is one
-  read-only SQLite query for the chosen theme, so the window never opens in the wrong colors. UI
+  read-only look at the settings in SQLite, so the window never opens in the wrong colors. UI
   handlers mutate `State` and push `PlayerCommand` / `AppIntent` entries; `AppSpec::poll` drains
   `BgEvent`s from the background threads (including `BgEvent::Control`), forwards playback commands
   to `Player`, syncs system media controls on track/status/seek/volume changes, opens native folder

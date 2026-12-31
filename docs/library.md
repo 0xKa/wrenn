@@ -31,8 +31,8 @@ Tables:
 | `previous_covers` | How to undo the last cover change of a song, one row per `path`. `id` is never reused, so an Undo for one change can't undo a later one. See "Previous covers". |
 | `previous_cover_pictures` | The pictures of each `previous_covers` row to put back, and those to take out, when restoring. |
 
-`Library::peek_setting(path, key)` reads one setting read-only, without creating or upgrading the
-database. The app uses it to know the theme before its first frame.
+`Library::peek(path, read)` reads settings read-only, without creating or upgrading the database. The
+app uses it to know the theme before its first frame.
 
 Batch writes (`upsert_tracks`, `upsert_covers_and_tracks`, `commit_scan`, `remove_missing_under`,
 `remove_missing_under_excluding`, `remove_folder`, playlist mutations) each run in a single
@@ -160,6 +160,9 @@ picture share the file. If saving fails, the song isn't changed.
   last change left. If another app changed it, it fails with `Error::CoverChangedElsewhere` unless
   `overwrite` is set. Undo and the CLI never set it. The restore dialog does, because it shows the
   cover that would be replaced (`preview_cover_restoration`).
+- **One process at a time:** every change, restore and deletion holds a lock on
+  `<data dir>/previous-covers.lock` from before it reads the song. Otherwise the app and the CLI
+  could delete a picture the other still needs if its change fails.
 - **Deleting:** `delete_expired_previous_covers` deletes records older than
   `previous_cover_days` (1 to 3650, default 30). The app calls it at start and once a day, and the
   CLI after a cover command. `delete_previous_cover` and `delete_all_previous_covers` are for the

@@ -17,7 +17,7 @@ pub struct DataPaths {
 }
 
 impl DataPaths {
-    /// Stores both `library.db` and `covers/` directly under `dir` (for `--data-dir` and tests).
+    /// Stores `library.db`, `previous-covers/` and `covers/` directly under `dir` (for `--data-dir` and tests).
     pub fn from_data_dir(dir: impl AsRef<Path>) -> Self {
         let dir = dir.as_ref();
         Self {
@@ -28,7 +28,8 @@ impl DataPaths {
     }
 
     /// Resolves XDG data and cache locations:
-    /// - `$XDG_DATA_HOME/wrenn/library.db` (default `~/.local/share/wrenn/library.db`)
+    /// - `$XDG_DATA_HOME/wrenn/library.db` (default `~/.local/share/wrenn/library.db`), with
+    ///   `previous-covers/` beside it
     /// - `$XDG_CACHE_HOME/wrenn/covers/` (default `~/.cache/wrenn/covers/`)
     pub fn xdg_default() -> Self {
         let home = home_dir().unwrap_or_else(|| PathBuf::from("."));

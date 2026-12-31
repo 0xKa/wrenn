@@ -6,7 +6,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -115,6 +115,27 @@ pub fn unix_now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+}
+
+/// Keeps other Wrenn processes, such as the CLI beside the open app, from changing or deleting
+/// covers until the returned file is dropped. A change saves the old cover and then swaps the song,
+/// and nobody may get in between: the saved cover could be the only copy.
+pub(crate) fn lock_covers(paths: &DataPaths) -> Result<File> {
+    // Beside the folder, which is only there once something was saved.
+    let path = paths.previous_covers_dir.with_extension("lock");
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let file = File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path)?;
+    match file.lock() {
+        // Not every filesystem has locks. Covers still work there, one process at a time.
+        Err(err) if err.kind() != ErrorKind::Unsupported => Err(err.into()),
+        _ => Ok(file),
+    }
 }
 
 /// What identifies an embedded picture: its type and its bytes.
@@ -391,7 +412,8 @@ impl Library {
             tx.commit()?;
             Ok(id)
         })();
-        self.conn.pragma_update(None, "synchronous", "NORMAL")?;
+        // Only slower if this fails, while an error would hide that the record was saved.
+        let _ = self.conn.pragma_update(None, "synchronous", "NORMAL");
         saved
     }
 
@@ -407,7 +429,7 @@ impl Library {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute("DELETE FROM previous_covers WHERE id = ?1", [failed.0])?;
         if let Some(r) = earlier {
-            tx.execute(
+            let inserted = tx.execute(
                 "INSERT OR IGNORE INTO previous_covers
                      (id, path, title, artist, album, changed_at, cover_id, embedded_after)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
@@ -422,14 +444,17 @@ impl Library {
                     r.embedded_after,
                 ],
             )?;
-            insert_pictures(&tx, r.id, &r.put_back, &r.take_out)?;
+            if inserted > 0 {
+                insert_pictures(&tx, r.id, &r.put_back, &r.take_out)?;
+            }
         }
         delete_unused_files(&tx, dir)?;
         tx.commit()?;
         Ok(())
     }
 
-    /// Runs `delete` and then deletes the picture files no record needs anymore.
+    /// Runs `delete` and then deletes the picture files no record needs anymore. The caller holds
+    /// [`lock_covers`].
     pub(crate) fn clean_previous_covers(
         &mut self,
         dir: &Path,
@@ -526,6 +551,7 @@ pub fn delete_previous_cover(
     paths: &DataPaths,
     id: PreviousCoverId,
 ) -> Result<()> {
+    let _lock = lock_covers(paths)?;
     lib.clean_previous_covers(&paths.previous_covers_dir, |tx| {
         tx.execute("DELETE FROM previous_covers WHERE id = ?1", [id.0])
     })?;
@@ -535,6 +561,7 @@ pub fn delete_previous_cover(
 /// Deletes every previous cover that has stored pictures, and returns how many there were.
 /// Songs that had no cover of their own keep their record, which holds no picture.
 pub fn delete_all_previous_covers(lib: &mut Library, paths: &DataPaths) -> Result<usize> {
+    let _lock = lock_covers(paths)?;
     lib.clean_previous_covers(&paths.previous_covers_dir, |tx| {
         tx.execute(
             "DELETE FROM previous_covers WHERE id IN
@@ -551,6 +578,7 @@ pub fn delete_expired_previous_covers(
     paths: &DataPaths,
     now: i64,
 ) -> Result<usize> {
+    let _lock = lock_covers(paths)?;
     let keep_secs = i64::from(lib.previous_cover_days()?) * DAY_SECS;
     lib.clean_previous_covers(&paths.previous_covers_dir, |tx| {
         tx.execute(

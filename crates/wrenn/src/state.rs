@@ -411,7 +411,7 @@ pub struct State {
 
     // Settings page and the covers it lists
     pub settings: Settings,
-    /// Changes made before the library has loaded, applied on top of the stored settings then.
+    /// Changes made before the library has loaded, kept when it brings the stored settings.
     early_settings: Vec<SettingChange>,
     pub settings_page: Option<SettingsPage>,
     /// Whether the number field for the days is shown.
@@ -617,7 +617,7 @@ impl State {
         s.loading = true;
         s.covers_dir = Some(config.paths.covers_dir.clone());
         s.data_dir = config.paths.db_path.parent().map(Path::to_path_buf);
-        s.settings.theme = Theme::peek(&config.paths.db_path);
+        s.apply_settings(Settings::peek(&config.paths.db_path));
         s.backend_config = Some(config);
         s
     }
@@ -1484,6 +1484,10 @@ impl State {
     fn apply_settings(&mut self, mut settings: Settings) {
         for change in self.early_settings.drain(..) {
             change.apply(&mut settings);
+        }
+        if settings == self.settings {
+            // Usual when the library has loaded. The user may be typing in the field already.
+            return;
         }
         self.settings = settings;
         self.custom_days = !PREVIOUS_COVER_DAY_PRESETS.contains(&settings.previous_cover_days);

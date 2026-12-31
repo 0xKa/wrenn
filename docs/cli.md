@@ -36,7 +36,7 @@ Global options are accepted before or after the command (anywhere before `--`):
 | Option | Effect |
 |---|---|
 | `--json` | Emit one JSON document on stdout, and format errors on stderr as `{"error": "..."}`. |
-| `--data-dir <dir>` / `--data-dir=<dir>` | Store `library.db`, `previous-covers/`, `covers/`, and `control.sock` directly under `<dir>` (same as the desktop app). Otherwise uses `$XDG_DATA_HOME/wrenn/library.db`, `$XDG_CACHE_HOME/wrenn/covers/`, and `$XDG_RUNTIME_DIR/wrenn/control.sock`. |
+| `--data-dir <dir>` / `--data-dir=<dir>` | Store `library.db`, `previous-covers/`, `covers/`, and `control.sock` directly under `<dir>` (same as the desktop app). Otherwise uses `$XDG_DATA_HOME/wrenn/library.db`, `$XDG_DATA_HOME/wrenn/previous-covers/`, `$XDG_CACHE_HOME/wrenn/covers/`, and `$XDG_RUNTIME_DIR/wrenn/control.sock`. |
 | `-h`, `--help` | Print help for the CLI or the specified command/subcommand and exit `0`. |
 | `--` | Stop option parsing; remaining arguments are treated as positional values (useful for names or queries beginning with `-`). |
 

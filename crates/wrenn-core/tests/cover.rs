@@ -5,11 +5,12 @@ use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
 use image::{DynamicImage, ImageFormat, Rgb, RgbImage, Rgba, RgbaImage};
+use lofty::config::WriteOptions;
 use lofty::file::{AudioFile, TaggedFileExt};
 use lofty::id3::v2::Id3v2Tag;
 use lofty::mp4::{Atom, AtomData, AtomIdent, Mp4File};
 use lofty::picture::{MimeType, Picture, PictureType};
-use lofty::tag::{TagExt, TagType};
+use lofty::tag::{Tag, TagExt, TagType};
 use wrenn_core::{
     CoverData, CoverFit, CoverSource, DataPaths, Error, Library, Track, delete_all_previous_covers,
     delete_expired_previous_covers, delete_previous_cover, ensure_previous_cover_thumbnails,
@@ -750,6 +751,103 @@ fn setting_the_same_cover_again_keeps_the_real_previous_one() {
     }
 }
 
+/// Replaces the pictures of `path` the way another tagger would, in this order.
+fn write_other_pictures(path: &Path, pictures: &[(PictureType, &CoverData)]) {
+    let mut tagged = lofty::read_from_path(path).unwrap();
+    if tagged.primary_tag().is_none() {
+        tagged.insert_tag(Tag::new(tagged.primary_tag_type()));
+    }
+    let tag = tagged.primary_tag_mut().unwrap();
+    while !tag.pictures().is_empty() {
+        tag.remove_picture(0);
+    }
+    for (picture_type, cover) in pictures {
+        tag.push_picture(
+            Picture::unchecked(cover.bytes().to_vec())
+                .pic_type(*picture_type)
+                .mime_type(MimeType::Png)
+                .build(),
+        );
+    }
+    tagged.save_to_path(path, WriteOptions::default()).unwrap();
+}
+
+#[test]
+fn the_order_of_other_pictures_does_not_matter() {
+    let songs = ["song.mp3", "song.aiff", "song.wav", "song.flac", "song.ogg"];
+    let mut fx = Fixture::new(&songs);
+    let [a, b, photo] = [[9, 9, 9], [90, 9, 9], [9, 90, 9]].map(png_cover);
+    for song in songs {
+        let track = fx.track(song);
+        let (id, path) = (track.id, &track.path);
+
+        // Without a front cover the first picture is shown, so it has to come back as the first.
+        write_other_pictures(
+            path,
+            &[(PictureType::CoverBack, &a), (PictureType::Artist, &photo)],
+        );
+        let removed = remove_track_cover(&mut fx.lib, &fx.paths, id).unwrap();
+        assert_eq!(pictures(path).len(), 1, "{song}");
+        restore_cover(&mut fx.lib, &fx.paths, removed.undo.unwrap(), false)
+            .unwrap_or_else(|err| panic!("{song}: {err}"));
+        assert_eq!(pictures(path)[0].1, a.bytes(), "{song}");
+        assert_eq!(pictures(path).len(), 2, "{song}");
+
+        // Another picture before the front cover doesn't make the same cover a new one.
+        write_other_pictures(
+            path,
+            &[(PictureType::Artist, &photo), (PictureType::CoverFront, &a)],
+        );
+        set_track_cover(&mut fx.lib, &fx.paths, id, &b).unwrap();
+        let again = set_track_cover(&mut fx.lib, &fx.paths, id, &b).unwrap();
+        assert_eq!(again.undo, None, "{song}");
+        write_other_pictures(
+            path,
+            &[(PictureType::Artist, &photo), (PictureType::CoverFront, &b)],
+        );
+        let again = set_track_cover(&mut fx.lib, &fx.paths, id, &b).unwrap();
+        assert_eq!(again.undo, None, "{song}");
+        let previous = fx.lib.previous_cover(id).unwrap().unwrap().id;
+        restore_cover(&mut fx.lib, &fx.paths, previous, false).unwrap();
+        assert!(pictures(path).contains(&(PictureType::CoverFront, a.bytes().to_vec())));
+        assert_eq!(pictures(path).len(), 2, "{song}");
+    }
+}
+
+/// The app and the CLI at once, each with its own connection.
+#[test]
+fn changes_from_two_processes_never_lose_the_cover_between_them() {
+    let songs = ["song.flac", "song.mp3"];
+    let mut fx = Fixture::new(&songs);
+    let covers: Vec<CoverData> = (0..4u8).map(|i| png_cover([i * 60, 9, 9])).collect();
+    let ids = songs.map(|song| fx.track(song).id);
+    for id in ids {
+        set_track_cover(&mut fx.lib, &fx.paths, id, &covers[0]).unwrap();
+    }
+    std::thread::scope(|scope| {
+        for worker in 0..4 {
+            let (paths, covers) = (&fx.paths, &covers);
+            scope.spawn(move || {
+                let mut lib = Library::open(&paths.db_path).unwrap();
+                for round in 0..6 {
+                    let id = ids[(worker + round) % 2];
+                    let cover = &covers[(worker + round * 3) % covers.len()];
+                    set_track_cover(&mut lib, paths, id, cover).unwrap();
+                    delete_expired_previous_covers(&mut lib, paths, unix_now()).unwrap();
+                }
+            });
+        }
+    });
+    for id in ids {
+        let path = fx.lib.track(id).unwrap().unwrap().path;
+        let current = pictures(&path)[0].1.clone();
+        let previous = fx.lib.previous_cover(id).unwrap().unwrap();
+        assert!(previous.stored_bytes > 0);
+        restore_cover(&mut fx.lib, &fx.paths, previous.id, false).unwrap();
+        assert_ne!(pictures(&path)[0].1, current);
+    }
+}
+
 #[test]
 fn a_failed_change_keeps_the_earlier_previous_cover() {
     let mut fx = Fixture::new(&["song.flac"]);
@@ -924,9 +1022,9 @@ fn settings_can_be_read_without_opening_the_library() {
     lib.set_setting("theme", "light").unwrap();
     let path = &fx.paths.db_path;
     // Works while the library is open elsewhere.
-    assert_eq!(Library::peek_setting(path, "theme").unwrap(), "light");
-    assert_eq!(Library::peek_setting(path, "nothing"), None);
+    let theme = Library::peek(path, |lib| lib.get_setting("theme").unwrap());
+    assert_eq!(theme.unwrap().unwrap(), "light");
     let missing = path.with_extension("missing");
-    assert_eq!(Library::peek_setting(&missing, "theme"), None);
+    assert!(Library::peek(&missing, |_| ()).is_none());
     assert!(!missing.exists());
 }

@@ -281,7 +281,8 @@ Library & playlist commands:
 
 Global options (accepted before or after a command):
   --json                              Emit JSON on stdout (and {\"error\": ...} on stderr)
-  --data-dir <dir>                    Store library.db, covers/, and control.sock under <dir>
+  --data-dir <dir>                    Store library.db, previous-covers/, covers/, and
+                                      control.sock under <dir>
   -h, --help                          Show help
   -V, --version                       Show Wrenn version
 

@@ -4793,11 +4793,20 @@ mod tests {
             media_controls: false,
         });
         assert!(state.loading);
+        // The stored settings are known already, so picking the default is a change.
+        assert_eq!(state.settings.previous_cover_days, 90);
         state.set_theme(Theme::Dark);
+        state.show_settings_page(SettingsPage::Covers);
+        state.pick_previous_cover_days(None);
+        state.days_edit = TextEdit::new("4");
         let mut rt = headless_rt(state);
         wait_until(&mut rt, SOON, |s| !s.loading && s.scan_progress.is_none());
         assert_eq!(rt.state.settings.theme, Theme::Dark);
         assert_eq!(rt.state.settings.previous_cover_days, 90);
+        // Loading didn't interrupt the typing.
+        assert!(rt.state.custom_days);
+        assert_eq!(rt.state.days_edit.text, "4");
+        rt.state.days_edit = TextEdit::new("");
         rt.state.flush_on_quit();
 
         let mut rt = reopen(&data);
