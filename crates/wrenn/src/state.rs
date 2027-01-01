@@ -477,7 +477,7 @@ pub struct State {
     pub small_layout: Cell<bool>,
     last_theme: Theme,
 
-    // Colors from the cover, and the parts of the window that move
+    // The adaptive colors, and the parts of the window that move
     pub art: SongArt,
     pub tint: Tint,
     pub motion: Motion,

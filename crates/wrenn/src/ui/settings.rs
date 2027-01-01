@@ -15,7 +15,7 @@ use super::cover::cover;
 use super::now_playing::volume_slider;
 use crate::icons;
 use crate::paths::tilde_path;
-use crate::settings::{Theme, parse_days};
+use crate::settings::{AdaptiveColors, Theme, parse_days};
 use crate::state::{PREVIOUS_COVER_DAY_PRESETS, SettingsPage, State, format_days};
 use crate::theme::{self, Tokens};
 use crate::version::version_line;
@@ -314,13 +314,19 @@ fn appearance(s: &State, k: &Kit, t: &Tokens, stacked: bool) -> El {
         .segment_key(2, "theme-dark")
         .label("Theme")
         .on_pick(|s: &mut State, i, _tx: &mut Tx| s.set_theme(Theme::ALL[i]));
-    let cover_colors =
-        SegmentedControl::new(&["On", "Off"], Some(usize::from(!s.settings.cover_colors)))
-            .key("settings-cover-colors")
-            .segment_key(0, "cover-colors-on")
-            .segment_key(1, "cover-colors-off")
-            .label("Colors from the cover")
-            .on_pick(|s: &mut State, i, _tx: &mut Tx| s.set_cover_colors(i == 0));
+    let selected = AdaptiveColors::ALL
+        .iter()
+        .position(|colors| *colors == s.settings.adaptive_colors);
+    let adaptive_colors =
+        SegmentedControl::new(&AdaptiveColors::ALL.map(AdaptiveColors::label), selected)
+            .key("settings-adaptive-colors")
+            .segment_key(0, "adaptive-colors-off")
+            .segment_key(1, "adaptive-colors-accent")
+            .segment_key(2, "adaptive-colors-full")
+            .label("Adaptive colors")
+            .on_pick(|s: &mut State, i, _tx: &mut Tx| {
+                s.set_adaptive_colors(AdaptiveColors::ALL[i]);
+            });
     col()
         .w_full()
         .child(setting(
@@ -331,12 +337,9 @@ fn appearance(s: &State, k: &Kit, t: &Tokens, stacked: bool) -> El {
             t,
         ))
         .child(setting(
-            "Colors from the cover",
-            description(
-                "The window takes its colors from the cover of the song that is playing.",
-                t,
-            ),
-            Some(segments(cover_colors, stacked).build(k)),
+            "Adaptive colors",
+            description("Wrenn takes its colors from the playing song's cover.", t),
+            Some(segments(adaptive_colors, stacked).build(k)),
             stacked,
             t,
         ))

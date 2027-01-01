@@ -6,7 +6,7 @@ use wrenn_core::{DEFAULT_PREVIOUS_COVER_DAYS, Library, MAX_PREVIOUS_COVER_DAYS};
 
 const THEME_KEY: &str = "theme";
 const SONG_VOLUMES_KEY: &str = "song_volumes";
-const COVER_COLORS_KEY: &str = "cover_colors";
+const ADAPTIVE_COLORS_KEY: &str = "cover_colors";
 
 /// Which appearance Wrenn uses.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -46,6 +46,45 @@ impl Theme {
     }
 }
 
+/// What takes its colors from the playing song's cover.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AdaptiveColors {
+    Off,
+    /// The accent, on neutral paper.
+    Accent,
+    /// The accent and the paper.
+    #[default]
+    Full,
+}
+
+impl AdaptiveColors {
+    pub const ALL: [AdaptiveColors; 3] = [Self::Off, Self::Accent, Self::Full];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Accent => "Accent only",
+            Self::Full => "Full",
+        }
+    }
+
+    fn encode(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Accent => "accent",
+            Self::Full => "full",
+        }
+    }
+
+    /// An unknown value means the default. So does "on", from when this was a switch.
+    fn decode(raw: &str) -> Self {
+        Self::ALL
+            .into_iter()
+            .find(|colors| colors.encode() == raw)
+            .unwrap_or_default()
+    }
+}
+
 /// Everything on the Settings page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Settings {
@@ -54,8 +93,7 @@ pub struct Settings {
     pub previous_cover_days: u32,
     /// Whether each song keeps the volume it was given.
     pub song_volumes: bool,
-    /// Whether the window takes its colors from the playing song's cover.
-    pub cover_colors: bool,
+    pub adaptive_colors: AdaptiveColors,
 }
 
 impl Default for Settings {
@@ -64,7 +102,7 @@ impl Default for Settings {
             theme: Theme::default(),
             previous_cover_days: DEFAULT_PREVIOUS_COVER_DAYS,
             song_volumes: true,
-            cover_colors: true,
+            adaptive_colors: AdaptiveColors::default(),
         }
     }
 }
@@ -87,7 +125,10 @@ impl Settings {
                 .previous_cover_days()
                 .unwrap_or(default.previous_cover_days),
             song_volumes: load_switch(lib, SONG_VOLUMES_KEY, default.song_volumes),
-            cover_colors: load_switch(lib, COVER_COLORS_KEY, default.cover_colors),
+            adaptive_colors: match lib.get_setting(ADAPTIVE_COLORS_KEY) {
+                Ok(Some(raw)) => AdaptiveColors::decode(&raw),
+                _ => default.adaptive_colors,
+            },
         }
     }
 }
@@ -110,7 +151,7 @@ pub enum SettingChange {
     Theme(Theme),
     PreviousCoverDays(u32),
     SongVolumes(bool),
-    CoverColors(bool),
+    AdaptiveColors(AdaptiveColors),
 }
 
 impl SettingChange {
@@ -119,7 +160,7 @@ impl SettingChange {
             Self::Theme(theme) => settings.theme = theme,
             Self::PreviousCoverDays(days) => settings.previous_cover_days = days,
             Self::SongVolumes(on) => settings.song_volumes = on,
-            Self::CoverColors(on) => settings.cover_colors = on,
+            Self::AdaptiveColors(colors) => settings.adaptive_colors = colors,
         }
     }
 
@@ -128,7 +169,7 @@ impl SettingChange {
             Self::Theme(theme) => lib.set_setting(THEME_KEY, theme.encode()),
             Self::PreviousCoverDays(days) => lib.set_previous_cover_days(days),
             Self::SongVolumes(on) => save_switch(lib, SONG_VOLUMES_KEY, on),
-            Self::CoverColors(on) => save_switch(lib, COVER_COLORS_KEY, on),
+            Self::AdaptiveColors(colors) => lib.set_setting(ADAPTIVE_COLORS_KEY, colors.encode()),
         }
     }
 }
@@ -153,27 +194,28 @@ mod tests {
     fn settings_survive_a_round_trip_and_bad_values() {
         let mut lib = Library::open_in_memory().unwrap();
         assert_eq!(Settings::load(&lib), Settings::default());
-        for theme in Theme::ALL {
+        for (theme, adaptive_colors) in Theme::ALL.into_iter().zip(AdaptiveColors::ALL) {
             SettingChange::Theme(theme).save(&mut lib).unwrap();
             SettingChange::PreviousCoverDays(45).save(&mut lib).unwrap();
             let song_volumes = theme != Theme::Dark;
             SettingChange::SongVolumes(song_volumes)
                 .save(&mut lib)
                 .unwrap();
-            let cover_colors = theme == Theme::Light;
-            SettingChange::CoverColors(cover_colors)
+            SettingChange::AdaptiveColors(adaptive_colors)
                 .save(&mut lib)
                 .unwrap();
             let settings = Settings {
                 theme,
                 previous_cover_days: 45,
                 song_volumes,
-                cover_colors,
+                adaptive_colors,
             };
             assert_eq!(Settings::load(&lib), settings);
         }
         lib.set_setting(THEME_KEY, "sepia").unwrap();
         assert_eq!(Settings::load(&lib).theme, Theme::System);
+        lib.set_setting(ADAPTIVE_COLORS_KEY, "on").unwrap();
+        assert_eq!(Settings::load(&lib).adaptive_colors, AdaptiveColors::Full);
     }
 
     #[test]

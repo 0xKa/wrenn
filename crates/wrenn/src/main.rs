@@ -27,7 +27,7 @@ use wrenn_core::{
 };
 
 use paths::{DataPaths, parse_data_dir_arg, parse_launch_paths};
-use settings::Theme;
+use settings::{AdaptiveColors, Theme};
 use state::{
     CoverDialog, DropTarget, RenameDialog, ScanStatus, SettingsPage, SongMenu, SongMenuPlace,
     State, View,
@@ -52,6 +52,8 @@ pub const SCENES: &[Scene] = &[
     ("light", scene_light),
     ("cover-colors", scene_cover_colors),
     ("cover-colors-light", scene_cover_colors_light),
+    ("cover-accent-only", scene_cover_accent_only),
+    ("cover-accent-only-light", scene_cover_accent_only_light),
     ("cover-one-color", scene_cover_one_color),
     ("narrow-cover-colors", scene_cover_colors),
     ("small-cover-colors", scene_cover_colors),
@@ -598,6 +600,17 @@ fn scene_cover_colors(s: &mut State) {
 
 fn scene_cover_colors_light(s: &mut State) {
     scene_cover_colors(s);
+    s.dark_override = Some(false);
+}
+
+/// The same song with Adaptive colors set to Accent only.
+fn scene_cover_accent_only(s: &mut State) {
+    scene_cover_colors(s);
+    s.settings.adaptive_colors = AdaptiveColors::Accent;
+}
+
+fn scene_cover_accent_only_light(s: &mut State) {
+    scene_cover_accent_only(s);
     s.dark_override = Some(false);
 }
 
@@ -5837,7 +5850,7 @@ mod tests {
         rt.invalidate();
         rt.frame(0.016);
         let desk = rt.state.tint.look(true).t.desk;
-        assert_eq!(desk, theme::tinted(true, Some(colors)).desk);
+        assert_eq!(desk, theme::tinted(true, full(Some(colors))).desk);
     }
 
     #[test]
@@ -5863,28 +5876,46 @@ mod tests {
         assert_eq!(after, strip);
     }
 
+    fn full(colors: Option<CoverColors>) -> theme::Tints {
+        theme::Tints::new(colors, AdaptiveColors::Full)
+    }
+
     #[test]
-    fn cover_colors_can_be_turned_off() {
+    fn adaptive_colors_can_be_limited_or_turned_off() {
         let mut s = State::demo();
         scene_cover_colors(&mut s);
         s.settings_page = Some(SettingsPage::Appearance);
         let mut rt = headless_rt(s);
         rt.frame(0.1);
-        let plain = theme::tinted(true, None).accent;
-        let accent = |rt: &Runtime<State>| rt.state.tint.look(true).t.accent;
-        assert_ne!(accent(&rt), plain);
+        let colors = |rt: &Runtime<State>| {
+            let t = rt.state.tint.look(true).t;
+            (t.desk, t.accent)
+        };
+        let neutral = theme::tokens(true);
+        let (desk, accent) = colors(&rt);
+        assert_ne!(desk, neutral.desk);
+        assert_ne!(accent, neutral.accent);
 
-        rt.click("cover-colors-off");
-        rt.frame(0.016);
-        assert!(!rt.state.settings.cover_colors);
-        assert!(moving(&rt), "the colors fade");
-        frames_until_still(&mut rt);
-        assert_eq!(accent(&rt), plain);
-
-        rt.click("cover-colors-on");
-        rt.frame(0.016);
-        frames_until_still(&mut rt);
-        assert_ne!(accent(&rt), plain);
+        for (key, setting, wanted) in [
+            (
+                "adaptive-colors-accent",
+                AdaptiveColors::Accent,
+                (neutral.desk, accent),
+            ),
+            (
+                "adaptive-colors-off",
+                AdaptiveColors::Off,
+                (neutral.desk, neutral.accent),
+            ),
+            ("adaptive-colors-full", AdaptiveColors::Full, (desk, accent)),
+        ] {
+            rt.click(key);
+            rt.frame(0.016);
+            assert_eq!(rt.state.settings.adaptive_colors, setting);
+            assert!(moving(&rt), "the colors fade");
+            frames_until_still(&mut rt);
+            assert_eq!(colors(&rt), wanted, "{key}");
+        }
     }
 
     #[test]
@@ -5908,7 +5939,7 @@ mod tests {
             .expect("cover.jpg is its cover");
         let colors = wrenn_core::cover_colors(&paths.cover_path(&cover));
         assert!(colors.is_some(), "the test image has colors");
-        let wanted = theme::tinted(true, colors).accent;
+        let wanted = theme::tinted(true, full(colors)).accent;
         wait_until(&mut rt, Duration::from_secs(5), |s| {
             s.tint.look(true).t.accent == wanted
         });

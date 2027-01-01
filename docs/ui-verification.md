@@ -52,6 +52,8 @@ Current scenes in `SCENES`:
 | `light` | Neutral light theme, same playing state as `library` |
 | `cover-colors` | `library` playing a song with violet and purple read from its cover |
 | `cover-colors-light` | `cover-colors` in the light theme |
+| `cover-accent-only` | `cover-colors` with Adaptive colors set to Accent only |
+| `cover-accent-only-light` | `cover-accent-only` in the light theme |
 | `cover-one-color` | The same with a cover that only has one color, blue |
 | `narrow-cover-colors` | `cover-colors` in a narrow window (`900×600`) |
 | `small-cover-colors` | `cover-colors` in a small window (`420×620`) |

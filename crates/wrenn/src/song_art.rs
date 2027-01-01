@@ -12,8 +12,9 @@ use rune::{Spring, Tx};
 use wrenn_core::{CoverColors, CoverId, TrackId};
 
 use crate::motion::{Place, Shown, Switcher};
-use crate::settings::SettingChange;
+use crate::settings::{AdaptiveColors, SettingChange};
 use crate::state::State;
+use crate::theme::Tints;
 
 #[derive(Default)]
 pub struct SongArt {
@@ -56,9 +57,9 @@ impl State {
         self.art.loudness.get(&self.current_track?)?.as_ref()
     }
 
-    pub fn set_cover_colors(&mut self, on: bool) {
-        if self.settings.cover_colors != on {
-            self.change_setting(SettingChange::CoverColors(on));
+    pub fn set_adaptive_colors(&mut self, colors: AdaptiveColors) {
+        if self.settings.adaptive_colors != colors {
+            self.change_setting(SettingChange::AdaptiveColors(colors));
         }
     }
 
@@ -98,8 +99,8 @@ impl State {
             measured: self.loudness().is_some(),
         };
         let motion = self.motion.update(now, shown, still);
-        let colors = self.wanted_colors();
-        let tint = self.tint.update(now, colors, still);
+        let tints = Tints::new(self.wanted_colors(), self.settings.adaptive_colors);
+        let tint = self.tint.update(now, tints, still);
         if tint.changed {
             // Rune animates colors too. On top of this fade, its parts would be out of step.
             tx.color_motion(Spring::NONE);
@@ -115,7 +116,7 @@ impl State {
     }
 
     fn wanted_colors(&mut self) -> Option<CoverColors> {
-        if !self.settings.cover_colors {
+        if self.settings.adaptive_colors == AdaptiveColors::Off {
             return None;
         }
         let colors = match self.current_cover() {
@@ -130,7 +131,7 @@ impl State {
     }
 
     fn request_cover_colors(&mut self) {
-        if !self.settings.cover_colors {
+        if self.settings.adaptive_colors == AdaptiveColors::Off {
             return;
         }
         let Some(cover) = self.current_cover().cloned() else {

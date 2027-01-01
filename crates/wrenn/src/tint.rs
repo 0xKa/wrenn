@@ -3,10 +3,8 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use wrenn_core::CoverColors;
-
 use crate::motion::Step;
-use crate::theme::{Look, Tokens, tinted, tokens};
+use crate::theme::{Look, Tints, Tokens, tinted, tokens};
 
 /// How long the colors of the next cover take, in seconds.
 const FADE: f64 = 0.7;
@@ -19,10 +17,10 @@ struct Pair {
 }
 
 impl Pair {
-    fn new(colors: Option<CoverColors>) -> Self {
+    fn new(tints: Tints) -> Self {
         Self {
-            dark: tinted(true, colors),
-            light: tinted(false, colors),
+            dark: tinted(true, tints),
+            light: tinted(false, tints),
         }
     }
 
@@ -36,7 +34,7 @@ impl Pair {
 
 pub struct Tint {
     /// `None` until the first [`Tint::update`], which doesn't fade.
-    colors: Option<Option<CoverColors>>,
+    tints: Option<Tints>,
     from: Pair,
     to: Pair,
     started: Option<f64>,
@@ -52,7 +50,7 @@ impl Default for Tint {
             light: tokens(false),
         };
         Self {
-            colors: None,
+            tints: None,
             from: neutral,
             to: neutral,
             started: None,
@@ -63,15 +61,15 @@ impl Default for Tint {
 }
 
 impl Tint {
-    /// Fades to `colors`, or changes to them at once with `still` (reduced motion).
-    pub fn update(&mut self, now: f64, colors: Option<CoverColors>, still: bool) -> Step {
+    /// Fades to `tints`, or changes to them at once with `still` (reduced motion).
+    pub fn update(&mut self, now: f64, tints: Tints, still: bool) -> Step {
         self.now = now;
         let was_fading = self.started.is_some();
-        let recolored = self.colors != Some(colors);
+        let recolored = self.tints != Some(tints);
         if recolored {
             self.from = self.pair();
-            self.to = Pair::new(colors);
-            let first = self.colors.replace(colors).is_none();
+            self.to = Pair::new(tints);
+            let first = self.tints.replace(tints).is_none();
             self.started = (!first).then_some(now);
         }
         if still || self.progress() >= 1.0 {
@@ -118,21 +116,25 @@ mod tests {
 
     use super::*;
 
-    const TEAL_AND_RED: Option<CoverColors> = Some(CoverColors {
-        main: HueChroma {
+    const NEUTRAL: Tints = Tints {
+        paper: None,
+        accent: None,
+    };
+    const TEAL_AND_RED: Tints = Tints {
+        paper: Some(HueChroma {
             hue: 3.4,
             chroma: 0.07,
-        },
-        second: Some(HueChroma {
+        }),
+        accent: Some(HueChroma {
             hue: 0.5,
             chroma: 0.16,
         }),
-    });
+    };
 
     #[test]
     fn the_first_colors_are_there_at_once_and_later_ones_fade_in() {
         let mut tint = Tint::default();
-        assert!(!tint.update(0.0, None, false).moving);
+        assert!(!tint.update(0.0, NEUTRAL, false).moving);
         let neutral = tint.look(true).t;
         assert_eq!(neutral.desk, tokens(true).desk);
 
@@ -141,18 +143,18 @@ mod tests {
         tint.update(1.35, TEAL_AND_RED, false);
         let half = tint.look(true).t;
         // Another song in the middle of the fade goes on from there.
-        tint.update(1.35, None, false);
+        tint.update(1.35, NEUTRAL, false);
         assert_eq!(tint.look(true).t.accent, half.accent);
-        let last = tint.update(3.0, None, false);
+        let last = tint.update(3.0, NEUTRAL, false);
         assert!(last.changed && !last.moving);
         assert_eq!(tint.look(true).t.accent, neutral.accent);
-        assert_eq!(tint.update(3.1, None, false), Step::default());
+        assert_eq!(tint.update(3.1, NEUTRAL, false), Step::default());
     }
 
     #[test]
     fn reduced_motion_has_no_fade() {
         let mut tint = Tint::default();
-        tint.update(0.0, None, true);
+        tint.update(0.0, NEUTRAL, true);
         let step = tint.update(1.0, TEAL_AND_RED, true);
         assert!(step.changed && !step.moving);
         let target = tinted(false, TEAL_AND_RED);

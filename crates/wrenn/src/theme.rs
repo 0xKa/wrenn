@@ -8,6 +8,8 @@ use rune::{Color, El, Shadow, TextStyle, oklch_mapped};
 use rune_kit::{DialogMetrics, Kit, PaletteSeed, ScrollBarStyle};
 use wrenn_core::{CoverColors, HueChroma};
 
+use crate::settings::AdaptiveColors;
+
 /// Bundled primary UI font (Bricolage Grotesque variable TTF, OFL).
 pub const FONT_BRICOLAGE: &[u8] =
     include_bytes!("../../../assets/fonts/BricolageGrotesque[opsz,wdth,wght].ttf");
@@ -225,22 +227,47 @@ fn build_tokens(dark: bool) -> Tokens {
     }
 }
 
-/// The tokens for a song whose cover has these colors: desk and sheets take the main color, and the
-/// accent takes the second one, or the main one if that is the only one.
+/// What the window takes from a cover. Anything that is `None` keeps its neutral colors or amber.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Tints {
+    /// For the desk and the sheets.
+    pub paper: Option<HueChroma>,
+    pub accent: Option<HueChroma>,
+}
+
+impl Tints {
+    /// The paper takes the main color, and the accent takes the second one, or the main one if that
+    /// is the only one.
+    pub fn new(colors: Option<CoverColors>, adaptive: AdaptiveColors) -> Self {
+        let Some(CoverColors { main, second }) = colors else {
+            return Self::default();
+        };
+        Self {
+            paper: (adaptive == AdaptiveColors::Full).then_some(main),
+            accent: (adaptive != AdaptiveColors::Off).then_some(second.unwrap_or(main)),
+        }
+    }
+}
+
+/// The tokens with these tints.
 ///
 /// Every color has a fixed lightness, so text is as readable on any cover as without one.
-pub fn tinted(dark: bool, colors: Option<CoverColors>) -> Tokens {
-    let neutral = tokens(dark);
-    let Some(CoverColors { main, second }) = colors else {
-        return neutral;
-    };
+pub fn tinted(dark: bool, tints: Tints) -> Tokens {
+    let mut t = tokens(dark);
+    if let Some(paper) = tints.paper {
+        t = tint_paper(t, paper);
+    }
+    if let Some(accent) = tints.accent {
+        t = tint_accent(t, accent);
+    }
+    t
+}
+
+fn tint_paper(t: Tokens, main: HueChroma) -> Tokens {
     // Very bright covers would drown the text in color.
     let chroma = main.chroma.min(MAX_TINT);
     let tint = |lightness: f32, k: f32| color(lightness, chroma * k, main);
-    let second = second.unwrap_or(main);
-    let accent_chroma = (second.chroma * 1.45).clamp(0.10, 0.155);
-    let accent = |lightness: f32, k: f32| color(lightness, accent_chroma * k, second);
-    if dark {
+    if t.dark {
         Tokens {
             desk: tint(0.20, 0.45),
             tab: tint(0.245, 0.45),
@@ -253,13 +280,7 @@ pub fn tinted(dark: bool, colors: Option<CoverColors>) -> Tokens {
             string: tint(0.41, 0.34),
             pleat: [tint(0.38, 0.34), tint(0.46, 0.34)],
             muted: Color::srgb(0xA9A9A6),
-            accent: accent(0.77, 1.0),
-            accent_lit: accent(0.86, 0.75),
-            accent_shade: accent(0.62, 1.0),
-            accent_deep: accent(0.42, 0.7),
-            accent_text: accent(0.79, 1.0),
-            selected: accent(0.38, 0.38),
-            ..neutral
+            ..t
         }
     } else {
         Tokens {
@@ -274,13 +295,33 @@ pub fn tinted(dark: bool, colors: Option<CoverColors>) -> Tokens {
             string: tint(0.85, 0.25),
             pleat: [tint(0.82, 0.25), tint(0.90, 0.20)],
             muted: Color::srgb(0x5F5F5D),
+            ..t
+        }
+    }
+}
+
+fn tint_accent(t: Tokens, hue: HueChroma) -> Tokens {
+    let chroma = (hue.chroma * 1.45).clamp(0.10, 0.155);
+    let accent = |lightness: f32, k: f32| color(lightness, chroma * k, hue);
+    if t.dark {
+        Tokens {
+            accent: accent(0.77, 1.0),
+            accent_lit: accent(0.86, 0.75),
+            accent_shade: accent(0.62, 1.0),
+            accent_deep: accent(0.42, 0.7),
+            accent_text: accent(0.79, 1.0),
+            selected: accent(0.38, 0.38),
+            ..t
+        }
+    } else {
+        Tokens {
             accent: accent(0.66, 1.0),
             accent_lit: accent(0.76, 0.85),
             accent_shade: accent(0.54, 1.0),
             accent_deep: accent(0.36, 0.7),
             accent_text: accent(0.48, 1.0),
             selected: accent(0.91, 0.40),
-            ..neutral
+            ..t
         }
     }
 }

@@ -10,8 +10,8 @@ and Removed. See docs/releasing.md.
 
 - The window takes its colors from the cover of the song that is playing: the background from the
   cover's main color, and the buttons, the seek bar and the selection from its second color. Songs
-  without a cover and black-and-white covers keep the grey and amber colors. To always have those, turn
-  off "Colors from the cover" under Appearance in Settings.
+  without a cover and black-and-white covers keep the grey and amber colors. "Adaptive colors" under
+  Appearance in Settings limits this to the accent, or turns it off.
 - The seek bar shows how loud the song is along the way. The first time a song plays, Wrenn measures it
   in the background, and the bar is a plain line until then.
 - The covers of the next three songs lie under the big cover.

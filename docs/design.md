@@ -17,7 +17,7 @@ designing or styling any UI, and update it when a decision changes.
 | Small windows | **Stacked sheets** (< 680 px, down to ~380 px). | Rotates the same two-sheet paper model from side-by-side into top-to-bottom with zero overlays or scrims. |
 | View switcher | **Folded figures on a string** (below). | The user found the folder tabs it used to have plain. This carries the origami icon and the music into the switcher, and every view gets its own picture. |
 | Now playing and the playing song | **Pleated seek bar, paper-plane play button, pile of covers, pulled strip** (below). | The user wants the paper idea to reach the parts that move with the music. Up next and the volume slider stay as they are. |
-| Colors from the cover | **The background takes the cover's main color, and the accent its second color** (below). Settings can turn it off. | The user wants the window to change with the music. The second color keeps the accent apart from the background. |
+| Adaptive colors | **The background takes the cover's main color, and the accent its second color** (below). Settings can limit it to the accent or turn it off. | The user wants the window to change with the music. The second color keeps the accent apart from the background. |
 | Artist tiles | **One cover:** a small square cover from one of the artist's songs, not a letter. | Simple, and it shows the user's own music. |
 | Covers that aren't square | **Natural shape:** centred in the square slot with the usual rounded corners, and no bars, border or background. | Shows the picture as it is, without frames that look like part of it. |
 | Changing a cover | **A preview dialog, then Save cover** (below). | The image is written into the user's file, so nothing happens on a menu click or a drop alone. |
@@ -182,8 +182,8 @@ the switcher. The back button, `Esc`, the gear or any view closes it.
   controls go below the text when there's no room beside it. Rows are divided by hairlines.
 - **Changes apply at once.** There is no Save button. A typed number counts when the user is done
   typing, and an invalid one goes back to the last valid one.
-- **Appearance:** Theme, **System | Light | Dark**, and Colors from the cover, **On | Off**, on by
-  default.
+- **Appearance:** Theme, **System | Light | Dark**, and Adaptive colors, **Off | Accent only |
+  Full**, Full by default.
 - **Playback:** Remember volume for each song, **On | Off**, on by default. While it is on, *Volume for
   other songs* (1 to 100) sets the songs the user hasn't changed. It starts at 75, so a quiet song can
   still be turned up. The slider in the now-playing sheet always shows what the current song plays at.
@@ -229,9 +229,9 @@ Rules for using amber and elevation:
   Graphite pairs a clear desk-to-paper step (`#131313` to `#242424`) with heavier drop shadows and
   a faint light edge along each sheet (`#EDEDEA` at ~7% along the top, ~3.5% inner border).
 
-## Colors from the cover
+## Adaptive colors
 
-While a song plays or is paused, the window takes its colors from that song's cover:
+While a song plays or is paused, Wrenn takes its colors from that song's cover:
 
 - **Main color:** a tint on the desk, the sheets, the hairlines and the hovered rows.
 - **Second color:** everything that is amber otherwise. It is the strongest color on the cover that is
@@ -243,6 +243,9 @@ While a song plays or is paused, the window takes its colors from that song's co
 - **Red buttons that delete stay red.**
 - **Fading:** new colors fade in over 0.7 s. While the next cover is being read, the last colors stay.
   With reduced motion, they change at once.
+
+With **Accent only**, the second color is used as above, and the desk and the sheets stay neutral. With
+**Off**, nothing follows the cover.
 
 `theme::tinted` holds the lightness and strength of each color.
 
