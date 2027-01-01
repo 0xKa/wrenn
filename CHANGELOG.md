@@ -23,6 +23,11 @@ and Removed. See docs/releasing.md.
   the Copy and Open buttons.
 - The back button goes to the page you came from, where you left off. An artist you opened from the
   songs leads back to the songs, not to the list of artists.
+- Up next is now a folded strip of paper that hangs on the player, with one song on each fold. Point at
+  a song to open its fold and to get the button that removes it. The thin closed folds at the bottom
+  are the songs that don't fit.
+- Up next opens at the next song and moves on with the music. It stays where it is while you scroll
+  through it.
 
 ### Fixed
 

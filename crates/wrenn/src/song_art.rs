@@ -109,6 +109,7 @@ impl State {
         }
         let (focus_changed, focus_moving) = self.update_focus(now, still, tx);
         let (swipe_changed, swipe_moving) = self.update_swipe(now, still, tx);
+        self.update_up_next(tx);
         if motion.moving || tint.moving || focus_moving || swipe_moving {
             tx.wake_after(Duration::ZERO);
         }

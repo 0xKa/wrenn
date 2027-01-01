@@ -42,6 +42,7 @@ use crate::song_art::SongArt;
 use crate::swipe::Swipe;
 use crate::tint::Tint;
 use crate::ui::LayoutMode;
+use crate::up_next::UpNext;
 use crate::volume::{DEFAULT_VOLUME, Volumes};
 use crate::window::{WindowMemory, WindowState};
 use crate::worker::{
@@ -415,6 +416,7 @@ pub struct State {
     pub queue_version: u64,
     next_queue_uid: u64,
     pub qsort: SortableState,
+    pub up_next: UpNext,
     pub current_track: Option<TrackId>,
     pub position_ms: u64,
     pub duration_ms: u64,
@@ -608,6 +610,7 @@ impl State {
             queue_version: 1,
             next_queue_uid: 1,
             qsort: SortableState::default(),
+            up_next: UpNext::default(),
             current_track: None,
             position_ms: 0,
             duration_ms: 0,
@@ -2577,6 +2580,7 @@ impl State {
         let len = ids.len();
         self.consecutive_errors = 0;
         self.queue.replace(ids, Some(start));
+        self.up_next.follow();
         self.queue_uids = (0..len).map(|_| self.alloc_queue_uid()).collect();
         self.queue_version = self.queue_version.wrapping_add(1);
         self.load_current(false);
@@ -2636,6 +2640,7 @@ impl State {
     pub fn jump_to_queue_index(&mut self, pos: usize) {
         self.consecutive_errors = 0;
         if self.queue.jump_to_order(pos).is_some() {
+            self.up_next.follow();
             self.load_current(false);
         }
     }

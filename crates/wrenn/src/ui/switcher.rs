@@ -110,7 +110,10 @@ impl Size {
 /// Lays `body` on a sheet with the switcher along its top edge, and `end` at the end of that edge.
 /// `top` is the space above the body.
 ///
+/// With `paper`, the sheet ends that far into the body, which draws the rest itself.
+///
 /// The body may draw up to [`paper::STRIP_ROOM`] out of the sheet's left edge.
+#[allow(clippy::too_many_arguments)]
 pub fn sheet(
     s: &State,
     small: bool,
@@ -118,6 +121,7 @@ pub fn sheet(
     top: f32,
     body: El,
     end: Option<El>,
+    paper: Option<f32>,
     t: &Tokens,
 ) -> El {
     let entries: Vec<&Entry> = small.then_some(&QUEUE).into_iter().chain(&VIEWS).collect();
@@ -162,11 +166,19 @@ pub fn sheet(
             Some(0.0),
             Some(size.height + WAVE_ROOM),
             Some(0.0),
-            Some(0.0),
+            paper.is_none().then_some(0.0),
         ),
         t,
-        paper::SHEET_CORNERS,
+        if paper.is_some() {
+            [0.0; 4]
+        } else {
+            paper::SHEET_CORNERS
+        },
     );
+    let paper_sheet = match paper {
+        Some(height) => paper_sheet.h(top + height - WAVE_ROOM),
+        None => paper_sheet,
+    };
     // Wider than the sheet on the left, where the strip of the playing song sticks out.
     let out = paper::STRIP_ROOM;
     let content = rune::col()

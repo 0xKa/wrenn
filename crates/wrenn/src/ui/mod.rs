@@ -156,7 +156,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                             (avail_h.max(380.0) - 176.0 - 16.0 - 175.0).clamp(110.0, 168.0);
                         [
                             now_playing::narrow_expanded(s, k, &t, cover_size, &mut layer),
-                            queue::narrow_expanded(s, k, &t, &mut layer),
+                            queue::sheet(s, k, &t, &mut layer),
                         ]
                     }
                     (false, _) => {
@@ -189,7 +189,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                             .w_full()
                             .h_full()
                             .min_h(0.0)
-                            .gap(if open && wide { 18.0 } else { 16.0 })
+                            // The queue hangs on the open player.
+                            .gap(if open { 0.0 } else { 16.0 })
                             .transition(Transition::opacity())
                             .transition_motion(fade_in, fade_out)
                             .enter_delay(enter_delay)

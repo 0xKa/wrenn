@@ -54,7 +54,7 @@ pub fn sheet(
     };
     let body = with_search(s, k, line, body, t);
     let end = room.then(|| desk::string_end(s, size.height, size.lift, t));
-    switcher::sheet(s, false, size, top, body, end, t).h_full()
+    switcher::sheet(s, false, size, top, body, end, None, t).h_full()
 }
 
 /// Every artist's page has its own key, so each one starts at the top.
@@ -133,5 +133,7 @@ pub fn small_sheet(s: &State, k: &Kit, t: &Tokens, win_w: f32, layer: &mut Vec<E
         with_buttons: true,
     };
     let body = with_search(s, k, line, body, t);
-    switcher::sheet(s, true, switcher::SMALL, 6.0, body, None, t).w_full()
+    // The songs of the queue are folds of their own.
+    let paper = (show_queue && !s.queue.is_empty()).then_some(desk::SEARCH_LINE);
+    switcher::sheet(s, true, switcher::SMALL, 6.0, body, None, paper, t).w_full()
 }

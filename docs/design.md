@@ -17,7 +17,8 @@ designing or styling any UI, and update it when a decision changes.
 | Narrow windows | **Push-docked side rail ↔ 88 px peeking strip** (680–1080 px). | Keeps the two-column paper-sheets mental model with zero overlays or scrims, while letting the track table reclaim full 5-column width whenever the rail is tucked. |
 | Small windows | **Stacked sheets** (< 680 px, down to ~380 px). | Rotates the same two-sheet paper model from side-by-side into top-to-bottom with zero overlays or scrims. |
 | View switcher | **Folded figures on a string** (below). | The user found the folder tabs it used to have plain. This carries the origami icon and the music into the switcher, and every view gets its own picture. |
-| Now playing and the playing song | **Pleated seek bar, paper-plane play button, pile of covers, pulled strip** (below). | The user wants the paper idea to reach the parts that move with the music. Up next and the volume slider stay as they are. |
+| Now playing and the playing song | **Pleated seek bar, paper-plane play button, pile of covers, pulled strip** (below). | The user wants the paper idea to reach the parts that move with the music. The volume slider stays as it is. |
+| Up next | **A folded strip of paper that hangs on the player** (below). | The user found the separate stack of sheets plain, and wanted the queue connected with the playing song. The folds match the seek bar. |
 | Adaptive colors | **The background takes the cover's main color, and the accent its second color** (below). Settings can limit it to the accent or turn it off. | The user wants the window to change with the music. The second color keeps the accent apart from the background. |
 | Covers in song lists | **Crooked prints:** small printed photos with a pale edge, laid down a little crooked (below). | Covers are quicker to spot than titles, and the prints match the pile under the big cover. Rows stay as low as they were. |
 | Clicking the big cover | **The big view:** the sheets slide off the desk and the cover grows in the middle (below). `F11` takes it to the whole screen. | The user wants to sit back and look at the cover. It is the same desk and the same pile, so it doesn't feel like another window. |
@@ -42,11 +43,11 @@ Every panel is a sheet of paper resting on a desk. At the default 1280×800 wind
 │ │ Search                                      │  │ big cover         ││
 │ ├─────────────────────────────────────────────┤  │ title · artist    ││
 │ │ Library sheet: track table, artist list or  │  │ seek, controls    ││
-│ │  playlist, depending on the view            │  └───────────────────┘│
-│ │                                             │  ┌───────────────────┐│
+│ │  playlist, depending on the view            │  ├───────────────────┤│
 │ │                                             │  │ Queue: up next    ││
-│ │                                             │  │                   ││
-│ └─────────────────────────────────────────────┘  └───────────────────┘│
+│ │                                             │   ╲ next song     ╱  │
+│ │                                             │   ╱ the one after ╲  │
+│ └─────────────────────────────────────────────┘   ═════════════════  │
 └───────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -83,8 +84,8 @@ Every panel is a sheet of paper resting on a desk. At the default 1280×800 wind
   divider. Its top-right corner is folded. On desktop widths between 1080 and 1160 px, the right
   column tightens from 336 px to 312 px and the cover scales to keep both controls and three queue
   rows visible without clipping.
-- **Queue sheet:** under the now-playing sheet, showing what's up next. It is drawn as the top of a
-  small stack of sheets.
+- **Queue:** hangs on the now-playing sheet without a gap, and shows what's up next (see *Up next*
+  below).
 - **No bottom bar.** The player lives in the now-playing sheet.
 
 - **Scroll bars:** every list that is longer than its sheet has one, always visible: a 3 px line in
@@ -112,9 +113,9 @@ it turns into the strip:
   peeking edges flush against the right side of the window (accent left edge on Now Playing, cover
   thumbnail, seek bar and timestamps, play/pause + prev/next; upcoming cover stack on Queue).
   The library sheet expands into the freed width.
-- **Expanded (264 px tightened rail):** the right sheets widen into a compact two-sheet stack
-  (up to 168 px cover, full title/artist, full seek bar and shuffle/repeat controls, 3-item
-  Up Next queue, omitting the volume row so all controls and queue rows fit at 600 px height),
+- **Expanded (264 px tightened rail):** the right sheets widen into the player with the queue
+  hanging on it (up to 168 px cover, full title/artist, full seek bar and shuffle/repeat controls,
+  and the folds of the queue that fit, omitting the volume row to leave room for them at 600 px height),
   while the library sheet narrows cleanly beside them. Both states show all 4 track-table columns
   (`#`, `Title`, `Artist`, `Time`).
 - **The folded corner is the button.** It has no icon. It is at the top right while the rail is
@@ -142,7 +143,8 @@ Below 680 px wide, the two sheets stack vertically with no overlays or scrims (w
   controls underneath).
 - **Bottom sheet (Queue / Library):** the view switcher along its top edge opens `Up next`, `Songs`,
   `Artists`, and `Playlists`, using compact two-line rows (`42 px` height: title + artist,
-  right-aligned mono duration). The number of songs in the queue is at the top of `Up next`.
+  right-aligned mono duration). The number of songs in the queue is at the top of `Up next`. Its
+  folds lie on the desk, so the sheet ends below the search.
 - **No fifth view in small windows:** the four fill a 380 px window.
 
 ## View switcher: folded figures on a string
@@ -171,12 +173,12 @@ It is on the top edge of the library sheet, and of the bottom sheet in small win
   takes 90% of its space to make room. Without next songs it lies alone.
 - **Playing song in a list:** a strip of paper, lifted off the sheet and pulled a little way past its
   left edge, with an end in the accent color, the speaker icon and a bold name. It follows the list when
-  it scrolls. The queue marks its current row with a filled row and an accent edge instead.
+  it scrolls. The queue marks its current row with a filled fold and an accent edge instead.
 
 - **Covers in song lists:** every song has its cover beside its title, as a small print (28 px, with a
   2 px edge, white `#F4F2EC` in light mode and grey `#97948C` in dark mode, where white glares) turned by 2 to 5 degrees. A song's print is always turned the same
   way. The playing song's is larger (38 px), straight, and lies on top of the rows around it. Songs,
-  artist pages and playlists have them, in every window size. Up next keeps its plain covers. A missing
+  artist pages and playlists have them, in every window size. Up next has them a little larger (31 px). A missing
   song in a playlist has a blank, faded print.
   A cover that isn't square gives a print of its own shape.
 - **Title:** a click finds the song in the open list. If it isn't there, Songs opens, without a search.
@@ -212,6 +214,24 @@ a click on the cover opens the player instead.
   queue keeps its order.
 - **The cover's menu and dropping an image on it** work as in the sheet.
 - **Reduced motion:** everything happens at once.
+
+## Up next: a folded strip
+
+The queue is one long strip of paper that hangs on the player, folded once for every song (`ui/queue.rs`,
+`up_next.rs`). In small windows it hangs below the search.
+
+- **Folds:** 43 px for each song. The edges go in by 9 px over one song and out over the next. Folds that
+  face up are lighter at the top, and those that face down get darker towards the bottom. Light mode has
+  less than half the shade, because shadows look stronger on white.
+- **The first line** has the title, the number of songs to come, and an icon that saves the queue as a
+  playlist. Its lower corners follow the fold that is scrolled under it.
+- **Closed folds:** up to five thin ones at the bottom stand for the songs that don't fit. They open one
+  after the other while the queue is scrolled, and run out with the songs.
+- **Under the pointer** a fold opens flat, and the time makes room for the × that removes the song.
+- **It follows the music.** It opens at the next song, and when a song ends, the next fold moves up under
+  the title. The playing song and those before it are above, a scroll away. After scrolling by hand,
+  it stays there for 10 seconds, so nothing moves away while someone is looking.
+- **Without songs** it is a short flat sheet that says how to add some.
 
 ## Changing a song's cover
 
@@ -382,7 +402,7 @@ layout needs works:
 | Soft paper shadows, several layers | `El::box_shadow(Shadow { x, y, blur, spread, .. })`, repeated | Works; `blur` is the CSS blur radius |
 | Folded corner | `El::shape_with` drawing the sheet as a polygon with the corner cut, plus the fold triangle | Works, with clean anti-aliased edges |
 | A shadow that follows the cut corner | `El::drop_shadow(x, y, blur, color)`, cast from the drawn shape | Works |
-| A slightly turned sheet under the queue | `El::rotate(radians)`; layout keeps the upright box | Works, smooth edges |
+| A slightly turned sheet or print | `El::rotate(radians)`; layout keeps the upright box | Works, smooth edges |
 | Cover placeholder gradients | `El::linear_gradient(angle, stops)` | Works |
 
 **Dark mode needs its own elevation.** With dark paper on a dark desk, the same shadows almost

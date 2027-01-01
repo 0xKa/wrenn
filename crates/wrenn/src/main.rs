@@ -15,6 +15,7 @@ mod swipe;
 mod theme;
 mod tint;
 mod ui;
+mod up_next;
 mod version;
 mod volume;
 mod window;
@@ -5216,6 +5217,76 @@ mod tests {
                 press(&mut rt, "tab-queue");
                 assert_eq!(rt.state.settings_page, None);
             }
+        }
+    }
+
+    /// How far the queue is scrolled, in songs.
+    fn queue_at(rt: &Runtime<State>) -> f32 {
+        rt.state.up_next.at.get().offset / up_next::ROW
+    }
+
+    #[test]
+    fn the_queue_opens_at_the_next_song_and_follows_the_music() {
+        for (size, small) in [((1280.0, 800.0), false), ((420.0, 620.0), true)] {
+            let mut rt = history_rt(size);
+            update(&mut rt, |s| s.small_show_queue = true);
+            let ids: Vec<TrackId> = rt.state.tracks.iter().take(60).map(|t| t.id).collect();
+            update(&mut rt, |s| s.replace_queue(ids, 4));
+            assert_eq!(queue_at(&rt), 5.0);
+            update(&mut rt, State::next_track);
+            assert_eq!(queue_at(&rt), 6.0);
+            // A click on a song further down.
+            let row = format!("queue-item-q{}", rt.state.queue_uids[8]);
+            click(&mut rt, &row);
+            assert_eq!(rt.state.queue.order_pos(), Some(8));
+            for _ in 0..90 {
+                rt.frame(1.0 / 60.0);
+            }
+            assert_eq!(queue_at(&rt), 9.0);
+
+            if small {
+                // Another view was open meanwhile.
+                update(&mut rt, |s| s.set_view(View::Artists));
+                update(&mut rt, State::next_track);
+                update(&mut rt, |s| s.show_queue());
+                assert_eq!(queue_at(&rt), 10.0);
+            }
+        }
+    }
+
+    #[test]
+    fn the_queue_stays_where_someone_scrolled_it() {
+        let mut rt = history_rt((1280.0, 800.0));
+        let ids: Vec<TrackId> = rt.state.tracks.iter().take(60).map(|t| t.id).collect();
+        update(&mut rt, |s| s.replace_queue(ids.clone(), 4));
+        let row = format!("queue-item-q{}", rt.state.queue_uids[6]);
+        let (x, y) = rt.find(&row).unwrap();
+        rt.wheel(x, y, -430.0);
+        rt.frame(0.1);
+        rt.settle_all();
+        let at = queue_at(&rt);
+        assert!(at > 10.0, "{at}");
+        update(&mut rt, State::next_track);
+        assert_eq!(queue_at(&rt), at);
+        // Other songs start at the next one again.
+        update(&mut rt, |s| s.replace_queue(ids, 0));
+        assert_eq!(queue_at(&rt), 1.0);
+    }
+
+    #[test]
+    fn the_button_at_the_end_of_a_queue_row_removes_the_song() {
+        for size in [(1280.0, 800.0), (420.0, 620.0)] {
+            let mut rt = history_rt(size);
+            update(&mut rt, |s| s.small_show_queue = true);
+            let ids: Vec<TrackId> = rt.state.tracks.iter().take(20).map(|t| t.id).collect();
+            update(&mut rt, |s| s.replace_queue(ids, 0));
+            let before = rt.state.queue.len();
+            let uid = rt.state.queue_uids[2];
+            let current = rt.state.current_track;
+            click(&mut rt, &format!("q-remove-q{uid}"));
+            assert_eq!(rt.state.queue.len(), before - 1);
+            assert!(!rt.state.queue_uids.contains(&uid));
+            assert_eq!(rt.state.current_track, current);
         }
     }
 

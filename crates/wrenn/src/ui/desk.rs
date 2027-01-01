@@ -12,7 +12,7 @@ use crate::theme::{self, Tokens};
 pub const TOP: f32 = 14.0;
 
 const BUTTON: f32 = 28.0;
-const SEARCH_LINE: f32 = 36.0;
+pub const SEARCH_LINE: f32 = 36.0;
 /// The inner padding of the kit's text field, and its gap after the leading element.
 const FIELD_PAD: f32 = 8.0;
 const FIELD_GAP: f32 = 6.0;

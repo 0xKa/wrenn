@@ -212,6 +212,9 @@ entry in the same commit.
 - **`Color::srgb(u32)` is not `const`** (it converts to linear), so theme tokens are functions or
   are built at startup, not `const`s. *Confirmed at `ebcbdc9`.*
 
+- **`Color::mix` mixes in linear light,** so a little white is much lighter on dark paper than the same
+  amount in CSS. `paper::shade` mixes in sRGB instead. *Confirmed at `ebcbdc9`.*
+
 ### Motion
 
 - **Every element fades in over 0.3 s and out over 0.24 s** when input adds or removes it. Something that
@@ -297,6 +300,13 @@ approach. Add a pattern when it first appears in the code.
   springs each fill after the faded value, while shapes show it at once.
 - **Folded paper (`crates/wrenn/src/ui/paper.rs`):** facets that touch go in one `Shape::triangles` call.
   As separate polygons, each edge is smoothed on its own and the background shows between them.
+- **Shapes that follow a scroll area (`paper::fold_start`, `paper::closed_folds`):** `El::chain_scroll_offset`
+  keeps the offset in a `Cell` and raises a counter, and `El::shape_with_rev` draws again in the same
+  frame when that counter changed. The view isn't rebuilt. Use `shape_with_rev` and not `shape_with`,
+  which keeps its shape until the element changes.
+- **Opening a list at a place (`State::follows_queue`):** `tx.scroll_to_instant` in the viewport's
+  `.on_mount`. It is scrolled before the first frame shows. `ScrollPos::source` tells scrolling by hand
+  from what the app did.
 - **The strip and the print of the playing song (`ui/tracks.rs`):** the strip lies under the `Table`, the
   print on top, and both follow its scrolling in the same frame, with `El::on_scroll_offset` setting a `Live` that their
   `live_offset` reads. `Table` has no method to reach its viewport, so `playing_parts` looks it up in the

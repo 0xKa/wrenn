@@ -197,6 +197,7 @@ fn pile_shadow(t: &Tokens) -> Shadow {
 /// The side of a song's print in a list, with its edge, and of the playing song's.
 pub const PRINT: f32 = 28.0;
 pub const PLAYING_PRINT: f32 = 38.0;
+const QUEUE_PRINT: f32 = 31.0;
 const PRINT_EDGE: f32 = 2.0;
 const PRINT_RADIUS: f32 = 1.0;
 /// How many degrees the prints are turned.
@@ -210,6 +211,16 @@ pub fn print(s: &State, track: Option<&Track>, playing: bool, t: &Tokens) -> El 
     } else {
         (PRINT, print_turn(track.map_or(TrackId(0), |tr| tr.id)))
     };
+    turned_print(s, track, size, turn, t)
+}
+
+/// A song's print in the queue.
+pub fn queue_print(s: &State, track: Option<&Track>, t: &Tokens) -> El {
+    let turn = print_turn(track.map_or(TrackId(0), |tr| tr.id));
+    turned_print(s, track, QUEUE_PRINT, turn, t)
+}
+
+fn turned_print(s: &State, track: Option<&Track>, size: f32, turn: f32, t: &Tokens) -> El {
     let image_size = size - 2.0 * PRINT_EDGE;
     let cover_id = track.and_then(|tr| tr.cover.as_ref());
     let album = track.and_then(|tr| s.album_for_track(tr.id));

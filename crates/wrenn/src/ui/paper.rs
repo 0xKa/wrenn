@@ -3,12 +3,13 @@
 //!
 //! Each figure is a list of facets, and unfolds by moving the corners of one list to those of another.
 
-use rune::shape::Shape;
+use rune::shape::{Gradient, Shape};
 use rune::{Color, El, col, el};
 
 use crate::motion::Place;
 use crate::state::Tab;
 use crate::theme::{self, Tokens};
+use crate::up_next::{ROW, UpNext};
 
 type Point = [f32; 2];
 type Facet = [Point; 4];
@@ -283,6 +284,161 @@ fn pleat_height(loudness: &[u8], i: usize, count: usize) -> f32 {
     0.14 + 0.86 * (mean / 255.0).powf(1.5)
 }
 
+/// How far the edges of the folded queue go in at every other fold.
+const FOLD_IN: f32 = 9.0;
+/// How high a closed fold at the end of the queue is, and how many there are at most.
+const CLOSED: f32 = 5.6;
+const CLOSED_MOST: f32 = 5.0;
+pub const CLOSED_ROOM: f32 = CLOSED * CLOSED_MOST;
+
+/// How far the edge of the folded queue is in, `y` points from its start. It goes in over one song and
+/// out over the next.
+fn fold_inset(y: f32) -> f32 {
+    let at = (y / ROW).max(0.0);
+    let part = at.fract();
+    FOLD_IN
+        * if (at as usize).is_multiple_of(2) {
+            part
+        } else {
+            1.0 - part
+        }
+}
+
+/// `amount` of the way from `color` to black or white, in the steps the eye sees.
+fn shade(color: Color, to: f32, amount: f32) -> Color {
+    let mix = |v: f32| {
+        let v = v.max(0.0).powf(1.0 / 2.2);
+        (v + (to - v) * amount).powf(2.2)
+    };
+    Color {
+        r: mix(color.r),
+        g: mix(color.g),
+        b: mix(color.b),
+        ..color
+    }
+}
+
+/// The light on a fold, from its top to its bottom. Every other one faces down.
+fn fold_light(place: usize, paper: Color, dark: bool) -> Gradient {
+    // Shadows look much stronger on white paper.
+    let strength = if dark { 1.0 } else { 0.42 };
+    let (top, bottom) = if place.is_multiple_of(2) {
+        (
+            shade(paper, 0.0, 0.05 * strength),
+            shade(paper, 0.0, 0.22 * strength),
+        )
+    } else {
+        (shade(paper, 1.0, 0.085), shade(paper, 0.0, 0.04 * strength))
+    };
+    Gradient::vertical(top, bottom)
+}
+
+/// Draws the row of the song at `place` in the queue as one fold of a long strip of paper. The playing
+/// song's has an accent edge.
+pub fn fold(row: El, place: usize, playing: bool, t: &Tokens) -> El {
+    let (paper, dark, accent) = (if playing { t.selected } else { t.paper }, t.dark, t.accent);
+    row.shape_with(move |[w, h], _| {
+        let (a, b) = if place.is_multiple_of(2) {
+            (0.0, FOLD_IN)
+        } else {
+            (FOLD_IN, 0.0)
+        };
+        // A little under the next one, so the desk doesn't show between them.
+        let end = h + 0.5;
+        let shape = Shape::new().fill_gradient(
+            vec![[a, 0.0], [w - a, 0.0], [w - b, end], [b, end]],
+            fold_light(place, paper, dark),
+        );
+        if !playing {
+            return shape;
+        }
+        let edge = 3.0;
+        shape.fill(
+            vec![[a, 0.0], [a + edge, 0.0], [b + edge, h], [b, h]],
+            accent,
+        )
+    })
+}
+
+/// The same fold, opened flat.
+pub fn open_fold(element: El, place: usize, playing: bool, t: &Tokens) -> El {
+    let (paper, dark, accent) = (if playing { t.selected } else { t.paper }, t.dark, t.accent);
+    element.shape_with(move |[w, h], _| {
+        let shape = Shape::new().rect_gradient([0.0, 0.0, w, h], fold_light(place, paper, dark));
+        if playing {
+            shape.rect([0.0, 0.0, 3.0, h], accent)
+        } else {
+            shape
+        }
+    })
+}
+
+/// The flat start of the folded queue. Its lower corners meet the fold that is scrolled under it.
+pub fn fold_start(element: El, queue: &UpNext, t: &Tokens) -> El {
+    let (at, paper) = (queue.at.clone(), t.paper);
+    element.shape_with_rev(queue.rev.clone(), move |[w, h], _, shape| {
+        let x = fold_inset(at.get().offset);
+        let end = h + 0.5;
+        shape.fill(vec![[0.0, 0.0], [w, 0.0], [w - x, end], [x, end]], paper)
+    })
+}
+
+/// The songs below the queue's lower edge, as closed folds. They open one after the other while it is
+/// scrolled.
+pub fn closed_folds(element: El, queue: &UpNext, t: &Tokens) -> El {
+    let (at, paper, dark) = (queue.at.clone(), t.paper, t.dark);
+    element.shape_with_rev(queue.rev.clone(), move |[w, _], _, mut shape| {
+        let at = at.get();
+        for fold in closed(at.offset + at.height, at.below) {
+            let color = match (fold.place.is_multiple_of(2), dark) {
+                (true, true) => shade(paper, 0.0, 0.07),
+                (true, false) => shade(paper, 0.0, 0.20),
+                (false, _) => shade(paper, 1.0, 0.15),
+            };
+            let ([y0, y1], [a, b]) = (fold.y, fold.inset);
+            shape = shape.fill(vec![[a, y0], [w - a, y0], [w - b, y1], [b, y1]], color);
+        }
+        shape
+    })
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ClosedFold {
+    place: usize,
+    y: [f32; 2],
+    inset: [f32; 2],
+}
+
+/// The closed folds of a queue that is cut off at `cut`, with `below` points of it left.
+fn closed(cut: f32, below: f32) -> Vec<ClosedFold> {
+    let height = (below / ROW).clamp(0.0, CLOSED_MOST) * CLOSED;
+    let mut folds = Vec::new();
+    let (mut y, mut from) = (0.0, cut);
+    while height - y > 0.05 {
+        let place = (from / ROW) as usize;
+        let to = (place + 1) as f32 * ROW;
+        // What shows of the first one doesn't count, and the last one only fits in part.
+        let whole = (to - from) / ROW * CLOSED;
+        let end = (y + whole).min(height);
+        let inset = fold_inset(from);
+        // At its end, and not at the start of the next one, where it would be the same.
+        let last = if place.is_multiple_of(2) {
+            FOLD_IN
+        } else {
+            0.0
+        };
+        if whole > 0.01 {
+            folds.push(ClosedFold {
+                place,
+                y: [y, end],
+                inset: [inset, inset + (last - inset) * (end - y) / whole],
+            });
+        }
+        (y, from) = (end, to);
+    }
+    folds
+}
+
 /// How far the strip under the playing song sticks out of the sheet.
 const STRIP_OUT: f32 = 12.0;
 /// The space at the left of the sheet for the strip and its shadow.
@@ -416,6 +572,27 @@ mod tests {
             }
         }
         assert_eq!(pleat_height(&[], 3, 46), 0.14);
+    }
+
+    #[test]
+    fn closed_folds_go_on_where_the_queue_is_cut_off() {
+        for step in 0..400 {
+            let cut = 100.0 + step as f32 * 1.7;
+            let folds = closed(cut, 2000.0);
+            assert_eq!(folds[0].inset[0], fold_inset(cut));
+            for pair in folds.windows(2) {
+                assert_eq!(pair[0].y[1], pair[1].y[0]);
+                assert!((pair[0].inset[1] - pair[1].inset[0]).abs() < 0.01);
+                assert_ne!(pair[0].place % 2, pair[1].place % 2);
+            }
+            let end = folds.last().unwrap().y[1];
+            assert!((end - CLOSED_ROOM).abs() < 0.06, "{end} at {cut}");
+        }
+        // They run out with the songs.
+        assert_eq!(closed(500.0, 0.0).len(), 0);
+        let last = closed(ROW * 10.0, ROW * 2.0);
+        assert_eq!(last.len(), 2);
+        assert!((last[1].y[1] - 2.0 * CLOSED).abs() < 0.01);
     }
 
     #[test]
