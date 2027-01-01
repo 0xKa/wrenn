@@ -16,6 +16,7 @@ designing or styling any UI, and update it when a decision changes.
 | Narrow windows | **Push-docked side rail ↔ 88 px peeking strip** (680–1080 px). | Keeps the two-column paper-sheets mental model with zero overlays or scrims, while letting the track table reclaim full 5-column width whenever the rail is tucked. |
 | Small windows | **Stacked sheets** (< 680 px, down to ~380 px). | Rotates the same two-sheet paper model from side-by-side into top-to-bottom with zero overlays or scrims. |
 | View switcher | **Folded figures on a string** (below). Decided on 2027-01-01, **not built yet**: the app still has folder tabs. | The user found the folder tabs plain. This carries the origami icon and the music into the switcher, and every view gets its own picture. |
+| Now playing and the playing song | **Pleated seek bar, folded play button, pile of covers, pulled strip** (below). Decided on 2027-01-01, **not built yet**. | The user wants the paper idea to reach the parts that move with the music. Up next, volume and the artist tiles stay simpler. |
 | Covers that aren't square | **Natural shape:** centred in the square slot with the usual rounded corners, and no bars, border or background. | Shows the picture as it is, without frames that look like part of it. |
 | Changing a cover | **A preview dialog, then Save cover** (below). | The image is written into the user's file, so nothing happens on a menu click or a drop alone. |
 | Undoing a cover change | **Undo in the toast, and Restore previous cover…** for 30 days (below). | A wrong picture or a wrong song is noticed right away or much later, and both should be fixable. |
@@ -123,6 +124,19 @@ the app as it is.
   square. Then everything holds still. With reduced motion, the switch is instant.
 - **Up next has no count** in the small-window switcher, to save space. The count goes at the top of the
   queue instead.
+
+## Now playing and the playing song
+
+Decided, not built yet. Until it is built, the sections above describe the app as it is.
+
+- **Seek bar:** the song's loudness as folded strips of paper, amber up to the current position and grey
+  after it. Wrenn has to measure each song's loudness for this, which it doesn't do yet.
+- **Play button:** no circle. One piece of faceted amber paper folds between the triangle and the two
+  pause bars. With reduced motion, it changes at once.
+- **Cover:** the covers of the next three songs lie underneath, darker and a little crooked. The cover is
+  a bit smaller than before to make room.
+- **Playing song in a list:** a strip of paper, lifted off the sheet and pulled a little way past its
+  left edge, with an amber end, the speaker icon and a bold name.
 
 ## Changing a song's cover
 
