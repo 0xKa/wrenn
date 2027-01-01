@@ -12,18 +12,21 @@ and Removed. See docs/releasing.md.
   cover's main color, and the buttons, the seek bar and the selection from its second color. Songs
   without a cover and black-and-white covers keep the grey and amber colors. "Adaptive colors" under
   Appearance in Settings limits this to the accent, or turns it off.
+- A big view of the playing song. Click the big cover to clear the window and see it as large as it
+  gets, in the quality of the picture in the file. Click it again or press `Esc` to go back. `F11` or
+  the button in the corner makes it fill the whole screen. You can also spread out the covers of the
+  songs before and after, and click one to play it.
+- Options for the big view, under its gear and in the new Big view section in Settings. The controls
+  can dim or hide while the pointer rests, after 3, 5, 10 or 30 seconds. You can also hide the covers
+  behind the big one, open the big view on the whole screen right away, and keep the screen on while a
+  song plays in it.
+- Tuck the player and the queue away at the right edge in wide windows too, for a wider list of songs.
+  Click the folded corner of the player or press `Ctrl+E`, and do the same to open them again. Wide and
+  narrow windows each remember it, also after a restart.
 - The seek bar shows how loud the song is along the way. The first time a song plays, Wrenn measures it
   in the background, and the bar is a plain line until then.
-- The covers of the next three songs lie under the big cover.
 - Every song in Songs, on artist pages and in playlists has its cover beside its title.
-- Click the big cover to clear the window and see it as large as it gets, in the quality of the picture
-  in the file. Click it again or press `Esc` to go back. `F11` or the button in the corner makes it
-  fill the whole screen. While the pointer rests, the buttons in the corner fade.
-- The gear in the big view has its options, and so does the new Big view section in Settings. The
-  controls can dim or hide while the pointer rests, after 3, 5, 10 or 30 seconds. You can also hide the
-  covers behind the big one, open the big view on the whole screen right away, and keep the screen on
-  while a song plays in it.
-- In this big view, spread out the covers of the songs before and after, and click one to play it.
+- The covers of the next three songs lie under the big cover.
 - Click the title of the song that is playing to find it in the list.
 
 ### Changed
@@ -35,9 +38,8 @@ and Removed. See docs/releasing.md.
   queue is now at the top of "Up next".
 - The play button is a paper plane that folds into the pause button.
 - The song that is playing stands out in the lists as a strip of paper pulled out of the sheet.
-- The folded corner of the now-playing sheet tucks the player and the queue away at the right edge, and
-  opens them again. It replaces the arrow button of narrow windows, and now works in wide ones too, like
-  `Ctrl+E`. Wide and narrow windows each remember it, also after a restart.
+- In narrow windows, the folded corner of the player replaces the arrow button that opened it and
+  tucked it away.
 - Artists show a cover from one of their songs instead of their first letter.
 
 ## 1.1.0 - 2026-12-31
