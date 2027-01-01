@@ -15,6 +15,7 @@ designing or styling any UI, and update it when a decision changes.
 | Density | **Compact:** 13 px body, 32 px track rows. | Fits large local libraries cleanly without wasting vertical space. |
 | Narrow windows | **Push-docked side rail ↔ 88 px peeking strip** (680–1080 px). | Keeps the two-column paper-sheets mental model with zero overlays or scrims, while letting the track table reclaim full 5-column width whenever the rail is tucked. |
 | Small windows | **Stacked sheets** (< 680 px, down to ~380 px). | Rotates the same two-sheet paper model from side-by-side into top-to-bottom with zero overlays or scrims. |
+| View switcher | **Folded figures on a string** (below). Decided on 2027-01-01, **not built yet**: the app still has folder tabs. | The user found the folder tabs plain. This carries the origami icon and the music into the switcher, and every view gets its own picture. |
 | Covers that aren't square | **Natural shape:** centred in the square slot with the usual rounded corners, and no bars, border or background. | Shows the picture as it is, without frames that look like part of it. |
 | Changing a cover | **A preview dialog, then Save cover** (below). | The image is written into the user's file, so nothing happens on a menu click or a drop alone. |
 | Undoing a cover change | **Undo in the toast, and Restore previous cover…** for 30 days (below). | A wrong picture or a wrong song is noticed right away or much later, and both should be fixable. |
@@ -105,6 +106,23 @@ Below 680 px wide, the two sheets stack vertically with no overlays or scrims (w
   two-line rows (`42 px` height: title + artist, right-aligned mono duration).
 - **No fifth tab in small windows:** it would overflow a 380 px window once queue counts reach four
   or five digits.
+
+## View switcher: folded figures on a string
+
+Decided, not built yet. It replaces the folder tabs in the same place, on the top edge of the library
+sheet (and of the bottom sheet in small windows). Until it is built, the layout sections above describe
+the app as it is.
+
+- **Each view has a folded-paper figure and its name:** a note for Songs, a person for Artists, a stack
+  of sheets for Playlists and, in small windows, a play arrow for Up next. There are no tab shapes.
+- **The open view:** its name is bold and its figure is in color, in the wren's cream shades in dark
+  mode and ink shades in light mode, with one amber facet. The other figures are grey.
+- **The top edge of the sheet is a string.** Under the open view it is an amber wave. The rest is a
+  plain line.
+- **Switching:** the wave runs along the string to the new view while its figure folds up from a flat
+  square. Then everything holds still. With reduced motion, the switch is instant.
+- **Up next has no count** in the small-window switcher, to save space. The count goes at the top of the
+  queue instead.
 
 ## Changing a song's cover
 
