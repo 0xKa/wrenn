@@ -13,6 +13,7 @@ use rune_kit::{
 use wrenn_core::{PlaylistEntry, PlaylistId, format_duration};
 
 use super::artists::back_button;
+use super::cover::{self, PRINT_GAP};
 use super::{cover_dialog, menu, paper};
 use crate::icons;
 use crate::state::{DropTarget, State, View};
@@ -834,6 +835,9 @@ pub fn detail(
     menu::wrap_with_track_menu(s, k, t, content, layer)
 }
 
+/// The space between a playlist's songs.
+const ENTRY_GAP: f32 = 4.0;
+
 fn sortable_entries_body(s: &State, pid: PlaylistId, k: &Kit, t: &Tokens, small: bool) -> El {
     let tk = *t;
     let row_h = if small { 42.0 } else { theme::ROW_HEIGHT };
@@ -872,8 +876,11 @@ fn sortable_entries_body(s: &State, pid: PlaylistId, k: &Kit, t: &Tokens, small:
                 item
             },
         )
+        .gap(ENTRY_GAP)
         .decorate_scroll_viewport(move |list| {
             list.pl(paper::STRIP_ROOM + entry_inset(small))
+                // Inside the scroll area, so the first row's print isn't cut off.
+                .pt(4.0)
                 .scroll_bar_styled(theme::scroll_bar(&tk, theme::SCROLL_BAR_GAP))
         })
         .on_move(move |s: &mut State, mv: SortableMove| {
@@ -887,7 +894,7 @@ fn sortable_entries_body(s: &State, pid: PlaylistId, k: &Kit, t: &Tokens, small:
         .grow(1.0)
         .min_h(0.0)
         .pr(theme::SCROLL_BAR_GAP)
-        .py(4.0)
+        .pb(4.0)
         .child(paper::with_strip_room(sortable))
 }
 
@@ -900,6 +907,8 @@ fn filtered_entries_body(s: &State, pid: PlaylistId, t: &Tokens, small: bool) ->
         .w_full()
         .pl(entry_inset(small))
         .pr(theme::SCROLL_BAR_GAP)
+        // As in the list without a search. The playing song's print needs it.
+        .gap(ENTRY_GAP)
         .growth(GrowthSpec::default())
         .virtual_rows_version((pid, s.playlists_version))
         .virtual_rows(
@@ -952,6 +961,15 @@ fn render_entry_row(
 
     let title_color = if missing { tk.muted.alpha(0.6) } else { tk.ink };
     let meta_color = if missing { tk.muted.alpha(0.5) } else { tk.ink };
+
+    let song = e.track_id.and_then(|id| s.track(id));
+    let mut print = cover::row_print(s, song, is_playing, tk);
+    if missing {
+        print = print.opacity(0.5);
+    }
+    if is_playing {
+        print = print.key("playing-print");
+    }
 
     let remove_btn = el()
         .key(format!("ple-remove-{uid}"))
@@ -1021,6 +1039,7 @@ fn render_entry_row(
             .hover_group()
             .radius(5.0)
             .child(num_cell)
+            .child(print)
             .child(
                 col().grow(1.0).min_w(0.0).gap(1.0).child(title_line).child(
                     text(e.artist.clone())
@@ -1062,19 +1081,26 @@ fn render_entry_row(
             )
         };
 
-        let mut title_cell = row().w(0.0).grow(2.0).min_w(0.0).gap(8.0).center_y().child(
-            text(e.title.clone())
-                .font(if is_playing {
-                    theme::BODY_BOLD
-                } else {
-                    theme::BODY
-                })
-                .color(title_color)
-                .truncate()
-                .shrink()
-                .min_w(0.0)
-                .help_when_truncated(e.title.clone()),
-        );
+        let mut title_cell = row()
+            .w(0.0)
+            .grow(2.0)
+            .min_w(0.0)
+            .gap(PRINT_GAP)
+            .center_y()
+            .child(print)
+            .child(
+                text(e.title.clone())
+                    .font(if is_playing {
+                        theme::BODY_BOLD
+                    } else {
+                        theme::BODY
+                    })
+                    .color(title_color)
+                    .truncate()
+                    .shrink()
+                    .min_w(0.0)
+                    .help_when_truncated(e.title.clone()),
+            );
         if missing {
             title_cell = title_cell.child(
                 el().px(5.0)

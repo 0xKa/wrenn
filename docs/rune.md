@@ -119,6 +119,9 @@ entry in the same commit.
   it only clips top and bottom. *Confirmed at `ebcbdc9`.*
 - **`rune_kit::Table` clips each cell to its column and row.** Something larger than the row has to lie on
   top of the table. *Confirmed at `ebcbdc9`.*
+- **`El::raise` paints above menus too,** and above a `SortableList` row that is being dragged. Use it only
+  for what may cover the whole window, and leave a gap between rows if something in one sticks out.
+  *Confirmed at `ebcbdc9`.*
 - **`TableColumn::width` can't go below 48** unless the column also sets a lower `.min(..)`.
   *Confirmed at `ebcbdc9`.*
 

@@ -18,9 +18,9 @@ designing or styling any UI, and update it when a decision changes.
 | View switcher | **Folded figures on a string** (below). | The user found the folder tabs it used to have plain. This carries the origami icon and the music into the switcher, and every view gets its own picture. |
 | Now playing and the playing song | **Pleated seek bar, paper-plane play button, pile of covers, pulled strip** (below). | The user wants the paper idea to reach the parts that move with the music. Up next and the volume slider stay as they are. |
 | Adaptive colors | **The background takes the cover's main color, and the accent its second color** (below). Settings can limit it to the accent or turn it off. | The user wants the window to change with the music. The second color keeps the accent apart from the background. |
-| Covers in the songs list | **Crooked prints:** small printed photos with a white edge, laid down a little crooked (below). | Covers are quicker to spot than titles, and the prints match the pile under the big cover. Rows stay as low as they were. |
+| Covers in song lists | **Crooked prints:** small printed photos with a white edge, laid down a little crooked (below). | Covers are quicker to spot than titles, and the prints match the pile under the big cover. Rows stay as low as they were. |
 | Artist tiles | **One cover:** a small square cover from one of the artist's songs, not a letter. | Simple, and it shows the user's own music. |
-| Covers that aren't square | **Natural shape:** centred in the square slot with the usual rounded corners, and no bars, border or background. In the songs list, the print's white edge follows the shape. | Shows the picture as it is, without frames that look like part of it. |
+| Covers that aren't square | **Natural shape:** centred in the square slot with the usual rounded corners, and no bars, border or background. In song lists, the print's white edge follows the shape. | Shows the picture as it is, without frames that look like part of it. |
 | Changing a cover | **A preview dialog, then Save cover** (below). | The image is written into the user's file, so nothing happens on a menu click or a drop alone. |
 | Undoing a cover change | **Undo in the toast, and Restore previous cover…** for 30 days (below). | A wrong picture or a wrong song is noticed right away or much later, and both should be fixable. |
 | Song names | **The file's name,** without the extension, everywhere. | The user wants a song to be called the same in Wrenn and in the file manager. |
@@ -138,10 +138,11 @@ It is on the top edge of the library sheet, and of the bottom sheet in small win
   left edge, with an end in the accent color, the speaker icon and a bold name. It follows the list when
   it scrolls. The queue marks its current row with a filled row and an accent edge instead.
 
-- **Covers in the songs list:** every song has its cover beside its title, as a small print (28 px, with a
+- **Covers in song lists:** every song has its cover beside its title, as a small print (28 px, with a
   2 px white edge in both themes) turned by 2 to 5 degrees. A song's print is always turned the same
-  way. The playing song's is larger (38 px), straight, and lies on top of the rows around it. Prints are
-  in Songs, on an artist's page and in small windows, but not in playlists. Up next keeps its plain covers.
+  way. The playing song's is larger (38 px), straight, and lies on top of the rows around it. Songs,
+  artist pages and playlists have them, in every window size. Up next keeps its plain covers. A missing
+  song in a playlist has a blank, faded print.
   A cover that isn't square gives a print of its own shape.
 
 ## Changing a song's cover

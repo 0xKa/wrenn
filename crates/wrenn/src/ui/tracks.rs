@@ -9,7 +9,7 @@ use rune::{
 use rune_kit::{Cell, Kit, ScrollBar, Table, TableColumn, TableStyle};
 use wrenn_core::TrackId;
 
-use super::cover::{self, PLAYING_PRINT, PRINT};
+use super::cover::{self, PLAYING_PRINT, PRINT, PRINT_GAP};
 use super::{cover_dialog, menu, paper};
 use crate::icons;
 use crate::state::{DropTarget, State};
@@ -19,8 +19,6 @@ use crate::theme::{self, Tokens};
 const NUMBER_WIDTH: f32 = 48.0;
 /// How far the playing song's print sticks out above and below its row.
 const PRINT_OUT: f32 = (PLAYING_PRINT - theme::ROW_HEIGHT) / 2.0;
-/// The space between a song's print and its title.
-const PRINT_GAP: f32 = 10.0;
 
 pub fn table(s: &State, k: &Kit, t: &Tokens, compact_cols: bool, layer: &mut Vec<El>) -> El {
     if s.tracks.is_empty() {
@@ -112,7 +110,7 @@ pub fn table(s: &State, k: &Kit, t: &Tokens, compact_cols: bool, layer: &mut Vec
                 let print = if is_playing {
                     el().size(PRINT, PRINT)
                 } else {
-                    cover::print(s, tr, false, &tk)
+                    cover::print(s, Some(tr), false, &tk)
                 };
                 Cell::el(
                     row()
@@ -234,7 +232,7 @@ fn playing_parts(
         .h(theme::ROW_HEIGHT)
         .live_offset(&offset);
     let selected = s.table.is_selected(&s.track_keys[playing]);
-    let print = cover::print(s, &s.tracks[playing], true, t)
+    let print = cover::print(s, Some(&s.tracks[playing]), true, t)
         .key("playing-print")
         .pin(
             Some(paper::STRIP_ROOM + gap + title_x + (PRINT - PLAYING_PRINT) / 2.0),
@@ -342,13 +340,7 @@ pub fn compact_list(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> El {
                         s.menu = Some(p);
                     })
                     .child(num_cell)
-                    .child(
-                        // Every title starts at the same place.
-                        row()
-                            .size(PRINT, PRINT)
-                            .center()
-                            .child(cover::print(s, tr, is_playing, &tk)),
-                    )
+                    .child(cover::row_print(s, Some(tr), is_playing, &tk))
                     .child(
                         col()
                             .grow(1.0)

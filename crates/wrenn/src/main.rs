@@ -5854,6 +5854,32 @@ mod tests {
     }
 
     #[test]
+    fn the_playing_print_has_room_in_a_playlist_with_and_without_a_search() {
+        let mut s = State::demo();
+        scene_playlist(&mut s);
+        let pid = PlaylistId(1);
+        let uids = s.playlist_entry_uids[&pid].clone();
+        let mut rt = headless_rt(s);
+        rt.frame(0.1);
+        let check = |rt: &Runtime<State>, first: &str, second: &str| {
+            let y = |key: &str| rt.find(key).unwrap_or_else(|| panic!("{key} is missing")).1;
+            assert_eq!(y("playing-print"), y(first));
+            let room = y(second) - y(first) - theme::ROW_HEIGHT / 2.0;
+            assert!(room >= ui::cover::PLAYING_PRINT / 2.0, "{room}");
+        };
+        let item = |i: usize| format!("playlist-entries-item-{}", uids[i]);
+        check(&rt, &item(0), &item(1));
+
+        // Every song here has an "a" in its name or its artist's.
+        rt.state.search.text = "a".to_owned();
+        rt.state.recompute();
+        rt.invalidate();
+        rt.frame(0.1);
+        assert_eq!(rt.state.visible_playlist_entries[..2], [0, 1]);
+        check(&rt, "ple1-0", "ple1-1");
+    }
+
+    #[test]
     fn the_playing_strip_and_print_follow_the_table() {
         let mut s = State::demo();
         setup_showcase_playback(&mut s);
