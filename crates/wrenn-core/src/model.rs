@@ -304,6 +304,7 @@ mod tests {
         let entry = |path: &str| entry_title(Path::new(path), "Stored");
         assert_eq!(entry("/m/01 - Hello.mp3"), "01 - Hello");
         assert_eq!(entry(r"C:\Music\01 - Hello.mp3"), "01 - Hello");
+        #[cfg(not(windows))]
         assert_eq!(entry(r"/m/back\slash.mp3"), r"back\slash");
         assert_eq!(entry(""), "Stored");
     }

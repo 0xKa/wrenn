@@ -304,7 +304,11 @@ pub fn path_to_file_url(path: &Path) -> Option<String> {
     let mut out = String::with_capacity("file://".len() + bytes.len());
     out.push_str("file://");
     for &b in bytes {
-        if b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'.' | b'_' | b'~') {
+        // The only colon a Windows path can have is the one after its drive, which URLs keep.
+        if b.is_ascii_alphanumeric()
+            || matches!(b, b'/' | b'-' | b'.' | b'_' | b'~')
+            || (cfg!(windows) && b == b':')
+        {
             out.push(b as char);
         } else {
             out.push('%');
@@ -374,6 +378,17 @@ mod tests {
         assert_eq!(cfg.desktop_entry.as_deref(), Some("dev.wrenn.Wrenn"));
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn path_to_file_url_keeps_the_drive() {
+        assert_eq!(
+            path_to_file_url(Path::new(r"C:\My Music\café #1.jpg")).as_deref(),
+            Some("file:///C:/My%20Music/caf%C3%A9%20%231.jpg")
+        );
+        assert_eq!(path_to_file_url(Path::new(r"relative\cover.jpg")), None);
+    }
+
+    #[cfg(not(windows))]
     #[test]
     fn path_to_file_url_encodes_special_and_utf8_characters() {
         assert_eq!(

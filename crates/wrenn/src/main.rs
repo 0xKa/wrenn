@@ -1361,6 +1361,11 @@ mod tests {
         }
     }
 
+    /// A path as a JSON string, with the backslashes of Windows escaped.
+    fn json_path(path: &Path) -> String {
+        serde_json::Value::from(path.to_str().unwrap()).to_string()
+    }
+
     /// Pumps headless frames until `pred` holds or `timeout` elapses, for background worker tests.
     fn wait_until(
         rt: &mut Runtime<State>,
@@ -2676,7 +2681,7 @@ mod tests {
                     "updated": "2026-12-13T01:00:00Z",
                     "tracks": [
                         {{
-                            "path": "{}",
+                            "path": {},
                             "title": "Sunrise",
                             "artist": "The Wrens",
                             "album": "Morning Songs",
@@ -2691,7 +2696,7 @@ mod tests {
                         }}
                     ]
                 }}"#,
-                sunrise.path.display(),
+                json_path(&sunrise.path),
                 sunrise.duration_ms
             );
             fs::write(&drop_path, drop_json).unwrap();
@@ -2890,14 +2895,14 @@ mod tests {
                 "name": "Morning Mix",
                 "tracks": [
                     {{
-                        "path": "{}",
+                        "path": {},
                         "title": "Sunrise",
                         "artist": "The Wrens",
                         "album": "Morning Songs",
                         "duration_ms": 1000
                     }},
                     {{
-                        "path": "{}",
+                        "path": {},
                         "title": "Café",
                         "artist": "The Wrens",
                         "album": "Morning Songs",
@@ -2905,8 +2910,8 @@ mod tests {
                     }}
                 ]
             }}"#,
-            sunrise_dst.display(),
-            cafe_dst.display()
+            json_path(&sunrise_dst),
+            json_path(&cafe_dst)
         );
         fs::write(&wrenn_path, wrenn_json).unwrap();
 
@@ -3596,7 +3601,7 @@ mod tests {
                 "name": "Launch Mix",
                 "tracks": [
                     {{
-                        "path": "{}",
+                        "path": {},
                         "title": "Sunrise",
                         "artist": "The Wrens",
                         "album": "Morning Songs",
@@ -3604,7 +3609,7 @@ mod tests {
                     }}
                 ]
             }}"#,
-            sunrise_path.display()
+            json_path(&sunrise_path)
         );
         fs::write(&wrenn_path, wrenn_json).unwrap();
 
@@ -4619,7 +4624,7 @@ mod tests {
         )
         .unwrap();
         drop(lib);
-        let mut state = State::for_backend(BackendConfig {
+        let state = State::for_backend(BackendConfig {
             paths,
             audio,
             media_controls: false,
@@ -4627,11 +4632,12 @@ mod tests {
         #[cfg(not(unix))]
         assert!(!socket, "the control socket needs Unix");
         #[cfg(unix)]
-        if socket {
+        let state = if socket {
             let path = data.join("control.sock");
-            state =
-                state.with_control_socket(control::BoundControlSocket::bind_path(&path).unwrap());
-        }
+            state.with_control_socket(control::BoundControlSocket::bind_path(&path).unwrap())
+        } else {
+            state
+        };
         let mut rt = headless_rt(state);
         let count = songs.len();
         wait_until(&mut rt, Duration::from_secs(5), move |s| {
@@ -6288,12 +6294,12 @@ mod tests {
         right_click(&mut rt, &row);
         rt.click("ctx-rename");
         assert!(rt.state.menu.is_none());
-        type_name(&mut rt, "Hello, Wörld?");
+        type_name(&mut rt, "Hello, Wörld!");
         rt.key(key(Key::Enter));
-        wait_until(&mut rt, SOON, |s| toast(s) == "Renamed to Hello, Wörld?");
+        wait_until(&mut rt, SOON, |s| toast(s) == "Renamed to Hello, Wörld!");
         assert!(rt.state.rename_dialog.is_none());
-        assert_eq!(rt.state.tracks[0].title, "Hello, Wörld?");
-        assert_eq!(song_files(&tmp), ["Hello, Wörld?.flac"]);
+        assert_eq!(rt.state.tracks[0].title, "Hello, Wörld!");
+        assert_eq!(song_files(&tmp), ["Hello, Wörld!.flac"]);
 
         rt.settle_all();
         rt.click("toast-undo");

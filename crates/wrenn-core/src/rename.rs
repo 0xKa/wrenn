@@ -218,20 +218,34 @@ fn check_and_rename(from: &Path, to: &Path) -> std::io::Result<()> {
 mod tests {
     use super::*;
 
-    fn renamed(name: &str) -> std::result::Result<String, String> {
-        renamed_path(Path::new("/music/01 - Hello.MP3"), name)
-            .map(|p| p.to_str().unwrap().to_owned())
-            .map_err(|e| e.to_string())
+    fn renamed(name: &str) -> std::result::Result<PathBuf, String> {
+        renamed_path(Path::new("/music/01 - Hello.MP3"), name).map_err(|e| e.to_string())
     }
 
     #[test]
     fn the_name_becomes_the_file_name_and_keeps_the_extension() {
-        assert_eq!(renamed("Goodbye").unwrap(), "/music/Goodbye.MP3");
-        assert_eq!(renamed("  Шома тигр ").unwrap(), "/music/Шома тигр.MP3");
-        assert_eq!(renamed("Vol. 2").unwrap(), "/music/Vol. 2.MP3");
-        assert_eq!(renamed("Goodbye.mp3").unwrap(), "/music/Goodbye.MP3");
-        assert_eq!(renamed("01 - Hello").unwrap(), "/music/01 - Hello.MP3");
-        assert_eq!(renamed("..").unwrap(), "/music/...MP3");
+        assert_eq!(renamed("Goodbye").unwrap(), Path::new("/music/Goodbye.MP3"));
+        assert_eq!(
+            renamed("  Шома тигр ").unwrap(),
+            Path::new("/music/Шома тигр.MP3")
+        );
+        assert_eq!(renamed("Vol. 2").unwrap(), Path::new("/music/Vol. 2.MP3"));
+        assert_eq!(
+            renamed("Goodbye.mp3").unwrap(),
+            Path::new("/music/Goodbye.MP3")
+        );
+        assert_eq!(
+            renamed("01 - Hello").unwrap(),
+            Path::new("/music/01 - Hello.MP3")
+        );
+        assert_eq!(renamed("..").unwrap(), Path::new("/music/...MP3"));
+    }
+
+    #[test]
+    fn windows_refuses_more_names() {
+        for name in ["What?", "a:b", r"a\b", "\"Hi\""] {
+            assert_eq!(renamed(name).is_err(), cfg!(windows), "{name:?}");
+        }
     }
 
     #[test]
