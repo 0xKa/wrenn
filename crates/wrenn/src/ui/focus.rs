@@ -6,14 +6,16 @@ use rune::{
     Align, Cursor, El, Icon, PointerEvent, Spring, TextStyle, Transition, Tx, col, el, icon, row,
     text,
 };
-use rune_kit::Kit;
+use rune_kit::{Kit, Placement, Popover};
 use wrenn_core::TrackId;
 
 use super::cover::{Lying, PILE_MAIN, lying_cover, on_pile};
 use super::cover_dialog::now_playing_target;
 use super::now_playing;
+use super::settings::{BigViewControl, big_view_control};
 use crate::focus::FAN_REACH;
 use crate::icons;
+use crate::settings::IdleControls;
 use crate::state::State;
 use crate::theme::{self, Tokens};
 
@@ -110,7 +112,7 @@ impl Room {
         let mut size = fitting(sizes.top);
         let mut top = sizes.top;
         // It must not lie under the buttons in the corner.
-        let corner = CORNER_MARGIN + 3.0 * CORNER_BUTTON + 24.0;
+        let corner = CORNER_MARGIN + 4.0 * CORNER_BUTTON + 24.0;
         if (w - size) / 2.0 < corner {
             top = CORNER_MARGIN + CORNER_BUTTON + 12.0;
             size = (h - top - sizes.top - below)
@@ -247,8 +249,9 @@ pub fn view(
     scale: f32,
     layer: &mut Vec<El>,
 ) -> El {
+    options_popover(s, k, t, window.0, layer);
     let t = &on_desk(t);
-    let (amount, fan, hush) = (s.focus.amount(), s.focus.fan(), s.focus.hush());
+    let (amount, fan) = (s.focus.amount(), s.focus.fan());
     let sizes = Sizes::of(window);
     let names = sizes.gaps[0] + sizes.names_height;
     let normal = Room::new(
@@ -260,7 +263,7 @@ pub fn view(
     let side = (quiet.size * PILE_MAIN * scale).ceil() as u32;
     s.focus.picture_side.set(side);
 
-    let there = normal.mix(quiet, hush);
+    let there = normal.mix(quiet, s.focus.grow());
     let home = match s.focus.home.get() {
         Some([x, y, size, _]) => Room {
             x,
@@ -288,8 +291,11 @@ pub fn view(
         if song.is_none() && step != 0 {
             continue;
         }
-        let pose = Pose::piled(pile, step, amount)
-            .mix(Pose::fanned(normal.middle(), fan_main, place), fan);
+        let mut piled = Pose::piled(pile, step, amount);
+        if step != 0 {
+            piled.opacity *= 1.0 - s.focus.bare() * slid_off(s);
+        }
+        let pose = piled.mix(Pose::fanned(normal.middle(), fan_main, place), fan);
         if pose.opacity <= 0.0 {
             continue;
         }
@@ -304,7 +310,8 @@ pub fn view(
     covers.sort_by(|(a, _), (b, _)| b.total_cmp(a));
 
     let shown = appear(amount, 0.5);
-    let controls = shown * (1.0 - hush);
+    let controls = shown * (1.0 - s.focus.fade());
+    let corner = shown * (1.0 - s.focus.hush());
     let rise = (1.0 - shown) * 14.0;
     let names_width = (window.0 - 2.0 * sizes.side).min(820.0);
     let controls_width = sizes.controls_width.min(window.0 - 2.0 * sizes.side);
@@ -342,34 +349,34 @@ pub fn view(
                 .opacity_motion(Spring::NONE),
         );
     if controls > 0.0 {
-        view = view
-            .child(
-                playback_controls(s, &sizes, t)
-                    .pin(
-                        Some((window.0 - controls_width) / 2.0),
-                        Some(controls_y + rise),
-                        None,
-                        None,
-                    )
-                    .w(controls_width)
-                    .opacity(controls)
-                    .opacity_motion(Spring::NONE)
-                    .transition(Transition::none()),
-            )
-            .child(
-                corner_buttons(s, t)
-                    .pin(None, Some(CORNER_MARGIN), Some(CORNER_MARGIN), None)
-                    .opacity(controls)
-                    .opacity_motion(Spring::NONE)
-                    .transition(Transition::none()),
-            );
+        view = view.child(
+            playback_controls(s, &sizes, t)
+                .pin(
+                    Some((window.0 - controls_width) / 2.0),
+                    Some(controls_y + rise),
+                    None,
+                    None,
+                )
+                .w(controls_width)
+                .opacity(controls)
+                .opacity_motion(Spring::NONE)
+                .transition(Transition::none()),
+        );
     }
-    if s.focus.quiet {
-        // Hides the pointer, and keeps a click that only brings the controls back from doing more.
+    if corner > 0.0 {
+        view = view.child(
+            corner_buttons(s, t)
+                .pin(None, Some(CORNER_MARGIN), Some(CORNER_MARGIN), None)
+                .opacity(corner)
+                .opacity_motion(Spring::NONE)
+                .transition(Transition::none()),
+        );
+    }
+    if s.focus.quiet && s.settings.big_view.idle_controls == IdleControls::Hide {
+        // Keeps a click that only brings the controls back from doing more.
         view = view.child(
             el().key("focus-quiet")
                 .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                .cursor(Cursor::Hidden)
                 .on_press(|s: &mut State| s.stir_focus()),
         );
     }
@@ -435,7 +442,7 @@ fn lay(
             .role("button")
             .label("Close the big view")
             .cursor(Cursor::Pointer)
-            .on_press(|s: &mut State, tx: &mut Tx| s.toggle_focus(tx))
+            .on_press(|s: &mut State, tx: &mut Tx| s.close_focus(tx))
             .child(now_playing_target(s, k, t, image, size, layer)),
     };
     cover
@@ -494,6 +501,70 @@ fn playback_controls(s: &State, sizes: &Sizes, t: &Tokens) -> El {
         .child(now_playing::volume_row(s, t).w(240.0).h(VOLUME_HEIGHT))
 }
 
+/// The list of options under the gear. Settings has the same ones, with more words.
+fn options_popover(s: &State, k: &Kit, t: &Tokens, window_w: f32, layer: &mut Vec<El>) {
+    let heading =
+        |words: &'static str| text(words).font(theme::HEADER_LABEL).color(t.muted).pb(2.0);
+    let option = |name: &'static str, control: BigViewControl| {
+        row()
+            .w_full()
+            .min_h(30.0)
+            .gap(14.0)
+            .center_y()
+            .child(
+                text(name)
+                    .font(theme::BODY)
+                    .color(t.ink)
+                    .grow(1.0)
+                    .min_w(0.0),
+            )
+            .child(big_view_control(s, control, "focus-").fit().build(k))
+    };
+    let group = || col().w_full().gap(6.0);
+    let line = || el().w_full().h(1.0).fill(t.line);
+    let list = col()
+        .key("focus-options-list")
+        .w_full()
+        .gap(12.0)
+        .child(
+            group()
+                .child(heading("WHEN IDLE"))
+                .child(option("Controls", BigViewControl::IdleControls))
+                .child(option("Wait", BigViewControl::IdleWait)),
+        )
+        .child(line())
+        .child(
+            group()
+                .child(heading("COVER"))
+                .child(option("Show covers behind", BigViewControl::ShowPile)),
+        )
+        .child(line())
+        .child(
+            group()
+                .child(heading("SCREEN"))
+                .child(option("Open in", BigViewControl::OpenIn))
+                .child(option("Keep screen on", BigViewControl::KeepAwake)),
+        );
+    Popover::new("focus-options-popover")
+        // Beside the cover rather than under the gear, so the changes can be seen.
+        .anchor_key("focus-corner")
+        .focus_return_key("focus-options")
+        .label("Big view options")
+        .open(s.focus.options_open)
+        .placement(Placement::BottomEnd)
+        .gutter(6.0)
+        .width(330.0_f32.min(window_w - 24.0))
+        .padding(14.0)
+        .surface_fill(t.menu_bg)
+        .on_close(|s: &mut State| {
+            if s.focus.options_open {
+                s.toggle_focus_options();
+            }
+        })
+        .child(list)
+        .build_overlay(k, layer);
+}
+
 fn corner_buttons(s: &State, t: &Tokens) -> El {
     let button = |key: &'static str, label: &'static str, ic: &'static Icon, on: bool| {
         el().key(key)
@@ -518,6 +589,15 @@ fn corner_buttons(s: &State, t: &Tokens) -> El {
     let has_neighbours = s.neighbour(1).is_some() || s.neighbour(-1).is_some();
     row()
         .key("focus-corner")
+        .child(
+            button(
+                "focus-options",
+                "Options",
+                &icons::SETTINGS,
+                s.focus.options_open,
+            )
+            .on_press(|s: &mut State| s.toggle_focus_options()),
+        )
         .children((has_neighbours || s.focus.fanned).then(|| {
             button("focus-fan", fan_label, &icons::FAN, s.focus.fanned)
                 .on_press(|s: &mut State| s.toggle_fan())

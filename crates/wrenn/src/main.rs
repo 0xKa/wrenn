@@ -28,7 +28,7 @@ use wrenn_core::{
 };
 
 use paths::{DataPaths, parse_data_dir_arg, parse_launch_paths};
-use settings::{AdaptiveColors, Theme};
+use settings::{AdaptiveColors, IdleControls, Theme};
 use state::{
     CoverDialog, DropTarget, RenameDialog, ScanStatus, SettingsPage, SongMenu, SongMenuPlace,
     State, View,
@@ -62,12 +62,18 @@ pub const SCENES: &[Scene] = &[
     ("focus", scene_focus),
     ("focus-light", scene_focus_light),
     ("focus-quiet", scene_focus_quiet),
+    ("focus-dim", scene_focus_dim),
+    ("focus-hide", scene_focus_hide),
+    ("focus-alone", scene_focus_alone),
+    ("focus-options", scene_focus_options),
+    ("focus-options-light", scene_focus_options_light),
     ("focus-fan", scene_focus_fan),
     ("focus-fan-light", scene_focus_fan_light),
     ("narrow-focus", scene_focus),
     ("small-focus", scene_focus),
     ("small-focus-light", scene_focus_light),
-    ("small-focus-quiet", scene_focus_quiet),
+    ("small-focus-hide", scene_focus_hide),
+    ("small-focus-options", scene_focus_options),
     ("small-focus-fan", scene_focus_fan),
     ("not-measured", scene_not_measured),
     ("search", scene_search),
@@ -121,6 +127,7 @@ pub const SCENES: &[Scene] = &[
     ("settings", scene_settings),
     ("settings-light", scene_settings_light),
     ("settings-playback", scene_settings_playback),
+    ("settings-big-view", scene_settings_big_view),
     ("settings-covers", scene_settings_covers),
     ("settings-saved", scene_settings_saved),
     ("settings-delete-all", scene_settings_delete_all),
@@ -130,6 +137,7 @@ pub const SCENES: &[Scene] = &[
     ("narrow-settings-saved", scene_settings_saved),
     ("small-settings", scene_settings),
     ("small-settings-playback", scene_settings_playback_light),
+    ("small-settings-big-view", scene_settings_big_view),
     ("small-settings-covers", scene_settings_covers),
     ("small-settings-covers-light", scene_settings_covers_light),
     ("small-settings-saved", scene_settings_saved),
@@ -531,6 +539,12 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         s.stir_focus();
         let menu_open = s.cover_menu.is_some();
         return match &ev.key {
+            Key::Escape if s.focus.options_open => {
+                s.toggle_focus_options();
+                true
+            }
+            // It picks what is focused in the list of options.
+            Key::Text(t) if t == " " && s.focus.options_open => false,
             Key::Escape if !menu_open => {
                 s.close_focus(tx);
                 true
@@ -770,6 +784,31 @@ fn scene_focus_light(s: &mut State) {
 fn scene_focus_quiet(s: &mut State) {
     setup_focus(s, true);
     s.focus.quiet = true;
+}
+
+fn scene_focus_dim(s: &mut State) {
+    scene_focus_quiet(s);
+    s.settings.big_view.idle_controls = IdleControls::Dim;
+}
+
+fn scene_focus_hide(s: &mut State) {
+    scene_focus_quiet(s);
+    s.settings.big_view.idle_controls = IdleControls::Hide;
+}
+
+fn scene_focus_alone(s: &mut State) {
+    setup_focus(s, true);
+    s.settings.big_view.show_pile = false;
+}
+
+fn scene_focus_options(s: &mut State) {
+    setup_focus(s, true);
+    s.focus.options_open = true;
+}
+
+fn scene_focus_options_light(s: &mut State) {
+    setup_focus(s, false);
+    s.focus.options_open = true;
 }
 
 fn scene_focus_fan(s: &mut State) {
@@ -1145,6 +1184,10 @@ fn scene_settings_playback(s: &mut State) {
 fn scene_settings_playback_light(s: &mut State) {
     setup_settings(s, SettingsPage::Playback);
     s.set_theme(Theme::Light);
+}
+
+fn scene_settings_big_view(s: &mut State) {
+    setup_settings(s, SettingsPage::BigView);
 }
 
 fn scene_settings_covers(s: &mut State) {
@@ -6237,41 +6280,190 @@ mod tests {
         assert!(!rt.state.focus.open);
     }
 
-    #[test]
-    fn the_controls_fade_while_the_pointer_rests() {
+    /// Steps frames 50 ms apart, as the pointer rests.
+    fn wait(rt: &mut Runtime<State>, seconds: f64) {
+        for _ in 0..(seconds / 0.05).round() as usize {
+            rt.frame(0.05);
+        }
+    }
+
+    /// The big view, just after the pointer moved.
+    fn big_view_rt() -> Runtime<State> {
         let mut rt = playing_in_queue((1280.0, 800.0));
-        rt.state.playing = true;
         rt.click("np-cover");
         rt.frame(0.016);
         frames_until_still(&mut rt);
         rt.pointer_move(600.0, 300.0);
         rt.frame(0.016);
-        let wait = |rt: &mut Runtime<State>, seconds: f64| {
-            for _ in 0..(seconds / 0.05) as usize {
-                rt.frame(0.05);
-            }
-        };
+        rt
+    }
+
+    #[test]
+    fn only_the_corner_and_the_pointer_fade_while_the_pointer_rests() {
+        let mut rt = big_view_rt();
+        // Also while the song is paused.
+        rt.state.playing = false;
         wait(&mut rt, 2.5);
         assert!(!rt.state.focus.quiet);
         wait(&mut rt, 1.6);
         assert!(rt.state.focus.quiet);
         assert_eq!(rt.state.focus.hush(), 1.0);
+        assert_eq!((rt.state.focus.fade(), rt.state.focus.grow()), (0.0, 0.0));
+        assert!(rt.find("focus-close").is_none());
+        assert!(rt.state.focus.hides_pointer());
 
-        // A button that can't be seen can't be clicked either: the first move only shows them.
+        // The controls can still be clicked without moving the pointer first.
+        let (x, y) = rt.find("focus-controls/np-controls/np-next").unwrap();
+        let song = rt.state.current_track;
+        rt.pointer_move(x, y);
+        wait(&mut rt, 4.0);
+        assert!(rt.state.focus.quiet);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.016);
+        assert_ne!(rt.state.current_track, song);
+
         rt.pointer_move(620.0, 320.0);
         rt.frame(0.016);
         assert!(!rt.state.focus.quiet);
+        assert!(!rt.state.focus.hides_pointer());
         wait(&mut rt, 0.5);
         assert_eq!(rt.state.focus.hush(), 0.0);
 
-        // They stay while the song is paused, and while the covers are fanned out.
-        rt.state.playing = false;
+        // Closing it brings the pointer back too.
+        wait(&mut rt, 4.0);
+        press(&mut rt, Key::Escape);
+        assert!(!rt.state.focus.open);
+        assert!(!rt.state.focus.hides_pointer());
+    }
+
+    #[test]
+    fn the_controls_dim_or_hide_when_they_are_set_to() {
+        let mut rt = big_view_rt();
+        let size = |rt: &Runtime<State>| rt.find("focus-names").unwrap().1;
+        let before = size(&rt);
+        for (controls, fade) in [(IdleControls::Dim, 0.65), (IdleControls::Hide, 1.0)] {
+            rt.state.settings.big_view.idle_controls = controls;
+            wait(&mut rt, 4.0);
+            assert!(rt.state.focus.quiet);
+            assert_eq!(rt.state.focus.fade(), fade);
+            let hidden = controls == IdleControls::Hide;
+            assert_eq!(rt.find("focus-controls").is_none(), hidden);
+            assert_eq!(size(&rt) > before, hidden, "the cover grows");
+            if hidden {
+                // What can't be seen can't be clicked: the first click only brings it back.
+                let (x, y) = rt.find("focus-cover").unwrap();
+                rt.pointer_down(x, y);
+                rt.pointer_up(x, y);
+                rt.frame(0.016);
+                assert!(rt.state.focus.open);
+            } else {
+                rt.pointer_move(650.0, 300.0);
+            }
+            wait(&mut rt, 0.5);
+            assert_eq!(rt.state.focus.fade(), 0.0);
+        }
+    }
+
+    #[test]
+    fn the_list_of_options_shows_what_it_changes_at_once() {
+        let mut rt = big_view_rt();
+        rt.click("focus-options");
+        rt.frame(0.016);
+        frames_until_still(&mut rt);
+        rt.settle_all();
+        let click = |rt: &mut Runtime<State>, key: &str| {
+            rt.click(key);
+            rt.frame(0.016);
+            frames_until_still(rt);
+        };
+        click(&mut rt, "focus-idle-controls-2");
+        assert_eq!(rt.state.settings.big_view.idle_controls, IdleControls::Hide);
+        assert_eq!(rt.state.focus.fade(), 1.0);
+        click(&mut rt, "focus-idle-controls-1");
+        assert_eq!(rt.state.focus.fade(), 0.65);
+
+        // Neither the pointer nor the time changes that while the list is open.
+        rt.pointer_move(1100.0, 200.0);
         wait(&mut rt, 4.0);
         assert!(!rt.state.focus.quiet);
+        assert_eq!(rt.state.focus.fade(), 0.65);
+
+        click(&mut rt, "focus-show-pile-1");
+        assert_eq!(rt.state.focus.bare(), 1.0);
+        assert!(rt.find("focus-cover-4").is_none());
+        click(&mut rt, "focus-idle-wait-1");
+        assert_eq!(rt.state.settings.big_view.idle_wait, 5);
+
+        // Escape closes only the list. Then the controls come back, and the wait starts.
+        press(&mut rt, Key::Escape);
+        assert!(rt.state.focus.open && !rt.state.focus.options_open);
+        wait(&mut rt, 4.5);
+        assert_eq!(rt.state.focus.fade(), 0.0);
+        wait(&mut rt, 1.5);
+        assert_eq!(rt.state.focus.fade(), 0.65);
+
+        // Without a pile, the covers can still be spread out.
+        rt.pointer_move(620.0, 320.0);
+        rt.frame(0.016);
+        wait(&mut rt, 0.5);
+        click(&mut rt, "focus-fan");
+        assert!(rt.find("focus-cover-4").is_some());
+    }
+
+    #[test]
+    fn a_click_beside_the_list_of_options_only_closes_it() {
+        let mut rt = big_view_rt();
+        rt.click("focus-options");
+        rt.frame(0.016);
+        rt.settle_all();
+        rt.frame(0.016);
+        assert!(rt.find("focus-options-list").is_some());
+        let (x, y) = rt.find("focus-cover").unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.016);
+        assert!(!rt.state.focus.options_open);
+        assert!(rt.state.focus.open);
+    }
+
+    #[test]
+    fn settings_has_the_options_of_the_big_view() {
+        let mut rt = playing_in_queue((1280.0, 800.0));
+        rt.state.show_settings_page(SettingsPage::BigView);
+        rt.invalidate();
+        rt.frame(0.016);
+        rt.settle_all();
+        rt.click("settings-open-in-1");
+        rt.frame(0.016);
+        rt.click("settings-keep-awake-0");
+        rt.frame(0.016);
+        rt.click("settings-show-pile-1");
+        rt.frame(0.016);
+        let set = rt.state.settings.big_view;
+        assert!(set.open_full_screen && set.keep_awake && !set.show_pile);
+        assert!(!rt.state.focus.keeps_awake(), "the big view isn't open");
+
+        // A click on the cover asks for the whole screen, and the screen stays on while it plays.
         rt.state.playing = true;
-        rt.click("focus-fan");
-        wait(&mut rt, 4.0);
-        assert!(rt.state.focus.fanned && !rt.state.focus.quiet);
+        rt.click("np-cover");
+        rt.frame(0.016);
+        rt.set_full_screen(true);
+        rt.invalidate();
+        rt.frame(0.016);
+        rt.frame(0.016);
+        assert!(rt.state.focus.keeps_awake());
+        assert_eq!(rt.state.focus.desk_size((1920.0, 1080.0)), (1280.0, 800.0));
+        rt.state.playing = false;
+        rt.frame(0.1);
+        assert!(!rt.state.focus.keeps_awake());
+        press(&mut rt, Key::Escape);
+        assert!(rt.state.focus.open, "it waits for the window");
+        rt.set_full_screen(false);
+        rt.invalidate();
+        rt.frame(0.016);
+        rt.frame(0.016);
+        assert!(!rt.state.focus.open);
     }
 
     #[test]

@@ -160,16 +160,23 @@ narrow window, a click on the cover still expands the rail.
   0.45 s. Everything else waits where it was: the list comes back at the same place.
 - **What is there:** the cover, and below it the title, the artist, the seek bar, the transport controls
   and the volume, straight on the desk. The cover takes all the room that is left. In the top right
-  corner are buttons to spread the covers, for full screen, and to close.
+  corner are buttons for the options, to spread the covers, for full screen, and to close.
 - **The picture** is the one in the song's file, up to 2048 px, not the small copy the lists show. The
   small copy is there until it has been read.
 - **Closing:** a click on the cover, `Esc`, or the button in the corner.
 - **Full screen:** `F11` or the button. `F11` from the list opens the big view in full screen, and a
   second `F11` goes back to the list. `F11` from the big view only switches the screen. Closing always
-  brings the window back as it was.
-- **Rest:** after 3 s without the pointer or a key, the controls and the pointer fade, and the cover
-  grows a little. The first move or click only brings them back. They stay while the song is paused,
-  while the covers are spread, and while a menu, a dialog or a toast is open.
+  brings the window back as it was. With *Open in* set to Full screen, a click on the cover goes there.
+- **Idle:** after 3 s without the pointer or a key, the buttons in the corner and the pointer fade. The
+  controls stay, because the user wants them there. A setting can **dim** them to about a third, or
+  **hide** them and let the cover grow into their room. The title and the artist always stay. Nothing
+  fades while a menu, a dialog, the options or a toast is open. Once controls are hidden, the first
+  click only brings them back.
+- **Options:** the gear opens a short list under small headings. *When idle*: Controls (**Keep | Dim |
+  Hide**, one choice because they exclude each other) and Wait (3, 5, 10 or 30 s). *Cover*: Show covers
+  behind. *Screen*: Open in (**Window | Full screen**) and Keep screen on. While the list is open, the
+  view shows at once what it looks like when idle. Otherwise a change would seem to do nothing until
+  the wait is over. `Esc` or a click beside the list closes only the list.
 - **The fan:** the button, or a click on the covers that peek out under the big one, spreads the
   covers of two songs before and two after. A click on one plays it, and the covers move over. The
   queue keeps its order.
@@ -226,6 +233,8 @@ the switcher. The back button, `Esc`, the gear or any view closes it.
 - **Playback:** Remember volume for each song, **On | Off**, on by default. While it is on, *Volume for
   other songs* (1 to 100) sets the songs the user hasn't changed. It starts at 75, so a quiet song can
   still be turned up. The slider in the now-playing sheet always shows what the current song plays at.
+- **Big view:** the same options as the list under the gear in the big view, with a sentence for each.
+  Both show and change the same settings.
 - **Covers:** how long previous covers are kept, **7 days | 30 days | 90 days | Custom** (1 to 3650
   days), and how many are saved. **Show covers** opens *Saved covers*, a list with *Restore…* and a
   delete button per song, and *Delete all…*, which asks first. Songs that are no longer in the

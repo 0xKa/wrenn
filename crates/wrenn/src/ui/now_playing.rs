@@ -39,7 +39,7 @@ fn opening_cover(s: &State, k: &Kit, t: &Tokens, size: f32, layer: &mut Vec<El>)
         .role("button")
         .label("Open the big view")
         .cursor(Cursor::Pointer)
-        .on_press(|s: &mut State, tx: &mut Tx| s.open_focus(tx))
+        .on_press(|s: &mut State, tx: &mut Tx| s.open_focus_from_cover(tx))
 }
 
 /// The playing song's cover on a pile of the next songs' covers, `size` points in all. It is gone

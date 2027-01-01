@@ -18,7 +18,11 @@ and Removed. See docs/releasing.md.
 - Every song in Songs, on artist pages and in playlists has its cover beside its title.
 - Click the big cover to clear the window and see it as large as it gets, in the quality of the picture
   in the file. Click it again or press `Esc` to go back. `F11` or the button in the corner makes it
-  fill the whole screen. While the pointer rests, the controls fade.
+  fill the whole screen. While the pointer rests, the buttons in the corner fade.
+- The gear in the big view has its options, and so does the new Big view section in Settings. The
+  controls can dim or hide while the pointer rests, after 3, 5, 10 or 30 seconds. You can also hide the
+  covers behind the big one, open the big view on the whole screen right away, and keep the screen on
+  while a song plays in it.
 - In this big view, spread out the covers of the songs before and after, and click one to play it.
 - Click the title of the song that is playing to find it in the list.
 

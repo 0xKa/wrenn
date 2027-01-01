@@ -1,4 +1,4 @@
-//! The big view of the playing song: when it is open, full screen, quiet or fanned out, and the full
+//! The big view of the playing song: when it is open, full screen, idle or fanned out, and the full
 //! size pictures it shows. `ui::focus` draws it.
 //!
 //! Like everything else that moves, it is stepped by [`State::update_looks`] in every poll.
@@ -7,20 +7,23 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::time::Duration;
 
-use rune::{Pixels, Tx};
+use rune::{Cursor, Pixels, Tx};
 use wrenn_core::{CoverId, TrackId};
 
+use crate::settings::IdleControls;
 use crate::state::State;
 
 /// How long the cover takes between the sheet and the big view, in seconds.
 const OPEN_TIME: f64 = 0.45;
 const FAN_TIME: f64 = 0.45;
 const SHIFT_TIME: f64 = 0.38;
-/// The controls come back faster than they fade.
+/// What fades while it is idle comes back faster.
 const QUIET_TIME: f64 = 0.8;
 const WAKE_TIME: f64 = 0.22;
-/// How long the pointer has to rest before the controls fade.
-pub const QUIET_AFTER: f64 = 3.0;
+/// How long a change in the list of options takes.
+const OPTION_TIME: f64 = 0.3;
+/// How much of the dimmed controls is gone.
+const DIMMED: f32 = 0.65;
 /// How long closing waits for the window to leave full screen.
 const LEAVE_TIMEOUT: f64 = 0.8;
 
@@ -93,8 +96,11 @@ pub struct Focus {
     pub open: bool,
     /// Whether the covers of the songs before and after are spread out.
     pub fanned: bool,
-    /// Whether the controls are hidden, because the pointer rests.
+    /// Whether it is idle, because the pointer rests: the buttons in the corner and the pointer are
+    /// hidden.
     pub quiet: bool,
+    /// Whether the list of options is open. It shows at once what the view looks like while idle.
+    pub options_open: bool,
     /// Whether the big view took the window full screen, so closing it has to bring it back.
     full_screen: bool,
     /// Whether the window has been full screen since.
@@ -109,9 +115,20 @@ pub struct Focus {
     still: bool,
     pointer: [f32; 2],
     quiet_at: Option<f64>,
+    /// Whether the pointer was hidden.
+    pointer_hidden: bool,
+    /// Whether the screen was asked to stay on.
+    awake: bool,
     amount: Glide,
     fan: Glide,
+    /// How much of the buttons in the corner is gone.
     hush: Glide,
+    /// How much of the controls is gone.
+    fade: Glide,
+    /// How far the cover has grown into their room.
+    grow: Glide,
+    /// How much of the pile under the cover is gone.
+    bare: Glide,
     /// How many places the fanned covers still have to move to the left.
     shift: Glide,
     /// The playing song and its place in the queue, to see where the next one comes from.
@@ -136,9 +153,34 @@ impl Focus {
         self.fan.value
     }
 
-    /// How far the controls have faded.
+    /// How far the buttons in the corner have faded.
     pub fn hush(&self) -> f32 {
         self.hush.value
+    }
+
+    /// How far the controls have faded.
+    pub fn fade(&self) -> f32 {
+        self.fade.value
+    }
+
+    /// How far the cover has grown into the room of the controls.
+    pub fn grow(&self) -> f32 {
+        self.grow.value
+    }
+
+    /// How far the covers under the playing one have faded.
+    pub fn bare(&self) -> f32 {
+        self.bare.value
+    }
+
+    #[cfg(test)]
+    pub fn hides_pointer(&self) -> bool {
+        self.pointer_hidden
+    }
+
+    #[cfg(test)]
+    pub fn keeps_awake(&self) -> bool {
+        self.awake
     }
 
     pub fn shift(&self) -> f32 {
@@ -219,9 +261,18 @@ impl State {
         self.focus.stirred = true;
     }
 
+    /// Opens the big view from the cover, the way it is set to.
+    pub fn open_focus_from_cover(&mut self, tx: &mut Tx) {
+        self.open_focus(tx);
+        if self.focus.open && self.settings.big_view.open_full_screen {
+            self.enter_full_screen(tx);
+        }
+    }
+
     /// Closes the big view, and first brings the window back if the big view took it full screen.
     pub fn close_focus(&mut self, tx: &mut Tx) {
         self.close_menu();
+        self.focus.options_open = false;
         if self.focus.full_screen && self.focus.confirmed {
             tx.set_full_screen(false);
             self.focus.leaving = Some(f64::INFINITY);
@@ -236,18 +287,11 @@ impl State {
         }
         let focus = &mut self.focus;
         focus.open = false;
+        focus.options_open = false;
         focus.full_screen = false;
         focus.confirmed = false;
         focus.from_list = false;
         focus.leaving = None;
-    }
-
-    pub fn toggle_focus(&mut self, tx: &mut Tx) {
-        if self.focus.open {
-            self.close_focus(tx);
-        } else {
-            self.open_focus(tx);
-        }
     }
 
     /// Switches the big view between the window and the whole screen. From anywhere else it opens it
@@ -288,7 +332,13 @@ impl State {
         self.focus.fanned = !self.focus.fanned;
     }
 
-    /// Brings the controls of the big view back, and starts counting again until they fade.
+    pub fn toggle_focus_options(&mut self) {
+        self.focus.options_open = !self.focus.options_open;
+        // The wait starts when the list closes.
+        self.focus.stirred = true;
+    }
+
+    /// Brings what fades in the big view back, and starts counting again until it does.
     pub fn stir_focus(&mut self) {
         self.focus.stirred = true;
     }
@@ -310,12 +360,15 @@ impl State {
         self.follow_full_screen(now, tx);
 
         let quiet_allowed = self.may_be_quiet();
+        let options = self.settings.big_view;
+        let wait = f64::from(options.idle_wait);
+        let awake = options.keep_awake && self.focus.open && self.playing;
         let focus = &mut self.focus;
         if std::mem::take(&mut focus.stirred) || !quiet_allowed {
             focus.quiet = false;
-            focus.quiet_at = quiet_allowed.then_some(now + QUIET_AFTER);
+            focus.quiet_at = quiet_allowed.then_some(now + wait);
         } else if !focus.quiet {
-            let at = *focus.quiet_at.get_or_insert(now + QUIET_AFTER);
+            let at = *focus.quiet_at.get_or_insert(now + wait);
             if now >= at {
                 focus.quiet = true;
                 focus.quiet_at = None;
@@ -325,14 +378,42 @@ impl State {
             tx.wake_after(Duration::from_secs_f64((at - now).max(0.0)));
         }
 
+        if focus.pointer_hidden != focus.quiet {
+            focus.pointer_hidden = focus.quiet;
+            tx.set_cursor(focus.quiet.then_some(Cursor::Hidden));
+        }
+        if focus.awake != awake {
+            focus.awake = awake;
+            tx.set_keep_awake(awake);
+        }
+
         if !focus.open {
             focus.fanned = false;
         }
         let amount = |on: bool| if on { 1.0 } else { 0.0 };
         focus.amount.send(amount(focus.open), now, OPEN_TIME);
         focus.fan.send(amount(focus.fanned), now, FAN_TIME);
-        let hush_time = if focus.quiet { QUIET_TIME } else { WAKE_TIME };
-        focus.hush.send(amount(focus.quiet), now, hush_time);
+        let time = match (focus.options_open, focus.quiet) {
+            (true, _) => OPTION_TIME,
+            (_, true) => QUIET_TIME,
+            _ => WAKE_TIME,
+        };
+        let idle = focus.quiet || focus.options_open;
+        let (fade, grow) = match options.idle_controls {
+            IdleControls::Dim if idle => (DIMMED, 0.0),
+            IdleControls::Hide if idle => (1.0, 1.0),
+            _ => (0.0, 0.0),
+        };
+        focus.hush.send(amount(focus.quiet), now, time);
+        focus.fade.send(fade, now, time);
+        focus.grow.send(grow, now, time);
+        focus
+            .bare
+            .send(amount(!options.show_pile), now, OPTION_TIME);
+        if focus.amount.value == 0.0 {
+            // It was changed in Settings, where nothing of this is to be seen.
+            focus.bare.land();
+        }
 
         let playing = self.current_track.zip(self.queue.order_pos());
         let last = std::mem::replace(&mut self.focus.last, playing);
@@ -356,6 +437,9 @@ impl State {
             &mut focus.amount,
             &mut focus.fan,
             &mut focus.hush,
+            &mut focus.fade,
+            &mut focus.grow,
+            &mut focus.bare,
             &mut focus.shift,
         ] {
             if still {
@@ -368,10 +452,10 @@ impl State {
     }
 
     /// Everything about the big view that [`Self::update_focus`] can change.
-    fn focus_look(&self) -> (bool, bool, [f32; 4]) {
+    fn focus_look(&self) -> (bool, bool, [f32; 7]) {
         let f = &self.focus;
-        let moving = [f.amount.value, f.fan.value, f.hush.value, f.shift.value];
-        (f.open, f.quiet, moving)
+        let moving = [f.amount, f.fan, f.hush, f.fade, f.grow, f.bare, f.shift];
+        (f.open, f.quiet, moving.map(|glide| glide.value))
     }
 
     /// Notices when the window goes full screen or comes back, which the desktop decides.
@@ -400,11 +484,10 @@ impl State {
         }
     }
 
-    /// Whether the controls may fade: only while a song plays and nothing else is going on.
+    /// Whether it may be idle: only while nothing else is going on.
     fn may_be_quiet(&self) -> bool {
         self.focus.open
-            && !self.focus.fanned
-            && self.playing
+            && !self.focus.options_open
             && self.seek_preview.is_none()
             && !self.is_dragging_volume()
             && self.cover_menu.is_none()

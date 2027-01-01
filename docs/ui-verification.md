@@ -60,13 +60,19 @@ Current scenes in `SCENES`:
 | `small-cover-colors-light` | `small-cover-colors` in the light theme |
 | `focus` | The big view of the playing song, in the middle of a queue of eight |
 | `focus-light` | `focus` in the light theme |
-| `focus-quiet` | `focus` while the pointer rests: no controls, and a larger cover |
+| `focus-quiet` | `focus` while idle: no buttons in the corner |
+| `focus-dim` | `focus-quiet` with the controls set to dim |
+| `focus-hide` | `focus-quiet` with the controls set to hide, and a larger cover |
+| `focus-alone` | `focus` without the covers behind |
+| `focus-options` | `focus` with the list of options open |
+| `focus-options-light` | `focus-options` in the light theme |
 | `focus-fan` | `focus` with the covers of the songs before and after spread out |
 | `focus-fan-light` | `focus-fan` in the light theme |
 | `narrow-focus` | `focus` in a narrow window (`900×600`) |
 | `small-focus` | `focus` in a small window (`420×620`) |
 | `small-focus-light` | `small-focus` in the light theme |
-| `small-focus-quiet` | `focus-quiet` in a small window |
+| `small-focus-hide` | `focus-hide` in a small window |
+| `small-focus-options` | `focus-options` in a small window |
 | `small-focus-fan` | `focus-fan` in a small window |
 | `not-measured` | `library` before the song's loudness is known: the plain seek bar |
 | `search` | Songs tab filtered by `"harbor"` |
@@ -120,6 +126,7 @@ Current scenes in `SCENES`:
 | `settings` | Settings, on Appearance (follows `--theme`) |
 | `settings-light` | `settings` in the light theme |
 | `settings-playback` | Settings, on Playback (follows `--theme`) |
+| `settings-big-view` | Settings with the Big view section open |
 | `settings-covers` | Settings, on Covers, with a custom number of days (follows `--theme`) |
 | `settings-saved` | The list of saved covers, one of a song that is gone (follows `--theme`) |
 | `settings-delete-all` | Saved covers with the Delete all confirmation open (follows `--theme`) |
@@ -129,6 +136,7 @@ Current scenes in `SCENES`:
 | `narrow-settings-saved` | `settings-saved` in a narrow window (`900×600`) (follows `--theme`) |
 | `small-settings` | The section list as a page, in a small window (`420×620`) (follows `--theme`) |
 | `small-settings-playback` | Settings, on Playback, in a small window in the light theme |
+| `small-settings-big-view` | `settings-big-view` in a small window |
 | `small-settings-covers` | `settings-covers` in a small window (follows `--theme`) |
 | `small-settings-covers-light` | Settings, on Covers, in a small window in the light theme |
 | `small-settings-saved` | `settings-saved` in a small window (follows `--theme`) |

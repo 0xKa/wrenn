@@ -113,6 +113,7 @@ pub enum SettingsPage {
     Index,
     Appearance,
     Playback,
+    BigView,
     Covers,
     SavedCovers,
     About,
@@ -1746,6 +1747,15 @@ impl State {
         self.settings = settings;
         self.custom_days = !PREVIOUS_COVER_DAY_PRESETS.contains(&settings.previous_cover_days);
         self.days_edit = TextEdit::new(settings.previous_cover_days.to_string());
+    }
+
+    /// Changes a setting of the big view, unless it is that already.
+    pub fn change_big_view(&mut self, change: SettingChange) {
+        let mut settings = self.settings;
+        change.apply(&mut settings);
+        if settings != self.settings {
+            self.change_setting(change);
+        }
     }
 
     pub(crate) fn change_setting(&mut self, change: SettingChange) {

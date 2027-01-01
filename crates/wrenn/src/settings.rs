@@ -7,6 +7,14 @@ use wrenn_core::{DEFAULT_PREVIOUS_COVER_DAYS, Library, MAX_PREVIOUS_COVER_DAYS};
 const THEME_KEY: &str = "theme";
 const SONG_VOLUMES_KEY: &str = "song_volumes";
 const ADAPTIVE_COLORS_KEY: &str = "cover_colors";
+const IDLE_CONTROLS_KEY: &str = "big_view_controls";
+const IDLE_WAIT_KEY: &str = "big_view_wait";
+const SHOW_PILE_KEY: &str = "big_view_pile";
+const OPEN_FULL_SCREEN_KEY: &str = "big_view_full_screen";
+const KEEP_AWAKE_KEY: &str = "big_view_keep_awake";
+
+/// How many seconds the big view can wait until it is idle.
+pub const IDLE_WAITS: [u32; 4] = [3, 5, 10, 30];
 
 /// Which appearance Wrenn uses.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -85,6 +93,89 @@ impl AdaptiveColors {
     }
 }
 
+/// What happens to the controls of the big view while it is idle.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum IdleControls {
+    #[default]
+    Keep,
+    Dim,
+    /// Hide them, and let the cover have their room.
+    Hide,
+}
+
+impl IdleControls {
+    pub const ALL: [IdleControls; 3] = [Self::Keep, Self::Dim, Self::Hide];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Keep => "Keep",
+            Self::Dim => "Dim",
+            Self::Hide => "Hide",
+        }
+    }
+
+    fn encode(self) -> &'static str {
+        match self {
+            Self::Keep => "keep",
+            Self::Dim => "dim",
+            Self::Hide => "hide",
+        }
+    }
+
+    fn decode(raw: &str) -> Self {
+        Self::ALL
+            .into_iter()
+            .find(|controls| controls.encode() == raw)
+            .unwrap_or_default()
+    }
+}
+
+/// How the big view of the playing song behaves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BigView {
+    pub idle_controls: IdleControls,
+    /// After how many seconds without the pointer it is idle, one of [`IDLE_WAITS`].
+    pub idle_wait: u32,
+    /// Whether the next songs' covers lie under the playing one.
+    pub show_pile: bool,
+    /// Whether a click on the cover opens it on the whole screen.
+    pub open_full_screen: bool,
+    /// Whether the screen stays on while it shows a song that plays.
+    pub keep_awake: bool,
+}
+
+impl Default for BigView {
+    fn default() -> Self {
+        Self {
+            idle_controls: IdleControls::default(),
+            idle_wait: IDLE_WAITS[0],
+            show_pile: true,
+            open_full_screen: false,
+            keep_awake: false,
+        }
+    }
+}
+
+impl BigView {
+    fn load(lib: &Library) -> Self {
+        let default = Self::default();
+        let wait = lib.get_setting(IDLE_WAIT_KEY).ok().flatten();
+        Self {
+            idle_controls: match lib.get_setting(IDLE_CONTROLS_KEY) {
+                Ok(Some(raw)) => IdleControls::decode(&raw),
+                _ => default.idle_controls,
+            },
+            idle_wait: wait
+                .and_then(|raw| raw.parse().ok())
+                .filter(|wait| IDLE_WAITS.contains(wait))
+                .unwrap_or(default.idle_wait),
+            show_pile: load_switch(lib, SHOW_PILE_KEY, default.show_pile),
+            open_full_screen: load_switch(lib, OPEN_FULL_SCREEN_KEY, default.open_full_screen),
+            keep_awake: load_switch(lib, KEEP_AWAKE_KEY, default.keep_awake),
+        }
+    }
+}
+
 /// Everything on the Settings page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Settings {
@@ -94,6 +185,7 @@ pub struct Settings {
     /// Whether each song keeps the volume it was given.
     pub song_volumes: bool,
     pub adaptive_colors: AdaptiveColors,
+    pub big_view: BigView,
 }
 
 impl Default for Settings {
@@ -103,6 +195,7 @@ impl Default for Settings {
             previous_cover_days: DEFAULT_PREVIOUS_COVER_DAYS,
             song_volumes: true,
             adaptive_colors: AdaptiveColors::default(),
+            big_view: BigView::default(),
         }
     }
 }
@@ -129,13 +222,15 @@ impl Settings {
                 Ok(Some(raw)) => AdaptiveColors::decode(&raw),
                 _ => default.adaptive_colors,
             },
+            big_view: BigView::load(lib),
         }
     }
 }
 
 fn load_switch(lib: &Library, key: &str, default: bool) -> bool {
     match lib.get_setting(key) {
-        Ok(Some(raw)) => raw != "off",
+        Ok(Some(raw)) if raw == "on" => true,
+        Ok(Some(raw)) if raw == "off" => false,
         _ => default,
     }
 }
@@ -152,6 +247,11 @@ pub enum SettingChange {
     PreviousCoverDays(u32),
     SongVolumes(bool),
     AdaptiveColors(AdaptiveColors),
+    IdleControls(IdleControls),
+    IdleWait(u32),
+    ShowPile(bool),
+    OpenFullScreen(bool),
+    KeepAwake(bool),
 }
 
 impl SettingChange {
@@ -161,6 +261,11 @@ impl SettingChange {
             Self::PreviousCoverDays(days) => settings.previous_cover_days = days,
             Self::SongVolumes(on) => settings.song_volumes = on,
             Self::AdaptiveColors(colors) => settings.adaptive_colors = colors,
+            Self::IdleControls(controls) => settings.big_view.idle_controls = controls,
+            Self::IdleWait(wait) => settings.big_view.idle_wait = wait,
+            Self::ShowPile(on) => settings.big_view.show_pile = on,
+            Self::OpenFullScreen(on) => settings.big_view.open_full_screen = on,
+            Self::KeepAwake(on) => settings.big_view.keep_awake = on,
         }
     }
 
@@ -170,6 +275,11 @@ impl SettingChange {
             Self::PreviousCoverDays(days) => lib.set_previous_cover_days(days),
             Self::SongVolumes(on) => save_switch(lib, SONG_VOLUMES_KEY, on),
             Self::AdaptiveColors(colors) => lib.set_setting(ADAPTIVE_COLORS_KEY, colors.encode()),
+            Self::IdleControls(controls) => lib.set_setting(IDLE_CONTROLS_KEY, controls.encode()),
+            Self::IdleWait(wait) => lib.set_setting(IDLE_WAIT_KEY, &wait.to_string()),
+            Self::ShowPile(on) => save_switch(lib, SHOW_PILE_KEY, on),
+            Self::OpenFullScreen(on) => save_switch(lib, OPEN_FULL_SCREEN_KEY, on),
+            Self::KeepAwake(on) => save_switch(lib, KEEP_AWAKE_KEY, on),
         }
     }
 }
@@ -209,6 +319,7 @@ mod tests {
                 previous_cover_days: 45,
                 song_volumes,
                 adaptive_colors,
+                big_view: BigView::default(),
             };
             assert_eq!(Settings::load(&lib), settings);
         }
@@ -216,6 +327,39 @@ mod tests {
         assert_eq!(Settings::load(&lib).theme, Theme::System);
         lib.set_setting(ADAPTIVE_COLORS_KEY, "on").unwrap();
         assert_eq!(Settings::load(&lib).adaptive_colors, AdaptiveColors::Full);
+    }
+
+    #[test]
+    fn the_big_view_settings_survive_a_round_trip_and_bad_values() {
+        let mut lib = Library::open_in_memory().unwrap();
+        let changes = |controls, wait, on: bool| {
+            [
+                SettingChange::IdleControls(controls),
+                SettingChange::IdleWait(wait),
+                SettingChange::ShowPile(!on),
+                SettingChange::OpenFullScreen(on),
+                SettingChange::KeepAwake(on),
+            ]
+        };
+        for (controls, wait) in IdleControls::ALL.into_iter().zip(IDLE_WAITS) {
+            let mut settings = Settings::default();
+            for change in changes(controls, wait, controls != IdleControls::Dim) {
+                change.apply(&mut settings);
+                change.save(&mut lib).unwrap();
+            }
+            assert_eq!(settings.big_view.idle_controls, controls);
+            assert_eq!(Settings::load(&lib), settings);
+        }
+        for key in [
+            IDLE_CONTROLS_KEY,
+            IDLE_WAIT_KEY,
+            SHOW_PILE_KEY,
+            OPEN_FULL_SCREEN_KEY,
+            KEEP_AWAKE_KEY,
+        ] {
+            lib.set_setting(key, "7").unwrap();
+        }
+        assert_eq!(Settings::load(&lib).big_view, BigView::default());
     }
 
     #[test]

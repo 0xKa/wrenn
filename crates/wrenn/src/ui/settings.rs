@@ -15,7 +15,7 @@ use super::cover::cover;
 use super::now_playing::volume_slider;
 use crate::icons;
 use crate::paths::tilde_path;
-use crate::settings::{AdaptiveColors, Theme, parse_days};
+use crate::settings::{AdaptiveColors, IDLE_WAITS, IdleControls, SettingChange, Theme, parse_days};
 use crate::state::{PREVIOUS_COVER_DAY_PRESETS, SettingsPage, State, format_days};
 use crate::theme::{self, Tokens};
 use crate::version::version_line;
@@ -28,6 +28,7 @@ const SECTIONS: &[(SettingsPage, &str, &str)] = &[
         "Appearance",
     ),
     (SettingsPage::Playback, "settings-nav-playback", "Playback"),
+    (SettingsPage::BigView, "settings-nav-big-view", "Big view"),
     (SettingsPage::Covers, "settings-nav-covers", "Covers"),
     (SettingsPage::About, "settings-nav-about", "About"),
 ];
@@ -72,6 +73,9 @@ pub fn sheet(
         ),
         SettingsPage::Playback => {
             scrolling("settings-playback", small, playback(s, k, t, stacked), t)
+        }
+        SettingsPage::BigView => {
+            scrolling("settings-big-view", small, big_view(s, k, t, stacked), t)
         }
         SettingsPage::Covers => scrolling("settings-covers", small, covers(s, k, t, stacked), t),
         SettingsPage::SavedCovers => saved_covers(s, t, small, stacked),
@@ -399,6 +403,122 @@ fn playback(s: &State, k: &Kit, t: &Tokens, stacked: bool) -> El {
         ));
     }
     page
+}
+
+// ---- Big view ------------------------------------------------------------------------------
+
+/// The options of the big view, which its own list has too.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum BigViewControl {
+    IdleControls,
+    IdleWait,
+    ShowPile,
+    OpenIn,
+    KeepAwake,
+}
+
+/// The control of one option. `prefix` starts its keys, because both places can be in the window.
+pub fn big_view_control(
+    s: &State,
+    control: BigViewControl,
+    prefix: &'static str,
+) -> SegmentedControl {
+    let now = s.settings.big_view;
+    let on_off = |on: bool| (vec!["On".to_owned(), "Off".to_owned()], usize::from(!on));
+    let (key, label, (labels, selected)) = match control {
+        BigViewControl::IdleControls => (
+            "idle-controls",
+            "Controls when idle",
+            (
+                IdleControls::ALL.map(|c| c.label().to_owned()).to_vec(),
+                IdleControls::ALL
+                    .iter()
+                    .position(|c| *c == now.idle_controls)
+                    .unwrap_or(0),
+            ),
+        ),
+        BigViewControl::IdleWait => (
+            "idle-wait",
+            "Wait until idle",
+            (
+                IDLE_WAITS.map(|wait| format!("{wait}s")).to_vec(),
+                IDLE_WAITS
+                    .iter()
+                    .position(|wait| *wait == now.idle_wait)
+                    .unwrap_or(0),
+            ),
+        ),
+        BigViewControl::ShowPile => ("show-pile", "Show covers behind", on_off(now.show_pile)),
+        BigViewControl::OpenIn => (
+            "open-in",
+            "Open in",
+            (
+                vec!["Window".to_owned(), "Full screen".to_owned()],
+                usize::from(now.open_full_screen),
+            ),
+        ),
+        BigViewControl::KeepAwake => ("keep-awake", "Keep screen on", on_off(now.keep_awake)),
+    };
+    let mut segments = SegmentedControl::new(&labels, Some(selected))
+        .key(format!("{prefix}{key}"))
+        .label(label);
+    for i in 0..labels.len() {
+        segments = segments.segment_key(i, format!("{prefix}{key}-{i}"));
+    }
+    segments.on_pick(move |s: &mut State, i, _tx: &mut Tx| {
+        s.change_big_view(match control {
+            BigViewControl::IdleControls => SettingChange::IdleControls(IdleControls::ALL[i]),
+            BigViewControl::IdleWait => SettingChange::IdleWait(IDLE_WAITS[i]),
+            BigViewControl::ShowPile => SettingChange::ShowPile(i == 0),
+            BigViewControl::OpenIn => SettingChange::OpenFullScreen(i == 1),
+            BigViewControl::KeepAwake => SettingChange::KeepAwake(i == 0),
+        });
+    })
+}
+
+fn big_view(s: &State, k: &Kit, t: &Tokens, stacked: bool) -> El {
+    let option = |title, words: &'static str, control| {
+        setting(
+            title,
+            description(words, t),
+            Some(segments(big_view_control(s, control, "settings-"), stacked).build(k)),
+            stacked,
+            t,
+        )
+    };
+    col()
+        .w_full()
+        .child(
+            col()
+                .w_full()
+                .pt(12.0)
+                .child(description("Click the big cover to open it.", t)),
+        )
+        .child(option(
+            "Controls when idle",
+            "What the seek bar, the play buttons and the volume do. Hide gives the cover their room.",
+            BigViewControl::IdleControls,
+        ))
+        .child(option(
+            "Wait until idle",
+            "How long the mouse has to rest. The buttons in the corner always fade then.",
+            BigViewControl::IdleWait,
+        ))
+        .child(option(
+            "Show covers behind",
+            "The covers of the next songs under the big one.",
+            BigViewControl::ShowPile,
+        ))
+        .child(option(
+            "Open in",
+            "F11 switches between the two at any time.",
+            BigViewControl::OpenIn,
+        ))
+        .child(option(
+            "Keep screen on",
+            "The screen doesn't turn off or lock while a song plays in the big view.",
+            BigViewControl::KeepAwake,
+        ))
 }
 
 // ---- Covers --------------------------------------------------------------------------------
