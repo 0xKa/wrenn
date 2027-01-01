@@ -62,10 +62,11 @@ pub fn header(s: &State, k: &Kit, t: &Tokens, mode: LayoutMode, outer_x: f32, wi
             }
             s.recompute();
         })
+        // Pitfall: the kit's clear button only reports the click and leaves the text alone.
+        .on_action(|s: &mut State, _tx: &mut Tx| s.clear_search())
         .on_key(|s: &mut State, ev: &KeyEvent, tx: &mut Tx| {
             if ev.key == Key::Escape {
-                s.search.clear();
-                s.recompute();
+                s.clear_search();
                 tx.blur();
                 return true;
             }

@@ -97,6 +97,8 @@ entry in the same commit.
   *Confirmed at `ebcbdc9`.*
 - **The kit `TextInput` clear button is always drawn**, even when the field is empty. Add it only
   when there is text. *Confirmed at `ebcbdc9`.*
+- **The kit `TextInput` clear button doesn't clear anything.** A click only calls `.on_action(..)`, so
+  the field has to empty its own text there. *Confirmed at `ebcbdc9`.*
 - **`SortableList::new(id)` prefixes virtual item keys as `{id}-item-{item_id}` and animates
   reordered rows on a spring.** Headless scripts and `Runtime::find` queries must target
   `{id}-item-{item_id}` (for example `queue-item-q2` or `playlist-entries-item-p1`). After

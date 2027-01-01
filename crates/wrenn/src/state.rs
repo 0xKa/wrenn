@@ -1871,6 +1871,12 @@ impl State {
         }
     }
 
+    /// Empties the search field and shows the whole list again.
+    pub fn clear_search(&mut self) {
+        self.search.clear();
+        self.recompute();
+    }
+
     /// Scrolls to the playing song: in the open list if it is there, or else in Songs.
     pub fn show_playing_song(&mut self, tx: &mut Tx) {
         let Some(id) = self.current_track else {

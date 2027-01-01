@@ -1469,6 +1469,29 @@ mod tests {
     }
 
     #[test]
+    fn the_clear_button_empties_the_search_and_keeps_the_field_focused() {
+        let mut rt = headless_rt(State::demo());
+        let total = rt.state.visible_tracks.len();
+
+        rt.key(key(Key::Text("/".into())));
+        rt.frame(0.05);
+        for ch in "harbor".chars() {
+            rt.key(key(Key::Text(ch.to_string())));
+        }
+        rt.frame(0.1);
+        assert!(rt.state.visible_tracks.len() < total);
+
+        let (x, y) = rt.find("search/action").expect("the clear button");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.15);
+        assert!(rt.state.search.text.is_empty());
+        assert!(rt.state.search.focused);
+        assert_eq!(rt.state.visible_tracks.len(), total);
+        assert!(rt.find("search/action").is_none());
+    }
+
+    #[test]
     fn context_menu_play_next_inserts_after_current_track() {
         let mut s = State::demo();
         setup_showcase_playback(&mut s);

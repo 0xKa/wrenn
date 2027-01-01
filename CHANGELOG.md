@@ -6,7 +6,9 @@ and Removed. See docs/releasing.md.
 
 ## Unreleased
 
-None.
+### Fixed
+
+- The × in the search field clears the search again.
 
 ## 1.2.0 - 2027-01-01
 
