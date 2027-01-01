@@ -144,6 +144,16 @@ The parts that are animated since 2027-01-01 (`library` scene with 10,000 demo s
 
 At rest, none of them ask for frames.
 
+Covers in the songs list (10,000 songs with cover files, release build, scrolling for 2.4 s). Without
+covers means the same library with its cover files missing:
+
+| Window | Frame CPU p50 / p95, with covers | Without covers | Peak RSS |
+|---|---:|---:|---:|
+| 1280×800 | 5.0 ms / 5.9 ms | not measured | 156 MB |
+| 2560×1440 | 8.6 ms / 10–16 ms | 6.7 ms / 8–12 ms | 172 MB |
+
+2 to 15 of 312 frames were over 16.67 ms at 2560×1440, with and without covers, on a busy desktop.
+
 > Headless RSS includes ~127 MB baseline process + Vulkan/Mesa driver + shader cache overhead
 > (`--scene empty` measured 127.3 MB without `libmpv`). On a real desktop session with a warm
 > compositor, resident memory is lower (the earlier prototype measured ~73 MB on 10k tracks).
@@ -191,7 +201,7 @@ At rest, none of them ask for frames.
    after frame 1.
 6. **Bounded, display-scaled, GPU-only cover cache (`crates/wrenn/src/state.rs`):** switched from
    240-entry FIFO + full-res `ImageCache::file` (with mipmaps and retained CPU pixels) to a
-   64-entry exact LRU using `ImageCache::file_scaled_with_limits` (`max_side = 256`, `mips = false`,
+   exact LRU (at most 256 covers, and as many pixels as 64 of the largest size) using `ImageCache::file_scaled_with_limits` (`max_side = 256`, `mips = false`,
    `gpu_only = true`, scaled to `size * cx.env().scale`), trimmed on `App::on_rest` and
    `App::on_memory_warning`.
 

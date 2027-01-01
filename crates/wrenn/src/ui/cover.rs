@@ -1,7 +1,7 @@
 //! Album cover component: loads real thumbnails via `ImageCache`, falling back to gradients.
 
 use rune::{Color, El, Shadow, SurfaceFit, el, icon};
-use wrenn_core::{AlbumId, CoverId};
+use wrenn_core::{AlbumId, CoverId, Track, TrackId};
 
 use crate::demo;
 use crate::icons;
@@ -124,6 +124,61 @@ fn pile_shadow(t: &Tokens) -> Shadow {
     }
 }
 
+/// The side of a song's print in a list, with its white edge, and of the playing song's.
+pub const PRINT: f32 = 28.0;
+pub const PLAYING_PRINT: f32 = 38.0;
+const PRINT_EDGE: f32 = 2.0;
+const PRINT_RADIUS: f32 = 1.0;
+/// How many degrees the prints are turned.
+const PRINT_TURNS: [f32; 8] = [-4.0, 3.0, -2.0, 5.0, -3.0, 2.0, -5.0, 4.0];
+
+/// A song's cover as a small printed photo with a white edge, laid down a little crooked. The playing
+/// song's is larger and straight.
+pub fn print(s: &State, track: &Track, playing: bool, t: &Tokens) -> El {
+    let (size, turn) = if playing {
+        (PLAYING_PRINT, 0.0)
+    } else {
+        (PRINT, print_turn(track.id))
+    };
+    let image_size = size - 2.0 * PRINT_EDGE;
+    let cover_id = track.cover.as_ref();
+    let [w, h] = fitted(s, cover_id, image_size);
+    let image = cover(s, s.album_for_track(track.id), cover_id, image_size, 0.0, t);
+    let photo = el()
+        .size(w + 2.0 * PRINT_EDGE, h + 2.0 * PRINT_EDGE)
+        .rotate(turn.to_radians())
+        .radius(PRINT_RADIUS)
+        .fill(Color::srgb(0xF4F2EC))
+        .box_shadow(Shadow {
+            x: 0.0,
+            y: 1.0,
+            blur: 4.0,
+            spread: 0.0,
+            color: Color::srgb(0x000000).alpha(if t.dark { 0.45 } else { 0.30 }),
+            inset: false,
+        })
+        .child(
+            // Shows until the image is read.
+            el().pin(Some(PRINT_EDGE), Some(PRINT_EDGE), None, None)
+                .size(w, h)
+                .fill(t.tab),
+        )
+        .child(image.pin(
+            Some(PRINT_EDGE + (w - image_size) / 2.0),
+            Some(PRINT_EDGE + (h - image_size) / 2.0),
+            None,
+            None,
+        ));
+    el().size(size, size).center().child(photo)
+}
+
+/// A song's print is always turned the same way, however the list is sorted.
+fn print_turn(track: TrackId) -> f32 {
+    // Mixes the ids up, because those of neighbours are often a fixed step apart.
+    let mixed = (track.0 as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32;
+    PRINT_TURNS[mixed as usize % PRINT_TURNS.len()]
+}
+
 /// The size of a cover inside a square of `size`. Covers that aren't square keep their shape.
 fn fitted(s: &State, cover_id: Option<&CoverId>, size: f32) -> [f32; 2] {
     match s.cover_image(cover_id, size).and_then(|img| img.size()) {
@@ -132,5 +187,22 @@ fn fitted(s: &State, cover_id: Option<&CoverId>, size: f32) -> [f32; 2] {
             [w, h].map(|side| side as f32 / longest * size)
         }
         _ => [size, size],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prints_in_a_row_are_turned_differently() {
+        for step in [1, 2, 8, 10, 12, 100, 800, 1000] {
+            let turns: Vec<f32> = (1..=64).map(|i| print_turn(TrackId(i * step))).collect();
+            let same = turns.windows(2).filter(|pair| pair[0] == pair[1]).count();
+            assert!(
+                same <= 16,
+                "{same} of 63 neighbours match at a step of {step}"
+            );
+        }
     }
 }

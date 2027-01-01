@@ -49,8 +49,12 @@ use crate::worker::{
 /// ever hanging app exit.
 const QUIT_JOIN_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// Maximum number of cover image handles retained in memory at once (more than any view shows).
-const COVER_BUDGET: usize = 64;
+/// Most cover images kept at once. The songs list of a 4K window has about 170, with the rows it
+/// prepares above and below.
+const COVER_BUDGET: usize = 256;
+
+/// Most pixels they may have together: as many as 64 covers of the largest size.
+const COVER_PIXEL_BUDGET: usize = 64 * 256 * 256;
 
 /// Decode/upload policy for cover thumbnails: cap at 256 px, skip extra mipmaps (tiles decode
 /// directly to display pixel size), and release CPU pixel buffers once uploaded to the GPU.
@@ -4286,12 +4290,16 @@ impl State {
         let img = cache.file_scaled_with_limits(&path, f32::from(bucket_px), 1.0, COVER_LIMITS);
 
         let mut covers = self.covers.borrow_mut();
-        if covers.len() >= COVER_BUDGET
+        let area = |side: u16| usize::from(side).pow(2);
+        let mut pixels =
+            covers.keys().map(|&(_, side)| area(side)).sum::<usize>() + area(bucket_px);
+        while (covers.len() >= COVER_BUDGET || pixels > COVER_PIXEL_BUDGET)
             && let Some(oldest_key) = covers
                 .iter()
                 .min_by_key(|(_, (_, used))| *used)
                 .map(|(k, _)| k.clone())
         {
+            pixels -= area(oldest_key.1);
             covers.remove(&oldest_key);
         }
         covers.insert(key, (img.clone(), tick));

@@ -5854,7 +5854,7 @@ mod tests {
     }
 
     #[test]
-    fn the_playing_strip_follows_the_table() {
+    fn the_playing_strip_and_print_follow_the_table() {
         let mut s = State::demo();
         setup_showcase_playback(&mut s);
         let id = s.tracks[3].id;
@@ -5865,15 +5865,22 @@ mod tests {
         rt.frame(0.1);
         let middles = |rt: &Runtime<State>| {
             let y = |key: &str| rt.find(key).unwrap_or_else(|| panic!("{key} is missing")).1;
-            (y(&row), y("playing-strip"))
+            (y(&row), y("playing-strip"), y("playing-print"))
         };
-        let (before, strip) = middles(&rt);
+        let (before, strip, print) = middles(&rt);
         assert_eq!(before, strip);
+        assert_eq!(before, print);
         rt.wheel(400.0, 400.0, -33.0);
         rt.frame(0.016);
-        let (after, strip) = middles(&rt);
+        let (after, strip, print) = middles(&rt);
         assert!(after < before);
         assert_eq!(after, strip);
+        assert_eq!(after, print);
+
+        // The print doesn't keep clicks from the row under it.
+        rt.state.table.clear_selection();
+        rt.click("playing-print");
+        assert!(rt.state.table.is_selected(&row));
     }
 
     fn full(colors: Option<CoverColors>) -> theme::Tints {

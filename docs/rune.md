@@ -117,6 +117,10 @@ entry in the same commit.
 - **`rune_kit::Table` clips everything outside its box, on all four sides.** A scroll bar moved beside
   the rows disappears and can't be pressed. Call `.clip_y()` on the element `.build(..)` returns, so
   it only clips top and bottom. *Confirmed at `ebcbdc9`.*
+- **`rune_kit::Table` clips each cell to its column and row.** Something larger than the row has to lie on
+  top of the table. *Confirmed at `ebcbdc9`.*
+- **`TableColumn::width` can't go below 48** unless the column also sets a lower `.min(..)`.
+  *Confirmed at `ebcbdc9`.*
 
 - **`Dialog` paints with `layer_01`**, which is Wrenn's desk color. Set `metrics.dialog.fill` on the
   `Kit`. *Confirmed at `ebcbdc9`.*
@@ -243,7 +247,7 @@ approach. Add a pattern when it first appears in the code.
   plus `Icon::svg` for the multi-color isometric paper wren mark.
 - **Covers (`crates/wrenn/src/ui/cover.rs`):** lazy decoding from `covers_dir/<hash>.jpg` via
   `ImageCache::file_scaled_with_limits` (`max_side = 256`, `mips = false`, `gpu_only = true`,
-  scaled to `size * cx.env().scale`) with a 64-entry LRU cache trimmed in `App::on_rest` and
+  scaled to `size * cx.env().scale`) with a bounded LRU cache trimmed in `App::on_rest` and
   `App::on_memory_warning`, drawn in their own shape with `SurfaceFit::Fit`, falling back to deterministic 135° `El::linear_gradient` placeholders
   derived from `AlbumId`.
 - **Animations with a shape of their own (`crates/wrenn/src/motion.rs`, `tint.rs`):** Rune's springs move
@@ -256,11 +260,11 @@ approach. Add a pattern when it first appears in the code.
   springs each fill after the faded value, while shapes show it at once.
 - **Folded paper (`crates/wrenn/src/ui/paper.rs`):** facets that touch go in one `Shape::triangles` call.
   As separate polygons, each edge is smoothed on its own and the background shows between them.
-- **The strip under the playing song (`ui/tracks.rs`):** it lies under the `Table` and follows its
-  scrolling in the same frame, with `El::on_scroll_offset` setting a `Live` that the strip's
-  `live_offset` reads. `Table` has no method to reach its viewport, so `playing_strip` looks it up in the
+- **The strip and the print of the playing song (`ui/tracks.rs`):** the strip lies under the `Table`, the
+  print on top, and both follow its scrolling in the same frame, with `El::on_scroll_offset` setting a `Live` that their
+  `live_offset` reads. `Table` has no method to reach its viewport, so `playing_parts` looks it up in the
   built element's `children`, which Rune hides from its docs. If an update breaks that, the test
-  `the_playing_strip_follows_the_table` fails.
+  `the_playing_strip_and_print_follow_the_table` fails.
 - **Virtualized views:** `rune_kit::Table` for track lists, `El::virtual_rows` for Artists and
   Playlists, and `rune_kit::SortableList` with
   `virtual_rows` for both the reorderable Queue sheet and Playlist detail view (using

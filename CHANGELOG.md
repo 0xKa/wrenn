@@ -15,6 +15,7 @@ and Removed. See docs/releasing.md.
 - The seek bar shows how loud the song is along the way. The first time a song plays, Wrenn measures it
   in the background, and the bar is a plain line until then.
 - The covers of the next three songs lie under the big cover.
+- Every song in Songs and on an artist's page has its cover beside its title.
 
 ### Changed
 

@@ -9,10 +9,18 @@ use rune::{
 use rune_kit::{Cell, Kit, ScrollBar, Table, TableColumn, TableStyle};
 use wrenn_core::TrackId;
 
+use super::cover::{self, PLAYING_PRINT, PRINT};
 use super::{cover_dialog, menu, paper};
 use crate::icons;
 use crate::state::{DropTarget, State};
 use crate::theme::{self, Tokens};
+
+/// The narrowest a column can be without a minimum of its own.
+const NUMBER_WIDTH: f32 = 48.0;
+/// How far the playing song's print sticks out above and below its row.
+const PRINT_OUT: f32 = (PLAYING_PRINT - theme::ROW_HEIGHT) / 2.0;
+/// The space between a song's print and its title.
+const PRINT_GAP: f32 = 10.0;
 
 pub fn table(s: &State, k: &Kit, t: &Tokens, compact_cols: bool, layer: &mut Vec<El>) -> El {
     if s.tracks.is_empty() {
@@ -41,6 +49,8 @@ pub fn table(s: &State, k: &Kit, t: &Tokens, compact_cols: bool, layer: &mut Vec
     style.stripe = Color::TRANSPARENT;
 
     let tk = *t;
+    let title_x = NUMBER_WIDTH + style.cell_pad;
+    let header_height = style.header_height;
 
     let gap = if compact_cols {
         6.0
@@ -59,7 +69,7 @@ pub fn table(s: &State, k: &Kit, t: &Tokens, compact_cols: bool, layer: &mut Vec
     .column(
         TableColumn::new("num", "#")
             .label("Track number")
-            .width(if compact_cols { 36.0 } else { 44.0 })
+            .width(NUMBER_WIDTH)
             .resizable(false)
             .sortable(),
     )
@@ -67,7 +77,7 @@ pub fn table(s: &State, k: &Kit, t: &Tokens, compact_cols: bool, layer: &mut Vec
         TableColumn::new("title", "TITLE")
             .label("Title")
             .flex(2.0)
-            .min(110.0)
+            .min(130.0)
             .sortable(),
     )
     .column(
@@ -98,21 +108,35 @@ pub fn table(s: &State, k: &Kit, t: &Tokens, compact_cols: bool, layer: &mut Vec
                 }
             }
             "title" => {
-                if is_playing {
-                    // Per docs/design.md: playing row uses bold primary ink in both themes
-                    // (no amber body text in light mode).
-                    Cell::el(
-                        text(tr.title.clone())
-                            .font(theme::BODY_BOLD)
-                            .color(tk.ink)
-                            .truncate()
-                            .shrink()
-                            .min_w(0.0)
-                            .help_when_truncated(tr.title.clone()),
-                    )
+                // The playing song's print is larger than its row, so it lies on top of the table.
+                let print = if is_playing {
+                    el().size(PRINT, PRINT)
                 } else {
-                    Cell::text(&tr.title)
-                }
+                    cover::print(s, tr, false, &tk)
+                };
+                Cell::el(
+                    row()
+                        .shrink()
+                        .min_w(0.0)
+                        .gap(PRINT_GAP)
+                        .center_y()
+                        .child(print)
+                        .child(
+                            text(tr.title.clone())
+                                // Per docs/design.md: the playing song has a bold name, not one in
+                                // the accent color.
+                                .font(if is_playing {
+                                    theme::BODY_BOLD
+                                } else {
+                                    theme::BODY
+                                })
+                                .color(tk.ink)
+                                .truncate()
+                                .shrink()
+                                .min_w(0.0)
+                                .help_when_truncated(tr.title.clone()),
+                        ),
+                )
             }
             "artist" => Cell::text(&tr.artist),
             _ => Cell::text(&s.track_durations[idx]).mono().muted(),
@@ -165,7 +189,8 @@ pub fn table(s: &State, k: &Kit, t: &Tokens, compact_cols: bool, layer: &mut Vec
     .grow(1.0)
     .min_h(0.0);
 
-    let strip = playing_strip(s, &mut table_el, gap, style.header_height, t);
+    let playing = playing_parts(s, &mut table_el, gap, header_height, title_x, t);
+    let (strip, print) = playing.unzip();
     let frame = col()
         .key("tracks-frame")
         .w_full()
@@ -173,22 +198,25 @@ pub fn table(s: &State, k: &Kit, t: &Tokens, compact_cols: bool, layer: &mut Vec
         .min_h(0.0)
         .px(gap)
         .children(strip)
-        .child(table_el);
+        .child(table_el)
+        .children(print);
 
     menu::wrap_with_track_menu(s, k, t, frame, layer)
 }
 
-/// The strip of the playing song, which lies under the table and follows its scrolling.
+/// The strip of the playing song, which lies under the table, and its print, which lies on top. Both
+/// follow the table's scrolling.
 ///
-/// It can't be in the table, because that clips its rows at the sides and can't be widened without
-/// its header.
-fn playing_strip(
+/// They can't be in the table. It clips its rows at the sides and can't be widened without its
+/// header, and it clips its cells, which are lower than the print.
+fn playing_parts(
     s: &State,
     table: &mut El,
     gap: f32,
     header_height: f32,
+    title_x: f32,
     t: &Tokens,
-) -> Option<El> {
+) -> Option<(El, El)> {
     let playing = *s.track_index.get(&s.current_track?)?;
     let row = s.visible_tracks.iter().position(|&i| i == playing)?;
     let top = (row as f64) * f64::from(theme::ROW_HEIGHT);
@@ -206,17 +234,26 @@ fn playing_strip(
         .h(theme::ROW_HEIGHT)
         .live_offset(&offset);
     let selected = s.table.is_selected(&s.track_keys[playing]);
-    Some(
-        el().key("playing-strip-area")
-            .pin(
-                Some(-paper::STRIP_ROOM),
-                Some(header_height),
-                Some(gap),
-                Some(0.0),
-            )
+    let print = cover::print(s, &s.tracks[playing], true, t)
+        .key("playing-print")
+        .pin(
+            Some(paper::STRIP_ROOM + gap + title_x + (PRINT - PLAYING_PRINT) / 2.0),
+            // Its area starts that much higher, so the first row's print isn't cut off.
+            Some(0.0),
+            None,
+            None,
+        )
+        .live_offset(&offset);
+    let area = |key: &'static str, top: f32| {
+        el().key(key)
+            .pin(Some(-paper::STRIP_ROOM), Some(top), Some(gap), Some(0.0))
             .clip_soft(0.0)
+    };
+    Some((
+        area("playing-strip-area", header_height)
             .child(paper::lifted_strip(strip, gap, selected, t)),
-    )
+        area("playing-print-area", header_height - PRINT_OUT).child(print),
+    ))
 }
 
 fn find_mut<'a>(el: &'a mut El, key: &str) -> Option<&'a mut El> {
@@ -305,6 +342,13 @@ pub fn compact_list(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> El {
                         s.menu = Some(p);
                     })
                     .child(num_cell)
+                    .child(
+                        // Every title starts at the same place.
+                        row()
+                            .size(PRINT, PRINT)
+                            .center()
+                            .child(cover::print(s, tr, is_playing, &tk)),
+                    )
                     .child(
                         col()
                             .grow(1.0)
