@@ -48,7 +48,7 @@ use window::WindowState;
 use worker::{AudioBackendMode, BackendConfig, LoadedCover, Undo};
 
 /// Provisional application ID reported to Wayland/X11 so KDE Plasma groups Wrenn's window and
-/// matches its `.desktop` entry.
+/// matches its `.desktop` entry, and to Windows, which matches its Start menu entry.
 pub const APP_ID: &str = "dev.wrenn.Wrenn";
 
 /// 256×256 PNG window icon passed to `rune::set_app_icon` (Wayland `xdg-toplevel-icon-v1`,
@@ -442,6 +442,11 @@ fn main() {
         }
     };
 
+    // The Start menu entry has the same ID, which is how Windows knows Wrenn's name and icon.
+    #[cfg(windows)]
+    if let Err(err) = rune_notify::adopt(&rune_notify::Identity::new(APP_ID, "Wrenn")) {
+        eprintln!("wrenn: failed to set the app ID: {err}");
+    }
     // The number `build.rs` gives the icon in `wrenn.exe`. It has every size drawn for itself.
     #[cfg(windows)]
     rune::set_app_icon_resource(1);
