@@ -33,6 +33,7 @@ use wrenn_platform::{
 use crate::control::{BoundControlSocket, ControlServer, apply_control_command};
 use crate::demo;
 use crate::focus::Focus;
+use crate::history::History;
 use crate::motion::Motion;
 use crate::paths::{dropped_paths_to_folders, short_folder_label, tilde_path};
 use crate::persistence::PersistedPlayback;
@@ -102,6 +103,15 @@ impl View {
             View::Songs => Tab::Songs,
             View::Artists | View::Artist(_) => Tab::Artists,
             View::Playlists | View::Playlist(_) => Tab::Playlists,
+        }
+    }
+
+    /// The list this view was opened from, or itself if it is a list.
+    pub fn list(&self) -> View {
+        match self.tab() {
+            Tab::Songs => View::Songs,
+            Tab::Artists => View::Artists,
+            Tab::Playlists => View::Playlists,
         }
     }
 }
@@ -381,6 +391,7 @@ pub struct State {
 
     // Navigation, search, sort, selection (cached visible lists)
     pub view: View,
+    pub history: History,
     pub search: TextEdit,
     pub sort: Option<(String, SortDir)>,
     pub table: TableState,
@@ -578,6 +589,7 @@ impl State {
             folders_open: false,
             scan_progress: None,
             view: View::Songs,
+            history: History::default(),
             search: TextEdit::new(""),
             sort: None,
             table: TableState::new().key("tracks"),
@@ -1779,38 +1791,13 @@ impl State {
     }
 
     /// Opens Settings, or closes it when it's open.
-    pub fn toggle_settings(&mut self) {
+    pub fn toggle_settings(&mut self, tx: &mut Tx) {
         if self.settings_page.is_some() {
-            self.close_settings();
+            self.close_settings(tx);
         } else {
             self.close_menu();
             self.folders_open = false;
             self.show_settings_page(SettingsPage::Index);
-        }
-    }
-
-    pub fn show_settings_page(&mut self, page: SettingsPage) {
-        self.commit_custom_days();
-        self.delete_covers_confirm = false;
-        self.settings_page = Some(page);
-    }
-
-    pub fn close_settings(&mut self) {
-        if self.settings_page.is_some() {
-            self.commit_custom_days();
-            self.delete_covers_confirm = false;
-            self.settings_page = None;
-        }
-    }
-
-    /// Goes up one level, or closes Settings from its top level.
-    pub fn settings_back(&mut self) {
-        match self.settings_page {
-            Some(SettingsPage::SavedCovers) => self.show_settings_page(SettingsPage::Covers),
-            Some(page) if self.layout.get() == LayoutMode::Small && page != SettingsPage::Index => {
-                self.show_settings_page(SettingsPage::Index);
-            }
-            _ => self.close_settings(),
         }
     }
 
@@ -1854,23 +1841,6 @@ impl State {
         self.intents.push(AppIntent::ReloadLibrary);
     }
 
-    /// Switches to `view`, clears table selection and open overlays, and refreshes cached rows
-    /// for the newly active view.
-    pub fn set_view(&mut self, view: View) {
-        self.close_settings();
-        self.small_show_queue = false;
-        if self.view != view {
-            self.view = view;
-            self.table.clear_selection();
-            self.close_menu();
-            self.creating_playlist = false;
-            self.new_playlist_seed_tracks.clear();
-            self.renaming_playlist = None;
-            self.delete_confirm = None;
-            self.recompute_active_view();
-        }
-    }
-
     /// Whether there are songs or playlists to show.
     pub fn has_library(&self) -> bool {
         !(self.tracks.is_empty() && self.playlists.is_empty())
@@ -1899,8 +1869,8 @@ impl State {
                 }
             }
         };
-        self.close_settings();
-        self.small_show_queue = false;
+        // It can be under Settings or the queue.
+        self.set_view(self.view.clone());
         tx.scroll_center(row);
     }
 
@@ -1940,7 +1910,7 @@ impl State {
     }
 
     /// Recomputes only the cached visible list needed by the currently active view.
-    fn recompute_active_view(&mut self) {
+    pub(crate) fn recompute_active_view(&mut self) {
         let raw_q = self.search.text.trim().to_owned();
         let folded_q = fold_for_search(&raw_q);
         let tokens: Vec<&str> = folded_q.split_whitespace().collect();

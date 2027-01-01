@@ -35,7 +35,7 @@ pub fn sheet(
         View::Songs => tracks::table(s, k, t, narrow, layer),
         View::Artists => artists::list(s, t),
         View::Artist(name) => col()
-            .key("artist-detail")
+            .key(artist_key(name))
             .w_full()
             .grow(1.0)
             .min_h(0.0)
@@ -55,6 +55,12 @@ pub fn sheet(
     let body = with_search(s, k, line, body, t);
     let end = room.then(|| desk::string_end(s, size.height, size.lift, t));
     switcher::sheet(s, false, size, top, body, end, t).h_full()
+}
+
+/// Every artist's page has its own key, so each one starts at the top.
+fn artist_key(name: &str) -> String {
+    // A slash separates the keys of a path.
+    format!("artist-detail-{}", name.replace('/', "-"))
 }
 
 /// Puts the search line above a view. Settings has nothing to search.
@@ -108,7 +114,7 @@ pub fn small_sheet(s: &State, k: &Kit, t: &Tokens, win_w: f32, layer: &mut Vec<E
             View::Songs => tracks::compact_list(s, k, t, layer),
             View::Artists => artists::list(s, t),
             View::Artist(name) => col()
-                .key("artist-detail")
+                .key(artist_key(name))
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)

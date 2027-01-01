@@ -13,6 +13,7 @@ use wrenn_core::{MAX_PREVIOUS_COVER_DAYS, unix_now};
 
 use super::cover::cover;
 use super::now_playing::volume_slider;
+use crate::history::Step;
 use crate::icons;
 use crate::paths::tilde_path;
 use crate::settings::{AdaptiveColors, IDLE_WAITS, IdleControls, SettingChange, Theme, parse_days};
@@ -99,19 +100,21 @@ pub fn sheet(
         SettingsPage::Index => index(t),
         SettingsPage::Appearance => {
             let content = appearance(s, k, t, content_w);
-            scrolling("settings-appearance", pad_x, content, t)
+            scrolling(s, "settings-appearance", pad_x, content, t)
         }
         SettingsPage::Playback => {
             let content = playback(s, k, t, content_w);
-            scrolling("settings-playback", pad_x, content, t)
+            scrolling(s, "settings-playback", pad_x, content, t)
         }
         SettingsPage::BigView => {
             let content = big_view(s, k, t, content_w);
-            scrolling("settings-big-view", pad_x, content, t)
+            scrolling(s, "settings-big-view", pad_x, content, t)
         }
-        SettingsPage::Covers => scrolling("settings-covers", pad_x, covers(s, k, t, content_w), t),
+        SettingsPage::Covers => {
+            scrolling(s, "settings-covers", pad_x, covers(s, k, t, content_w), t)
+        }
         SettingsPage::SavedCovers => saved_covers(s, t, small, stacks(content_w)),
-        SettingsPage::About => scrolling("settings-about", pad_x, about(s, t), t),
+        SettingsPage::About => scrolling(s, "settings-about", pad_x, about(s, t), t),
     };
     delete_all_popover(s, k, t, sheet_w, layer);
 
@@ -162,7 +165,11 @@ fn header(s: &State, page: SettingsPage, t: &Tokens, small: bool, buttons: Optio
                 .label("Back")
                 .help("Back")
                 .cursor(Cursor::Pointer)
-                .on_press(|s: &mut State| s.settings_back())
+                .on_press(|s: &mut State, tx: &mut Tx| {
+                    if !s.go(Step::Back, tx) {
+                        s.settings_up(tx);
+                    }
+                })
                 .child(icon(&icons::CHEV_LEFT, 16.0).color(t.ink)),
         )
         .child(text(title).font(theme::VIEW_TITLE).color(t.ink));
@@ -275,15 +282,16 @@ fn index(t: &Tokens) -> El {
     list
 }
 
-fn scrolling(key: &'static str, pad_x: f32, content: El, t: &Tokens) -> El {
-    col()
+fn scrolling(s: &State, key: &'static str, pad_x: f32, content: El, t: &Tokens) -> El {
+    let page = col()
         .key(key)
         .w_full()
         .grow(1.0)
         .min_h(0.0)
         .px(pad_x)
         .scroll(ScrollSpec::default())
-        .child(content.pb(16.0))
+        .child(content.pb(16.0));
+    s.keeps_scroll(page)
         .scroll_bar_styled(theme::scroll_bar(t, 0.0))
 }
 
@@ -712,14 +720,15 @@ fn saved_covers(s: &State, t: &Tokens, small: bool, compact: bool) -> El {
             |s: &State, i| Cow::Borrowed(s.saved_cover_keys[i].as_str()),
             move |s: &State, i| saved_cover_row(s, i, compact, &tk),
         );
-    col()
+    let list = col()
         .key("saved-covers")
         .w_full()
         .grow(1.0)
         .min_h(0.0)
         .py(4.0)
         .scroll(ScrollSpec::default())
-        .child(rows)
+        .child(rows);
+    s.keeps_scroll(list)
         .scroll_bar_styled(theme::scroll_bar(t, 0.0))
 }
 

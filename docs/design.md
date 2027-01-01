@@ -64,6 +64,10 @@ Every panel is a sheet of paper resting on a desk. At the default 1280×800 wind
   while the field is focused or has text. At its end are a `/` as a hint for the shortcut, the progress
   of a scan, and the × while there is text. Settings hides the search line, and `/` or `Ctrl+F` leaves
   Settings.
+- **Going back:** the back button of an artist, a playlist or Settings returns to the page that was open
+  before, scrolled to where it was. Every view, artist, playlist and section of Settings is a page, and
+  so is *Up next* in small windows. A search, a menu or the big view isn't. Deleted playlists are
+  skipped.
 - **An empty library** only has the two buttons, at the top right. The wren is on the card in the middle.
 - **Now-playing sheet:** top right, with the big cover, title, artist, seek bar, transport
   controls, and a compact volume bar (mute toggle, slider, and mono percentage) below a hairline
@@ -237,7 +241,8 @@ a click on the cover opens the player instead.
 
 A gear at the end of the string, beside the folders button, opens Settings in place of the library sheet's
 content. While it is open, the gear is in the accent color on a tab-colored fill and no view is open in
-the switcher. The back button, `Esc`, the gear or any view closes it.
+the switcher. `Esc`, the gear or any view closes it. The back button goes to the previous page, which can
+be another section.
 
 - **Layout:** a header with a back button, a 150 px section list on the left, and the section's
   settings on the right. In small windows the list is a page of its own. When the sheet leaves the

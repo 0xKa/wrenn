@@ -14,12 +14,15 @@ and Removed. See docs/releasing.md.
 - The progress of a scan shows on the search line.
 - The sections in Settings have icons, and so do the lines on the About page, where icons also replace
   the Copy and Open buttons.
+- The back button goes to the page you came from, where you left off. An artist you opened from the
+  songs leads back to the songs, not to the list of artists.
 
 ### Fixed
 
 - The × in the search field clears the search again.
 - The choices in Settings are no longer cut off in narrow windows. In the narrowest ones, the list of
   sections shows only its icons.
+- Another artist opened from an artist's page starts at the top of the list.
 
 ## 1.2.0 - 2027-01-01
 

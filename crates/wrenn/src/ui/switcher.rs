@@ -214,10 +214,7 @@ fn tab(entry: &Entry, size: Size, open: bool, unfold: f32, bounce: f32, t: &Toke
         .label(entry.label)
         .cursor(Cursor::Pointer)
         .on_press(move |s: &mut State| match place {
-            Place::Queue => {
-                s.close_settings();
-                s.small_show_queue = true;
-            }
+            Place::Queue => s.show_queue(),
             Place::View(tab) => s.set_tab(tab),
         })
         .child(figure)

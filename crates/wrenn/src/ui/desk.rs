@@ -55,7 +55,7 @@ pub fn buttons(s: &State, t: &Tokens) -> El {
                 s.settings_page.is_some(),
                 &icons::SETTINGS,
             )
-            .on_press(|s: &mut State| s.toggle_settings()),
+            .on_press(|s: &mut State, tx: &mut Tx| s.toggle_settings(tx)),
         )
 }
 
@@ -162,7 +162,8 @@ pub fn search_line(s: &State, k: &Kit, line: SearchLine, t: &Tokens) -> El {
         .on_edit(|s: &mut State| &mut s.search)
         .on_change(|s: &mut State, _tx: &mut Tx| {
             if !s.search.text.trim().is_empty() {
-                s.small_show_queue = false;
+                // The results are in the view under the queue.
+                s.set_view(s.view.clone());
             }
             s.recompute();
         })

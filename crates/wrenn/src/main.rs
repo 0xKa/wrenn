@@ -3,6 +3,7 @@
 mod control;
 mod demo;
 mod focus;
+mod history;
 mod icons;
 mod motion;
 mod paths;
@@ -577,7 +578,7 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 && s.song_menu.is_none()
                 && s.cover_menu.is_none() =>
         {
-            s.settings_back();
+            s.settings_up(tx);
             true
         }
         Key::Command('f') => {
@@ -603,7 +604,7 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
 /// Focuses the search line, which Settings hides.
 fn start_search(s: &mut State, tx: &mut Tx) {
     if s.has_library() {
-        s.close_settings();
+        s.close_settings(tx);
         tx.focus("search", true);
     }
 }
@@ -1276,6 +1277,7 @@ mod tests {
     use wrenn_core::{Library, TrackId, scan};
 
     use super::*;
+    use crate::history::Step;
     use state::{AppIntent, PlayerCommand};
 
     fn headless_rt(state: State) -> Runtime<State> {
@@ -5150,11 +5152,8 @@ mod tests {
             press(&mut rt, "settings-back");
             assert_eq!(rt.state.settings_page, Some(SettingsPage::Covers));
             press(&mut rt, "settings-back");
-            if small {
-                assert_eq!(rt.state.settings_page, Some(SettingsPage::Index));
-                rt.key(key(Key::Escape));
-                settle(&mut rt);
-            }
+            assert_eq!(rt.state.settings_page, Some(SettingsPage::Index));
+            press(&mut rt, "settings-back");
             assert_eq!(rt.state.settings_page, None, "{w}x{h}");
             assert_eq!(rt.state.view, View::Artists);
 
@@ -5176,6 +5175,178 @@ mod tests {
                 assert_eq!(rt.state.settings_page, None);
             }
         }
+    }
+
+    fn history_rt(size: (f32, f32)) -> Runtime<State> {
+        let env = Env {
+            system_dark: true,
+            scale: 1.0,
+        };
+        let mut rt = App::new(app_spec())
+            .with_state(State::demo())
+            .on_key_capture(on_key)
+            .headless_runtime(size, env);
+        update(&mut rt, |s| s.small_show_queue = false);
+        rt
+    }
+
+    /// Changes the state and shows the result.
+    fn update(rt: &mut Runtime<State>, change: impl FnOnce(&mut State)) {
+        change(&mut rt.state);
+        rt.invalidate();
+        rt.frame(0.1);
+        rt.settle_all();
+    }
+
+    fn click(rt: &mut Runtime<State>, key: &str) {
+        assert!(rt.find(key).is_some(), "{key} is missing");
+        rt.click(key);
+        rt.frame(0.1);
+        rt.settle_all();
+    }
+
+    const LANTERNS: &str = "The Lanterns";
+
+    fn artist(name: &str) -> View {
+        View::Artist(name.to_owned())
+    }
+
+    #[test]
+    fn back_goes_to_where_the_page_was_opened_from() {
+        for size in [(1280.0, 800.0), (420.0, 620.0)] {
+            let mut rt = history_rt(size);
+            let other = rt.state.artists[0].name.clone();
+            assert_ne!(other, LANTERNS);
+            update(&mut rt, |s| s.set_view(artist(LANTERNS)));
+            update(&mut rt, |s| s.set_view(View::Playlists));
+            update(&mut rt, |s| s.set_view(artist(&other)));
+            update(&mut rt, |s| s.set_view(artist(LANTERNS)));
+            click(&mut rt, "back-artists");
+            assert_eq!(rt.state.view, artist(&other));
+            click(&mut rt, "back-artists");
+            assert_eq!(rt.state.view, View::Playlists);
+            update(&mut rt, |s| s.set_view(View::Playlist(PlaylistId(1))));
+            click(&mut rt, "back-playlists");
+            assert_eq!(rt.state.view, View::Playlists);
+        }
+    }
+
+    #[test]
+    fn back_keeps_the_place_in_every_list() {
+        for (size, songs) in [
+            ((1280.0, 500.0), "tracks/viewport-scroll-area/viewport"),
+            ((420.0, 560.0), "tracks-compact-scroll"),
+        ] {
+            let mut rt = history_rt(size);
+            let longest = (1..=rt.state.playlists.len() as i64)
+                .map(PlaylistId)
+                .max_by_key(|id| rt.state.playlist_entries.get(id).map_or(0, Vec::len))
+                .unwrap();
+            for (view, list, by) in [
+                (View::Songs, songs, 4000.0),
+                (View::Artists, "artists-scroll", 90.0),
+                (
+                    View::Playlist(longest),
+                    "playlist-entries-scroll-scroll-area/playlist-entries-scroll",
+                    40.0,
+                ),
+            ] {
+                update(&mut rt, |s| s.set_view(view.clone()));
+                let (x, y) = rt.find(list).unwrap_or_else(|| panic!("{list} is missing"));
+                rt.wheel(x, y, -by);
+                rt.frame(0.1);
+                rt.settle_all();
+                let place = |rt: &Runtime<State>| rt.scroll_offset_f64(list).unwrap().1;
+                let before = place(&rt);
+                assert!(before > 10.0, "{list} didn't scroll: {before}");
+                update(&mut rt, |s| s.set_view(artist(LANTERNS)));
+                assert!(
+                    rt.find(list).is_none() || place(&rt) < 1.0,
+                    "a new page is at its top"
+                );
+                rt.click("back-artists");
+                // The first frame already shows it there.
+                rt.frame(0.016);
+                assert!(
+                    (place(&rt) - before).abs() < 1.0,
+                    "{list}: {} of {before}",
+                    place(&rt)
+                );
+                rt.settle_all();
+                assert!((place(&rt) - before).abs() < 1.0);
+            }
+        }
+    }
+
+    #[test]
+    fn another_artist_starts_at_the_top() {
+        let list = "tracks/viewport-scroll-area/viewport";
+        let mut rt = history_rt((1280.0, 500.0));
+        let other = rt.state.artists[0].name.clone();
+        update(&mut rt, |s| s.set_view(artist(LANTERNS)));
+        let (x, y) = rt.find(list).unwrap();
+        rt.wheel(x, y, -400.0);
+        rt.frame(0.1);
+        rt.settle_all();
+        assert!(rt.scroll_offset_f64(list).unwrap().1 > 10.0);
+        update(&mut rt, |s| s.set_view(artist(&other)));
+        assert!(rt.scroll_offset_f64(list).unwrap().1 < 1.0);
+    }
+
+    #[test]
+    fn back_skips_a_deleted_playlist() {
+        let mut rt = history_rt((1280.0, 800.0));
+        let playlist = PlaylistId(1);
+        update(&mut rt, |s| s.set_view(View::Playlist(playlist)));
+        update(&mut rt, |s| s.show_settings_page(SettingsPage::About));
+        update(&mut rt, |s| s.set_view(View::Artists));
+        update(&mut rt, |s| s.playlists.retain(|p| p.id != playlist));
+        let mut tx = Tx::default();
+        assert!(rt.state.go(Step::Back, &mut tx));
+        assert_eq!(rt.state.settings_page, Some(SettingsPage::About));
+        assert_eq!(
+            rt.state.view,
+            View::Playlists,
+            "the playlist under it is gone"
+        );
+        assert!(rt.state.go(Step::Back, &mut tx));
+        assert_eq!(
+            (&rt.state.view, rt.state.settings_page),
+            (&View::Songs, None)
+        );
+        assert!(!rt.state.go(Step::Back, &mut tx));
+        assert_eq!(rt.state.view, View::Songs);
+    }
+
+    #[test]
+    fn closing_settings_is_going_back() {
+        let mut rt = history_rt((1280.0, 800.0));
+        let mut tx = Tx::default();
+        update(&mut rt, |s| s.set_view(View::Artists));
+        update(&mut rt, |s| s.show_settings_page(SettingsPage::Index));
+        // What is open already, so it isn't another page.
+        update(&mut rt, |s| s.show_settings_page(SettingsPage::Appearance));
+        update(&mut rt, |s| s.show_settings_page(SettingsPage::Covers));
+        press(&mut rt, Key::Escape);
+        assert_eq!(
+            (&rt.state.view, rt.state.settings_page),
+            (&View::Artists, None)
+        );
+        for page in [SettingsPage::Appearance, SettingsPage::Covers] {
+            assert!(rt.state.go(Step::Forward, &mut tx));
+            assert_eq!(rt.state.settings_page, Some(page));
+        }
+        assert!(!rt.state.go(Step::Forward, &mut tx));
+        for _ in 0..3 {
+            assert!(rt.state.go(Step::Back, &mut tx));
+        }
+        assert_eq!(
+            (&rt.state.view, rt.state.settings_page),
+            (&View::Songs, None)
+        );
+        // A new page leaves nothing to go forward to.
+        rt.state.set_view(View::Playlists);
+        assert!(!rt.state.go(Step::Forward, &mut tx));
     }
 
     #[test]

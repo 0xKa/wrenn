@@ -187,6 +187,9 @@ pub fn table(s: &State, k: &Kit, t: &Tokens, compact_cols: bool, layer: &mut Vec
     .grow(1.0)
     .min_h(0.0);
 
+    if let Some(viewport) = find_mut(&mut table_el, "viewport") {
+        *viewport = s.keeps_scroll(std::mem::replace(viewport, el()));
+    }
     let playing = playing_parts(s, &mut table_el, gap, header_height, title_x, t);
     let (strip, print) = playing.unzip();
     let frame = col()
@@ -401,7 +404,9 @@ pub fn compact_list(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> El {
             false
         })
         .scroll(ScrollSpec::default())
-        .child(rows)
+        .child(rows);
+    let scroll = s
+        .keeps_scroll(scroll)
         .scroll_bar_styled(theme::scroll_bar(t, 0.0));
 
     menu::wrap_with_track_menu(s, k, t, paper::with_strip_room(scroll), layer)

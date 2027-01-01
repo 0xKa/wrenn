@@ -446,15 +446,17 @@ pub fn list(s: &State, k: &Kit, t: &Tokens, small: bool) -> El {
         );
 
     root_col.child(
-        col()
-            .key("playlists-scroll")
-            .w_full()
-            .grow(1.0)
-            .min_h(0.0)
-            .py(4.0)
-            .scroll(ScrollSpec::default())
-            .child(rows)
-            .scroll_bar_styled(theme::scroll_bar(t, 0.0)),
+        s.keeps_scroll(
+            col()
+                .key("playlists-scroll")
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .py(4.0)
+                .scroll(ScrollSpec::default())
+                .child(rows),
+        )
+        .scroll_bar_styled(theme::scroll_bar(t, 0.0)),
     )
 }
 
@@ -584,12 +586,7 @@ pub fn detail(
         .gap(if small { 8.0 } else { 14.0 })
         .center_y()
         .border_sides([0.0, 0.0, 1.0, 0.0], t.line)
-        .child(back_button(
-            "back-playlists",
-            "Back to playlists",
-            View::Playlists,
-            t,
-        ));
+        .child(back_button("back-playlists", View::Playlists, t));
 
     if !small {
         header_row = header_row.child(
@@ -843,6 +840,7 @@ fn sortable_entries_body(s: &State, pid: PlaylistId, k: &Kit, t: &Tokens, small:
     let row_h = if small { 42.0 } else { theme::ROW_HEIGHT };
     let count = s.playlist_entries.get(&pid).map_or(0, Vec::len);
 
+    let keep = s.scroll_keeper();
     let sortable = SortableList::new("playlist-entries")
         .label("Playlist songs")
         .state(&s.plsort, |s: &mut State| &mut s.plsort)
@@ -878,7 +876,8 @@ fn sortable_entries_body(s: &State, pid: PlaylistId, k: &Kit, t: &Tokens, small:
         )
         .gap(ENTRY_GAP)
         .decorate_scroll_viewport(move |list| {
-            list.pl(paper::STRIP_ROOM + entry_inset(small))
+            keep(list)
+                .pl(paper::STRIP_ROOM + entry_inset(small))
                 // Inside the scroll area, so the first row's print isn't cut off.
                 .pt(4.0)
                 .scroll_bar_styled(theme::scroll_bar(&tk, theme::SCROLL_BAR_GAP))
@@ -927,15 +926,18 @@ fn filtered_entries_body(s: &State, pid: PlaylistId, t: &Tokens, small: bool) ->
             },
         );
 
-    let scroll = col()
-        .key("playlist-entries-scroll")
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .pl(paper::STRIP_ROOM)
-        .py(4.0)
-        .scroll(ScrollSpec::default())
-        .child(entry_rows)
+    let scroll = s
+        .keeps_scroll(
+            col()
+                .key("playlist-entries-scroll")
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .pl(paper::STRIP_ROOM)
+                .py(4.0)
+                .scroll(ScrollSpec::default())
+                .child(entry_rows),
+        )
         .scroll_bar_styled(theme::scroll_bar(t, 0.0));
     paper::with_strip_room(scroll)
 }

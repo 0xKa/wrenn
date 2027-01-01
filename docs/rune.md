@@ -95,6 +95,10 @@ entry in the same commit.
   it overlapped the title. Enable `Kit::with_fill_fields(true)` on the `Kit` (as Wrenn does in
   `theme::build_kit`) or pass `.width(None)` per field, and wrap it in a shrinkable row.
   *Confirmed at `ebcbdc9`.*
+- **`Tx::scroll_to_y` takes the first element with the key, even if it doesn't scroll.** Then it moves a
+  scroll viewport around that element, or none. `.scroll_bar_styled(..)` and `SortableList` put the
+  viewport in an area of its own, so use a key path such as
+  `tracks/viewport-scroll-area/viewport`. *Confirmed at `ebcbdc9`.*
 - **A `SegmentedControl` cuts its longer labels.** Its segments share the width equally, so "Accent only"
   was cut while "Off" beside it had room to spare. Enable `Kit::segments_fit_labels` (as Wrenn does in
   `theme::build_kit`) and pass a width in points, because the option does nothing with `.width(None)`.
@@ -253,6 +257,11 @@ approach. Add a pattern when it first appears in the code.
 
 - **View and state:** the view (`ui::view`) is a plain function of `&State`. Handlers are closures
   that take `&mut State`.
+- **Pages (`crates/wrenn/src/history.rs`):** everything that opens a page goes through `State::visit`
+  (`set_view`, `show_settings_page`, `show_queue`), which remembers the one before. Never assign
+  `view` or `settings_page` to open a page. What scrolls in a page is wrapped in
+  `State::keeps_scroll` and has its key path in `scroll_key`, so that going back can restore it with
+  `Tx::scroll_to_y`. That request already counts in the frame that first draws the page.
 - **State and outbox (`crates/wrenn/src/state.rs`):** `State` holds `wrenn-core` domain types
   (`Track`, `Album`, `Artist`, `Playlist`, `Queue`, `SearchIndex`), caches filtered/sorted row
   index vectors (`recompute()` runs only when search, sort, view, or library data changes—never per
