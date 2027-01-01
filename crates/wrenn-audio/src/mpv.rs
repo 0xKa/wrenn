@@ -14,7 +14,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use libmpv2::events::{Event, PropertyData};
-use libmpv2::{Format, Mpv, mpv_end_file_reason, mpv_error};
+use libmpv2::{Format, Mpv, MpvInitializer, mpv_end_file_reason, mpv_error};
 
 use crate::level::{MAX_OUTPUT, TrackLevel};
 use crate::{Error, EventCallback, Player, PlayerEvent, Result};
@@ -223,20 +223,41 @@ impl Drop for MpvPlayer {
     }
 }
 
+/// Keeps the user's mpv configuration out, and turns off video, the terminal and mpv's own interface.
+pub(crate) fn isolate(init: &MpvInitializer) -> libmpv2::Result<()> {
+    init.set_option("config", "no")?;
+    init.set_option("load-scripts", "no")?;
+    init.set_option("terminal", "no")?;
+    init.set_option("input-default-bindings", "no")?;
+    init.set_option("idle", "yes")?;
+    init.set_option("keep-open", "no")?;
+    init.set_option("vid", "no")?;
+    init.set_option("audio-display", "no")?;
+    init.set_option("ytdl", "no")?;
+    // Disable built-in mpv Lua/OSD scripts (`load-scripts=no` only skips user scripts).
+    // Set best-effort because option names vary between libmpv 2.2 (mpv 0.37) and 2.5 (0.41).
+    for (opt, val) in [
+        ("osc", "no"),
+        ("osd-level", "0"),
+        ("load-stats-overlay", "no"),
+        ("load-osd-console", "no"),
+        ("load-console", "no"),
+        ("load-select", "no"),
+        ("load-positioning", "no"),
+        ("load-commands", "no"),
+        ("load-context-menu", "no"),
+        ("load-auto-profiles", "no"),
+    ] {
+        let _ = init.set_option(opt, val);
+    }
+    Ok(())
+}
+
 fn init_mpv(config: &MpvConfig, initial_volume: u8) -> Result<Mpv> {
     let mpv = Mpv::with_initializer(|init| {
-        // Isolate from user mpv configuration and disable video/terminal/UI features.
-        init.set_option("config", "no")?;
-        init.set_option("load-scripts", "no")?;
-        init.set_option("terminal", "no")?;
-        init.set_option("input-default-bindings", "no")?;
-        init.set_option("idle", "yes")?;
-        init.set_option("keep-open", "no")?;
-        init.set_option("vid", "no")?;
-        init.set_option("audio-display", "no")?;
+        isolate(&init)?;
         init.set_option("gapless-audio", "weak")?;
         init.set_option("prefetch-playlist", "yes")?;
-        init.set_option("ytdl", "no")?;
         init.set_option("audio-client-name", config.client_name.as_str())?;
         init.set_option("volume", i64::from(initial_volume))?;
         init.set_option("volume-max", MAX_OUTPUT)?;
@@ -246,22 +267,6 @@ fn init_mpv(config: &MpvConfig, initial_volume: u8) -> Result<Mpv> {
         if let Some(file) = config.record_to.as_deref().and_then(Path::to_str) {
             init.set_option("ao", "pcm")?;
             init.set_option("ao-pcm-file", file)?;
-        }
-        // Disable built-in mpv Lua/OSD scripts (`load-scripts=no` only skips user scripts).
-        // Set best-effort because option names vary between libmpv 2.2 (mpv 0.37) and 2.5 (0.41).
-        for (opt, val) in [
-            ("osc", "no"),
-            ("osd-level", "0"),
-            ("load-stats-overlay", "no"),
-            ("load-osd-console", "no"),
-            ("load-console", "no"),
-            ("load-select", "no"),
-            ("load-positioning", "no"),
-            ("load-commands", "no"),
-            ("load-context-menu", "no"),
-            ("load-auto-profiles", "no"),
-        ] {
-            let _ = init.set_option(opt, val);
         }
         Ok(())
     })

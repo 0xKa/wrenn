@@ -115,6 +115,16 @@ trim is back at 1, the next track starts at exactly its own level, without a gap
 
 Measured through PipeWire with 60 changes a second: no breaks, and 6 ms slower than `set_volume`.
 
+## Measuring loudness
+
+`measure_loudness(path, scratch, cancel)` returns how loud a song is in 200 equal parts, for the
+pleated seek bar. It doesn't touch the player: it starts a second, silent mpv with the same isolation
+options (`isolate` in `mpv.rs`) and `ao=pcm`, which decodes the song to a scratch file of raw mono
+samples at 4 kHz as fast as it can. The loudness of a part is the root mean square of its samples,
+compared to the loudest part. Setting `cancel` stops it within 0.1 s.
+
+It blocks, so call it on a thread of its own. `tests/loudness.rs` covers it with generated songs.
+
 ## mpv options and backend notes
 
 `MpvPlayer` creates mpv with `Mpv::with_initializer` and sets:

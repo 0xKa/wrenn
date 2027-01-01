@@ -7,11 +7,13 @@
 
 pub mod error;
 mod level;
+mod loudness;
 pub mod mpv;
 
 use std::path::{Path, PathBuf};
 
 pub use error::{Error, Result};
+pub use loudness::{LOUDNESS_PARTS, measure_loudness};
 pub use mpv::{MpvConfig, MpvPlayer};
 
 /// Callback invoked from the player thread whenever a [`PlayerEvent`] occurs.
