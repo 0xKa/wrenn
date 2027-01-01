@@ -24,46 +24,31 @@ jobs:
           $app = (Resolve-Path pkg/wrenn.exe).Path
           $cmd = (Resolve-Path pkg/wrenn.com).Path
           $music = (Resolve-Path crates/wrenn-core/tests/fixtures).Path
-          $cdb = 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe'
-          $script:dumps = 0
-          function Try-Close($name, [string[]]$do) {
-            "==== $name"
-            $data = Join-Path $env:RUNNER_TEMP "d-$name"
-            & $cmd "--data-dir=$data" folder add $music 2>$null | Out-Null
-            $extra = @{}
-            if ($do -contains 'log') { $extra.RedirectStandardError = "$data.log" }
-            $p = Start-Process $app -ArgumentList "--data-dir=$data" -PassThru @extra
-            $null = $p.Handle
-            if ($do -contains 'early') {
-              while ($true) { $p.Refresh(); if ($p.MainWindowHandle -ne 0) { break }; Start-Sleep -Milliseconds 20 }
-              "early handle $($p.MainWindowHandle) '$($p.MainWindowTitle)'"
+          # The same reader, asking five times over two seconds in one process.
+          $reader = (Get-Content -Raw scripts/windows-media-session.ps1) -replace '(?s)\$sessions = @\(.*$', @'
+          foreach ($i in 1..5) {
+            foreach ($session in $manager.GetSessions()) {
+              $song = Wait-For ($session.TryGetMediaPropertiesAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties])
+              "  $($song.Title) cover=$($null -ne $song.Thumbnail) $($session.GetPlaybackInfo().PlaybackStatus)"
             }
-            Start-Sleep 3
-            if ($do -contains 'second') { Start-Process $app -ArgumentList "--data-dir=$data" -Wait }
-            if ($do -contains 'repeat') { & $cmd "--data-dir=$data" repeat one }
-            if ($do -contains 'play') { & $cmd "--data-dir=$data" play 1; Start-Sleep 3 }
-            if ($do -contains 'panel') { powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/windows-media-session.ps1 | Out-String }
-            if ($do -notcontains 'early') { $p.Refresh() }
-            $fresh = Get-Process -Id $p.Id
-            "window used $($p.MainWindowHandle), now $($fresh.MainWindowHandle) '$($fresh.MainWindowTitle)' responding $($fresh.Responding)"
-            "close sent: $($p.CloseMainWindow())"
-            $clock = [Diagnostics.Stopwatch]::StartNew()
-            if ($p.WaitForExit(6000)) { "CLOSED in $($clock.ElapsedMilliseconds) ms, exit code $($p.ExitCode)"; return }
-            $fresh = Get-Process -Id $p.Id -ErrorAction SilentlyContinue
-            "HUNG: window $($fresh.MainWindowHandle) responding $($fresh.Responding) threads $($fresh.Threads.Count)"
-            if ($script:dumps++ -lt 2) { & $cdb -pv -p $p.Id -c '~*kn 40; qd' | Select-Object -Last 400 }
-            "second close sent: $($fresh.CloseMainWindow()), closed: $($p.WaitForExit(3000))"
-            if (-not $p.HasExited) { $p.Kill() }
+            Start-Sleep -Milliseconds 400
           }
-          Try-Close log log,play
-          Try-Close early early,play
-          Try-Close repeat repeat,play
-          Try-Close panel play,panel
-          Try-Close all early,log,second,repeat,play,panel
-      - if: always()
-        shell: pwsh
-        run: |
-          foreach ($i in 1..2) {
-            "#### smoke $i"
-            try { scripts/windows-smoke.ps1 -Package pkg -Music crates/wrenn-core/tests/fixtures -Out "smoke$i"; "SMOKE $i OK" } catch { "SMOKE $i FAILED: $_" }
+          '@
+          Set-Content reader.ps1 $reader
+          function Read-Panel { powershell.exe -NoProfile -ExecutionPolicy Bypass -File reader.ps1 }
+          foreach ($round in 1..2) {
+            $data = Join-Path $env:RUNNER_TEMP "c$round"
+            & $cmd "--data-dir=$data" folder add $music 2>$null | Out-Null
+            foreach ($run in 1..3) {
+              "==== library $round, start $run"
+              $p = Start-Process $app -ArgumentList "--data-dir=$data" -PassThru
+              $null = $p.Handle
+              Start-Sleep 3
+              "before play"; Read-Panel
+              & $cmd "--data-dir=$data" play 1
+              Start-Sleep 1
+              "after play"; Read-Panel
+              $p.Refresh(); $null = $p.CloseMainWindow()
+              if (-not $p.WaitForExit(6000)) { 'did not close'; $p.Kill() }
+            }
           }
