@@ -47,7 +47,7 @@ jobs:
         run: scripts/windows-libs
 
       - name: Release build
-        run: cargo build --release --locked -p wrenn
+        run: cargo build --release --locked -p wrenn -p wrenn-cli
 
       - name: Package
         run: |
@@ -61,9 +61,9 @@ jobs:
           name: wrenn-windows-x64
           path: tmp/Wrenn/
 
-      - name: Open the window
+      - name: Try the package
         shell: pwsh
-        run: scripts/windows-smoke.ps1 -App tmp/Wrenn/wrenn.exe -Out tmp/smoke
+        run: scripts/windows-smoke.ps1 -Package tmp/Wrenn -Music crates/wrenn-core/tests/fixtures -Out tmp/smoke
 
       - name: Upload the screenshot
         if: always()

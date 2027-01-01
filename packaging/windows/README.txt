@@ -20,10 +20,11 @@ Please try
   [ ] Resizing and maximizing the window, and moving it to another screen
   [ ] Closing Wrenn and opening it again: your songs and the queue are still there
 
-Not working yet
-  - Media keys, and the media panel of Windows
-  - Opening Wrenn twice opens two windows. Please keep only one open.
-  - Commands in a terminal
+  [ ] Play/pause and skip with the media keys of your keyboard, also while using another program
+  [ ] The media panel (click the sound icon in the taskbar): title, artist, cover and buttons
+  [ ] Opening Wrenn while it is open: the open window comes to the front, and no second one opens
+  [ ] Dragging a song from File Explorer onto wrenn.exe: it plays in the open window
+  [ ] In a terminal in this folder: .\wrenn status   .\wrenn next   .\wrenn help
 
 If something goes wrong
   Close Wrenn, open wrenn-with-log.bat, and do the same thing again. Then send wrenn-log.txt, a

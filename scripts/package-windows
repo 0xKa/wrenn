@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Puts the release build for Windows and everything it needs in one folder. Runs in Git Bash on
-# Windows, after scripts/windows-libs and cargo build --release -p wrenn. See docs/windows.md.
+# Windows, after scripts/windows-libs and cargo build --release -p wrenn -p wrenn-cli. See docs/windows.md.
 #
 #   scripts/package-windows OUT_DIR [LIBS_DIR]   (default: tmp/windows-libs)
 set -euo pipefail
@@ -10,12 +10,15 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 out="$1"
 libs="${2:-$root/tmp/windows-libs}"
 bin="$root/target/release/wrenn.exe"
+console="$root/target/release/wrenn-console.exe"
 
-for file in "$bin" "$libs/libmpv-2.dll" "$libs/vulkan-1.dll"; do
+for file in "$bin" "$console" "$libs/libmpv-2.dll" "$libs/vulkan-1.dll"; do
   [[ -f "$file" ]] || { echo "package-windows: $file is missing" >&2; exit 1; }
 done
 
 mkdir -p "$out/licenses"
+# What typing `wrenn` in a terminal runs (crates/wrenn-cli/src/main.rs).
+cp "$console" "$out/wrenn.com"
 cp "$bin" "$libs/libmpv-2.dll" "$libs/vulkan-1.dll" "$out/"
 cp "$root"/packaging/windows/licenses/*.txt "$root"/assets/fonts/OFL-*.txt "$out/licenses/"
 # Notepad and cmd are happiest with Windows line endings.
