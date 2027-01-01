@@ -228,3 +228,75 @@ pub static CHECK: Icon = Icon {
     view: 24.0,
     body: r#"<polyline points="5,12.5 10,17.5 19.5,7" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"/>"#,
 };
+
+pub static CONTRAST: Icon = Icon {
+    name: "contrast",
+    view: 24.0,
+    body: r#"<circle cx="12" cy="12" r="8.2" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"/><path d="M12 3.8a8.2 8.2 0 0 1 0 16.4z" fill="currentColor"/>"#,
+};
+
+pub static PLAY_OUTLINE: Icon = Icon {
+    name: "play-outline",
+    view: 24.0,
+    body: r#"<polygon points="7.5,5 18.5,12 7.5,19" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"/>"#,
+};
+
+pub static BIG_VIEW: Icon = Icon {
+    name: "big-view",
+    view: 24.0,
+    body: r#"<path d="M4 8V4H8M16 4h4V8M20 16v4H16M8 20H4V16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"/><rect x="8.5" y="8.5" width="7" height="7" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"/>"#,
+};
+
+pub static PICTURE: Icon = Icon {
+    name: "picture",
+    view: 24.0,
+    body: r#"<rect x="4" y="4" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"/><path d="M4 17 9.5 11.5 14 16 16.5 13.5 20 17" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"/><rect x="14" y="7" width="2.6" height="2.6" fill="currentColor"/>"#,
+};
+
+pub static INFO: Icon = Icon {
+    name: "info",
+    view: 24.0,
+    body: r#"<circle cx="12" cy="12" r="8.2" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"/><path d="M12 11.5v4.5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"/><rect x="10.9" y="7" width="2.2" height="2.2" fill="currentColor"/>"#,
+};
+
+pub static TAG: Icon = Icon {
+    name: "tag",
+    view: 24.0,
+    body: r#"<polygon points="4,4 12.5,4 20.5,12 12,20.5 4,12.5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"/><rect x="7.3" y="7.3" width="2.4" height="2.4" fill="currentColor"/>"#,
+};
+
+pub static SPARKLE: Icon = Icon {
+    name: "sparkle",
+    view: 24.0,
+    body: r#"<polygon points="12,3.5 14.2,9.8 20.5,12 14.2,14.2 12,20.5 9.8,14.2 3.5,12 9.8,9.8" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"/>"#,
+};
+
+pub static CODE: Icon = Icon {
+    name: "code",
+    view: 24.0,
+    body: r#"<path d="M8 6.5 2.8 12 8 17.5M16 6.5 21.2 12 16 17.5M13.5 4.8 10.5 19.2" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"/>"#,
+};
+
+pub static BUG: Icon = Icon {
+    name: "bug",
+    view: 24.0,
+    body: r#"<polygon points="9,8 15,8 17,11 17,16 14,19.5 10,19.5 7,16 7,11" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"/><path d="M9 8 7.5 4.8M15 8 16.5 4.8M7 13H3.5M17 13h3.5M7.5 16.8 4.5 19M16.5 16.8 19.5 19M12 12v7" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"/>"#,
+};
+
+pub static HEART: Icon = Icon {
+    name: "heart",
+    view: 24.0,
+    body: r#"<polygon points="12,19.8 3.6,11.4 3.6,7.6 6.6,4.8 9.4,4.8 12,7.4 14.6,4.8 17.4,4.8 20.4,7.6 20.4,11.4" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"/>"#,
+};
+
+pub static COPY: Icon = Icon {
+    name: "copy",
+    view: 24.0,
+    body: r#"<rect x="8.5" y="8.5" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"/><path d="M5.5 15.5h-1v-11h11v1" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"/>"#,
+};
+
+pub static OPEN: Icon = Icon {
+    name: "open",
+    view: 24.0,
+    body: r#"<path d="M10 5H4.5V19.5H19V14M14 4.5h5.5V10M19 5 11 13" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"/>"#,
+};

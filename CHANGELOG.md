@@ -12,6 +12,8 @@ and Removed. See docs/releasing.md.
   with the music folders and settings buttons above it, beside the views. The wren sits at the end of
   that row, and a click on it opens About.
 - The progress of a scan shows on the search line.
+- The sections in Settings have icons, and so do the lines on the About page, where icons also replace
+  the Copy and Open buttons.
 
 ### Fixed
 

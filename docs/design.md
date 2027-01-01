@@ -241,6 +241,8 @@ the switcher. The back button, `Esc`, the gear or any view closes it.
 
 - **Layout:** a header with a back button, a 150 px section list on the left, and the section's
   settings on the right. In small windows the list is a page of its own.
+- **Sections have an icon** before their name, in the accent color for the open one. On the About page,
+  each line has an icon too, and its button is only an icon with a tooltip.
 - **A setting** is one row: its name, one sentence in muted ink, and its control at the right. Wide
   controls go below the text when there's no room beside it. Rows are divided by hairlines.
 - **Changes apply at once.** There is no Save button. A typed number counts when the user is done

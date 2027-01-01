@@ -6,7 +6,7 @@
 use std::borrow::Cow;
 
 use rune::{
-    Align, Cursor, El, GrowthSpec, Key, KeyEvent, ScrollSpec, Tx, col, el, icon, row, text,
+    Align, Cursor, El, GrowthSpec, Icon, Key, KeyEvent, ScrollSpec, Tx, col, el, icon, row, text,
 };
 use rune_kit::{Kit, Placement, Popover, ScrollBar, SegmentedControl, TextInput};
 use wrenn_core::{MAX_PREVIOUS_COVER_DAYS, unix_now};
@@ -21,16 +21,37 @@ use crate::theme::{self, Tokens};
 use crate::version::version_line;
 
 /// The sections, in the order they are listed.
-const SECTIONS: &[(SettingsPage, &str, &str)] = &[
+const SECTIONS: &[(SettingsPage, &str, &str, &Icon)] = &[
     (
         SettingsPage::Appearance,
         "settings-nav-appearance",
         "Appearance",
+        &icons::CONTRAST,
     ),
-    (SettingsPage::Playback, "settings-nav-playback", "Playback"),
-    (SettingsPage::BigView, "settings-nav-big-view", "Big view"),
-    (SettingsPage::Covers, "settings-nav-covers", "Covers"),
-    (SettingsPage::About, "settings-nav-about", "About"),
+    (
+        SettingsPage::Playback,
+        "settings-nav-playback",
+        "Playback",
+        &icons::PLAY_OUTLINE,
+    ),
+    (
+        SettingsPage::BigView,
+        "settings-nav-big-view",
+        "Big view",
+        &icons::BIG_VIEW,
+    ),
+    (
+        SettingsPage::Covers,
+        "settings-nav-covers",
+        "Covers",
+        &icons::PICTURE,
+    ),
+    (
+        SettingsPage::About,
+        "settings-nav-about",
+        "About",
+        &icons::INFO,
+    ),
 ];
 
 const NAV_W: f32 = 150.0;
@@ -164,7 +185,7 @@ fn section_title(page: SettingsPage) -> &'static str {
     SECTIONS
         .iter()
         .find(|(p, ..)| *p == page)
-        .map_or("Settings", |(_, _, title)| title)
+        .map_or("Settings", |(_, _, title, _)| title)
 }
 
 /// The list at the side of larger windows.
@@ -182,19 +203,21 @@ fn section_list(page: SettingsPage, t: &Tokens) -> El {
         .py(12.0)
         .gap(2.0)
         .border_sides([0.0, 1.0, 0.0, 0.0], t.line);
-    for &(target, key, title) in SECTIONS {
+    for &(target, key, title, image) in SECTIONS {
         let active = target == current;
         let mut item = row()
             .key(key)
             .w_full()
             .h(32.0)
             .px(10.0)
+            .gap(9.0)
             .center_y()
             .radius(theme::CONTROL_RADIUS)
             .role("tab")
             .label(title)
             .cursor(Cursor::Pointer)
             .on_press(move |s: &mut State| s.show_settings_page(target))
+            .child(icon(image, 16.0).color(if active { t.accent_text } else { t.muted }))
             .child(
                 text(title)
                     .font(if active {
@@ -217,13 +240,14 @@ fn section_list(page: SettingsPage, t: &Tokens) -> El {
 /// The list as a page of its own, for small windows.
 fn index(t: &Tokens) -> El {
     let mut list = col().key("settings-index").w_full().px(8.0).py(4.0);
-    for &(target, key, title) in SECTIONS {
+    for &(target, key, title, image) in SECTIONS {
         list = list.child(
             row()
                 .key(key)
                 .w_full()
                 .h(44.0)
                 .px(10.0)
+                .gap(12.0)
                 .center_y()
                 .radius(theme::CONTROL_RADIUS)
                 .hover_fill(t.hover)
@@ -231,6 +255,7 @@ fn index(t: &Tokens) -> El {
                 .label(title)
                 .cursor(Cursor::Pointer)
                 .on_press(move |s: &mut State| s.show_settings_page(target))
+                .child(icon(image, 17.0).color(t.muted))
                 .child(text(title).font(theme::BODY_MEDIUM).color(t.ink).grow(1.0))
                 .child(icon(&icons::CHEV_RIGHT, 14.0).color(t.muted)),
         );
@@ -812,8 +837,8 @@ fn delete_all_popover(s: &State, k: &Kit, t: &Tokens, sheet_w: f32, layer: &mut 
 // ---- About ---------------------------------------------------------------------------------
 
 fn about(s: &State, t: &Tokens) -> El {
-    let link = |key: &'static str, url: &'static str| {
-        button(key, "Open", t, move |s: &mut State, tx: &mut Tx| {
+    let link = |key: &'static str, label: &'static str, url: &'static str| {
+        icon_button(key, label, &icons::OPEN, t, move |s, tx| {
             if let Err(err) = tx.open_url(url) {
                 s.show_toast(format!("Couldn't open {url}: {err}"), true);
             }
@@ -852,49 +877,52 @@ fn about(s: &State, t: &Tokens) -> El {
                         )),
                 ),
         )
-        .child(setting(
+        .child(about_row(
+            &icons::TAG,
             "Version",
             mono(version),
-            Some(button(
+            Some(icon_button(
                 "about-copy",
-                "Copy",
+                "Copy the version",
+                &icons::COPY,
                 t,
                 |s: &mut State, tx: &mut Tx| {
                     tx.copy(version_line());
                     s.show_toast("Version copied", false);
                 },
             )),
-            false,
             t,
         ))
-        .child(setting(
+        .child(about_row(
+            &icons::SPARKLE,
             "What's new",
             description("Changes in each version", t),
-            Some(link("about-releases", RELEASES_URL)),
-            false,
+            Some(link("about-releases", "Open the releases", RELEASES_URL)),
             t,
         ))
-        .child(setting(
+        .child(about_row(
+            &icons::CODE,
             "Source code",
             description(SOURCE_URL.trim_start_matches("https://"), t),
-            Some(link("about-source", SOURCE_URL)),
-            false,
+            Some(link("about-source", "Open the source code", SOURCE_URL)),
             t,
         ))
-        .child(setting(
+        .child(about_row(
+            &icons::BUG,
             "Report a problem",
             description("Opens the issue page on GitHub", t),
-            Some(link("about-issues", ISSUES_URL)),
-            false,
+            Some(link("about-issues", "Open the issue page", ISSUES_URL)),
             t,
         ));
     if let Some(dir) = s.data_dir.clone() {
-        page = page.child(setting(
+        page = page.child(about_row(
+            &icons::FOLDER,
             "Library folder",
             mono(tilde_path(&dir)),
-            Some(button(
+            Some(icon_button(
                 "about-folder",
-                "Open",
+                "Open the folder",
+                &icons::OPEN,
                 t,
                 move |s: &mut State, tx: &mut Tx| {
                     if let Err(err) = tx.open_path(&dir) {
@@ -902,15 +930,61 @@ fn about(s: &State, t: &Tokens) -> El {
                     }
                 },
             )),
-            false,
             t,
         ));
     }
-    page.child(setting(
+    page.child(about_row(
+        &icons::HEART,
         "Made with",
         description("Rune, mpv, Bricolage Grotesque and Spline Sans Mono", t),
         None,
-        false,
         t,
     ))
+}
+
+/// One line of About: an icon, a name with a description, and a button at the right.
+fn about_row(
+    image: &'static Icon,
+    title: &'static str,
+    description: El,
+    action: Option<El>,
+    t: &Tokens,
+) -> El {
+    row()
+        .w_full()
+        .gap(14.0)
+        .center_y()
+        .border_sides([0.0, 0.0, 1.0, 0.0], t.line)
+        .child(icon(image, 18.0).color(t.muted))
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .py(12.0)
+                .gap(2.0)
+                .child(text(title).font(theme::BODY_SEMIBOLD).color(t.ink))
+                .child(description),
+        )
+        .children(action)
+}
+
+fn icon_button(
+    key: &'static str,
+    label: &'static str,
+    image: &'static Icon,
+    t: &Tokens,
+    action: impl Fn(&mut State, &mut Tx) + 'static,
+) -> El {
+    el().key(key)
+        .size(30.0, 30.0)
+        .radius(theme::CONTROL_RADIUS)
+        .hover_fill(t.hover)
+        .hover_group()
+        .center()
+        .role("button")
+        .label(label)
+        .help(label)
+        .cursor(Cursor::Pointer)
+        .on_press(action)
+        .child(icon(image, 17.0).color(t.muted).group_color(t.ink))
 }
