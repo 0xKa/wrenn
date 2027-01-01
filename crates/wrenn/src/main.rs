@@ -89,6 +89,8 @@ pub const SCENES: &[Scene] = &[
     ("narrow-expanded", scene_narrow_expanded),
     ("narrow-light", scene_narrow_light),
     ("narrow-expanded-light", scene_narrow_expanded_light),
+    ("narrow-corner", scene_narrow_corner),
+    ("narrow-expanded-corner", scene_narrow_expanded_corner),
     ("small", scene_small),
     ("small-songs", scene_small_songs),
     ("small-artists", scene_artists),
@@ -882,6 +884,16 @@ fn scene_narrow_expanded_light(s: &mut State) {
     setup_showcase_playback(s);
     s.dark_override = Some(false);
     s.narrow_rail_expanded = true;
+}
+
+fn scene_narrow_corner(s: &mut State) {
+    scene_narrow(s);
+    s.corner_hovered = true;
+}
+
+fn scene_narrow_expanded_corner(s: &mut State) {
+    scene_narrow_expanded(s);
+    s.corner_hovered = true;
 }
 
 fn scene_small(s: &mut State) {
@@ -1899,7 +1911,7 @@ mod tests {
         assert_eq!(rt.state.search.text, "harbor");
         assert!(rt.state.table.is_selected(&selected_key));
 
-        // 3. Expand narrow rail via chevron: 264 px rail, columns kept, state preserved.
+        // 3. Expand narrow rail via its folded corner: 264 px rail, columns kept, state preserved.
         rt.click("rail-toggle");
         rt.settle_all();
         rt.frame(0.30);
@@ -6383,5 +6395,41 @@ mod tests {
         wait_until(&mut rt, Duration::from_secs(5), |s| !s.focus.is_visible());
         rt.frame(0.016);
         assert!(rt.state.focus.picture(&cover).is_none());
+    }
+
+    #[test]
+    fn the_folded_corner_lifts_under_the_pointer_and_toggles_the_rail() {
+        let mut rt = playing_in_queue((900.0, 600.0));
+        for expanded in [true, false] {
+            let (x, y) = rt.find("rail-toggle").unwrap();
+            rt.pointer_move(x, y);
+            rt.frame(0.016);
+            assert!(rt.state.corner_hovered && moving(&rt));
+            let frames = frames_until_still(&mut rt);
+            assert!(frames < 20, "{frames} frames");
+            assert_eq!(rt.state.motion.corner_lift(), 1.0);
+
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(0.016);
+            assert_eq!(rt.state.narrow_rail_expanded, expanded);
+            assert_eq!(rt.state.motion.corner_lift(), 0.0);
+            rt.settle_all();
+            rt.frame(0.016);
+            // The corner is on the other side now, away from the pointer.
+            assert!(!rt.state.corner_hovered);
+            assert!((rt.find("rail-toggle").unwrap().0 - x).abs() > 30.0);
+        }
+
+        // It doesn't stay lifted when it goes away under the pointer.
+        let (x, y) = rt.find("rail-toggle").unwrap();
+        rt.pointer_move(x, y);
+        rt.frame(0.016);
+        assert!(rt.state.corner_hovered);
+        rt.set_viewport((1280.0, 800.0), 1.0);
+        rt.settle_all();
+        rt.frame(0.016);
+        rt.frame(0.016);
+        assert!(!rt.state.corner_hovered);
     }
 }

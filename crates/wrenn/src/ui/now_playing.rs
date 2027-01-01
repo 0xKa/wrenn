@@ -16,6 +16,10 @@ use crate::theme::{self, Tokens};
 const FOLD_DESKTOP: f32 = 34.0;
 const FOLD_NARROW: f32 = 24.0;
 const FOLD_SMALL: f32 = 22.0;
+/// [`FOLD_NARROW`] while the pointer is on it, and the size of the corner that can be pressed.
+const FOLD_LIFTED: f32 = 36.0;
+/// How wide the accent edge of the tucked rail is.
+const ACCENT_EDGE: f32 = 3.0;
 
 const SEEK_HEIGHT: f32 = 36.0;
 const SEEK_HEIGHT_SM: f32 = 28.0;
@@ -211,25 +215,18 @@ pub fn volume_row(s: &State, t: &Tokens) -> El {
         )
 }
 
-/// Narrow-window expanded now-playing sheet (264 px rail): 168 px cover, tuck chevron, full seek
+/// Narrow-window expanded now-playing sheet (264 px rail): 168 px cover, full seek
 /// and all five transport controls.
 pub fn narrow_expanded(s: &State, k: &Kit, t: &Tokens, cover_size: f32, layer: &mut Vec<El>) -> El {
     let current = s.current_track.and_then(|id| s.track(id));
 
-    let tuck_btn = rail_toggle_button(false, t).pin(Some(0.0), Some(0.0), None, None);
-
-    let art = el()
-        .key("np-cover-wrap")
-        .w_full()
-        .h(cover_size)
-        .child(
-            row()
-                .w_full()
-                .h_full()
-                .justify_center()
-                .child(opening_cover(s, k, t, cover_size, layer)),
-        )
-        .child(tuck_btn);
+    let art = el().key("np-cover-wrap").w_full().h(cover_size).child(
+        row()
+            .w_full()
+            .h_full()
+            .justify_center()
+            .child(opening_cover(s, k, t, cover_size, layer)),
+    );
 
     let (title, subtitle) = match current {
         Some(tr) => (tr.title.clone(), tr.artist.clone()),
@@ -295,7 +292,8 @@ pub fn narrow_expanded(s: &State, k: &Kit, t: &Tokens, cover_size: f32, layer: &
 
     let transport = transport_row(s, t, 40.0, 17.0, 15.0, 28.0, 8.0);
 
-    folded_sheet(
+    turning_sheet(
+        s,
         col()
             .key("now-playing")
             .w_full()
@@ -305,7 +303,7 @@ pub fn narrow_expanded(s: &State, k: &Kit, t: &Tokens, cover_size: f32, layer: &
             .child(meta)
             .child(seek_row)
             .child(transport),
-        FOLD_NARROW,
+        false,
         t,
     )
 }
@@ -353,21 +351,15 @@ pub fn narrow_tucked(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> El 
                 .child(icon(&icons::NEXT, 15.0).color(t.ink.alpha(0.85))),
         );
 
-    let accent_edge = el()
-        .key("np-accent-edge")
-        .pin(Some(0.0), Some(0.0), None, Some(0.0))
-        .w(3.0)
-        .fill(t.accent);
-
-    let peek_corners = [theme::SHEET_RADIUS, 0.0, 0.0, theme::SHEET_RADIUS];
     let inner = col()
         .w_full()
         .pl(8.0)
         .pr(6.0)
-        .py(12.0)
+        // Clear of the folded corner.
+        .pt(34.0)
+        .pb(12.0)
         .gap(10.0)
         .center_y()
-        .child(rail_toggle_button(true, t))
         .child(
             el().key("np-peek-cover")
                 .cursor(Cursor::Pointer)
@@ -426,14 +418,11 @@ pub fn narrow_tucked(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> El 
         .child(play_button(s, 42.0, t))
         .child(prev_next);
 
-    theme::paper_sheet_corners(
-        el().key("now-playing-peek")
-            .w_full()
-            .clip_corners(peek_corners)
-            .child(inner)
-            .child(accent_edge),
+    turning_sheet(
+        s,
+        el().key("now-playing-peek").w_full().child(inner),
+        true,
         t,
-        peek_corners,
     )
 }
 
@@ -543,60 +532,131 @@ pub fn small_sheet(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> El {
     )
 }
 
-fn rail_toggle_button(tucked: bool, t: &Tokens) -> El {
+/// The now-playing sheet, with its top right corner folded over.
+fn folded_sheet(content: El, fold: f32, t: &Tokens) -> El {
+    sheet_with_corner(content, Corner::resting(fold, false), t)
+}
+
+/// A folded sheet whose corner opens and tucks away the rail of narrow windows. The corner is on the
+/// side the rail grows or shrinks to, and turns over further while the pointer is on it.
+fn turning_sheet(s: &State, content: El, tucked: bool, t: &Tokens) -> El {
     let help = if tucked {
         "Expand player (Ctrl+E)"
     } else {
         "Tuck player (Ctrl+E)"
     };
-    let ic = if tucked {
-        &icons::CHEV_LEFT
-    } else {
-        &icons::CHEV_RIGHT
+    let corner = Corner {
+        lift: s.motion.corner_lift(),
+        ..Corner::resting(FOLD_NARROW, tucked)
     };
-    el().key("rail-toggle")
-        .size(22.0, 22.0)
-        .radius(5.0)
-        .fill(t.tab)
-        .border(1.0, t.line)
-        .hover_fill(t.hover)
-        .center()
-        .role("button")
-        .label(help)
-        .help(help)
-        .cursor(Cursor::Pointer)
-        .on_press(|s: &mut State| s.toggle_narrow_rail())
-        .child(icon(ic, 13.0).color(t.muted))
+    let (left, right) = corner.pins();
+    sheet_with_corner(content, corner, t).child(
+        el().key("rail-toggle")
+            .pin(left, Some(0.0), right, None)
+            .size(FOLD_LIFTED, FOLD_LIFTED)
+            .role("button")
+            .label(help)
+            .help(help)
+            .cursor(Cursor::Pointer)
+            .on_hover_change(|s: &mut State, on, tx| {
+                s.corner_hovered = on;
+                tx.request_poll();
+            })
+            .on_press(|s: &mut State| s.toggle_narrow_rail()),
+    )
 }
 
-fn folded_sheet(content: El, fold: f32, t: &Tokens) -> El {
+/// The folded corner of a sheet.
+#[derive(Clone, Copy)]
+struct Corner {
+    /// How much of each edge is folded over at rest.
+    size: f32,
+    left: bool,
+    /// How far it is turned over further, which uncovers the sheet under it.
+    lift: f32,
+}
+
+impl Corner {
+    fn resting(size: f32, left: bool) -> Self {
+        Self {
+            size,
+            left,
+            lift: 0.0,
+        }
+    }
+
+    fn pins(self) -> (Option<f32>, Option<f32>) {
+        if self.left {
+            (Some(0.0), None)
+        } else {
+            (None, Some(0.0))
+        }
+    }
+
+    /// How much is folded over now.
+    fn cut(self) -> f32 {
+        self.size + (FOLD_LIFTED - self.size) * self.lift
+    }
+
+    /// Mirrors points that are given for a corner on the right of something `w` wide.
+    fn place(self, w: f32, points: &[[f32; 2]]) -> Vec<[f32; 2]> {
+        let x = |x: f32| if self.left { w - x } else { x };
+        points.iter().map(|&[px, y]| [x(px), y]).collect()
+    }
+}
+
+fn sheet_with_corner(content: El, corner: Corner, t: &Tokens) -> El {
     let tk = *t;
-    let fold_overlay = el()
+    let (left, right) = corner.pins();
+    let cut = corner.cut();
+    let mut flap = el()
         .key("np-fold-corner")
-        .pin(None, Some(0.0), Some(0.0), None)
-        .size(fold, fold)
+        .pin(left, Some(0.0), right, None)
+        .size(cut, cut)
         .shape_with(move |[w, h], _| {
-            let mut sh = Shape::new().fill(vec![[0.0, 0.0], [0.0, h], [w, h]], tk.fold);
+            let paper = tk.fold.mix(tk.ink, 0.05 * corner.lift);
+            let mut sh = Shape::new().fill(corner.place(w, &[[0.0, 0.0], [0.0, h], [w, h]]), paper);
             if tk.dark {
-                sh = sh.line([0.0, 0.0], [w, h], 1.0, LineCap::Butt, tk.edge_top);
+                let edge = corner.place(w, &[[0.0, 0.0], [w, h]]);
+                sh = sh.line(edge[0], edge[1], 1.0, LineCap::Butt, tk.edge_top);
             }
             sh
         });
+    if corner.lift > 0.0 {
+        let shadow = tk
+            .fold_shadow
+            .mix(tk.fold_shadow.alpha(0.0), 1.0 - corner.lift);
+        flap = flap.drop_shadow(if corner.left { 1.0 } else { -1.0 }, 1.5, 2.0, shadow);
+    }
 
     content
         .drop_shadow(0.0, 8.0, 14.0, t.fold_shadow)
         .shape_with(move |[w, h], _| {
-            let cut = fold.min(w * 0.4).min(h * 0.4);
-            let poly = vec![[0.0, 0.0], [w - cut, 0.0], [w, cut], [w, h], [0.0, h]];
-            let mut sh = Shape::new().fill(poly.clone(), tk.paper);
+            let cut = cut.min(w * 0.4).min(h * 0.4);
+            let poly = corner.place(w, &[[0.0, 0.0], [w - cut, 0.0], [w, cut], [w, h], [0.0, h]]);
+            let mut sh = Shape::new();
+            if corner.lift > 0.0 {
+                let under = corner.place(w, &[[w - cut, 0.0], [w, 0.0], [w, cut]]);
+                sh = sh.fill(under, tk.accent.alpha(corner.lift));
+            }
+            sh = sh.fill(poly.clone(), tk.paper);
             if tk.dark {
+                let top = corner.place(w, &[[0.0, 0.5], [w - cut, 0.5]]);
                 sh = sh
                     .stroke_with(poly, true, 1.0, LineCap::Butt, tk.edge_inner)
-                    .line([0.0, 0.5], [w - cut, 0.5], 1.0, LineCap::Butt, tk.edge_top);
+                    .line(top[0], top[1], 1.0, LineCap::Butt, tk.edge_top);
+            }
+            if corner.left {
+                // The accent edge that marks the tucked rail as what is playing.
+                let edge = ACCENT_EDGE;
+                sh = sh.fill(
+                    vec![[0.0, cut], [edge, cut - edge], [edge, h], [0.0, h]],
+                    tk.accent,
+                );
             }
             sh
         })
-        .child(fold_overlay)
+        .child(flap)
 }
 
 fn seek_state(s: &State) -> (f32, u64, u64) {

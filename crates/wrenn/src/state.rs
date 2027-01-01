@@ -498,6 +498,8 @@ pub struct State {
     /// User's expanded/tucked choice for the narrow-window (680–1080 px) right rail.
     /// Defaults to `false` (tucked 88 px peeking strips).
     pub narrow_rail_expanded: bool,
+    /// Whether the pointer is on the folded corner that toggles the rail.
+    pub corner_hovered: bool,
     /// Active bottom-sheet mode in small windows (< 680 px): `true` shows the `Up next` queue tab,
     /// `false` shows the current library `view`. Preserves `view` when resizing back to wider modes.
     pub small_show_queue: bool,
@@ -653,6 +655,7 @@ impl State {
             reduced_motion: Cell::new(false),
             dark_override: None,
             narrow_rail_expanded: false,
+            corner_hovered: false,
             small_show_queue: true,
             menu: None,
             menu_track: None,
@@ -1344,6 +1347,8 @@ impl State {
     /// Toggles the narrow-window push-docked right rail between tucked (88 px) and expanded (264 px).
     pub fn toggle_narrow_rail(&mut self) {
         self.narrow_rail_expanded = !self.narrow_rail_expanded;
+        self.corner_hovered = false;
+        self.motion.drop_corner();
     }
 
     /// Closes the track context menu and resets submenu/entry state.

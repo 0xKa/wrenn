@@ -97,6 +97,7 @@ impl State {
             place: self.open_place(small),
             playing: self.playing,
             measured: self.loudness().is_some(),
+            corner_hovered: self.corner_hovered,
         };
         let motion = self.motion.update(now, shown, still);
         let tints = Tints::new(self.wanted_colors(), self.settings.adaptive_colors);

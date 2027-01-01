@@ -15,6 +15,8 @@ const UNFOLD: f64 = 0.38;
 /// How fast the paper plane folds, as the rate of an exponential.
 const PLANE_RATE: f64 = 12.0;
 const PLANE_TIME: f64 = 0.5;
+/// How long the folded corner takes to turn over further.
+const LIFT: f64 = 0.2;
 /// How long the pleats take to rise once the song has been measured.
 const RISE: f64 = 0.35;
 
@@ -99,7 +101,8 @@ struct Switch {
 #[derive(Debug)]
 struct Fold {
     from: f32,
-    playing: bool,
+    /// Whether it folds towards 1.
+    on: bool,
     started: Option<f64>,
 }
 
@@ -112,6 +115,8 @@ pub struct Shown {
     pub playing: bool,
     /// Whether the current song's loudness is known.
     pub measured: bool,
+    /// Whether the pointer is on the folded corner of the rail.
+    pub corner_hovered: bool,
 }
 
 #[derive(Debug, Default)]
@@ -120,6 +125,7 @@ pub struct Motion {
     small: bool,
     switch: Option<Switch>,
     fold: Option<Fold>,
+    corner: Option<Fold>,
     rise: Option<(bool, Option<f64>)>,
 }
 
@@ -160,12 +166,22 @@ impl Motion {
         self.small = shown.small;
 
         let fold = self.plane_fold();
-        let toggled = self.fold.as_ref().map(|f| f.playing) != Some(shown.playing);
+        let toggled = self.fold.as_ref().map(|f| f.on) != Some(shown.playing);
         if toggled {
             self.fold = Some(Fold {
                 from: fold,
-                playing: shown.playing,
+                on: shown.playing,
                 started: start.filter(|_| self.fold.is_some()),
+            });
+        }
+
+        let lift = self.corner_lift();
+        let hovered = self.corner.as_ref().map(|c| c.on) != Some(shown.corner_hovered);
+        if hovered {
+            self.corner = Some(Fold {
+                from: lift,
+                on: shown.corner_hovered,
+                started: start.filter(|_| self.corner.is_some()),
             });
         }
 
@@ -183,7 +199,7 @@ impl Motion {
             self.stop();
         }
         Step {
-            changed: was_moving || switched || toggled || measured,
+            changed: was_moving || switched || toggled || hovered || measured,
             moving,
         }
     }
@@ -194,6 +210,9 @@ impl Motion {
         }
         if let Some(fold) = &mut self.fold {
             fold.started = None;
+        }
+        if let Some(corner) = &mut self.corner {
+            corner.started = None;
         }
         if let Some((_, started)) = &mut self.rise {
             *started = None;
@@ -210,6 +229,7 @@ impl Motion {
         };
         running(self.switch.as_ref().and_then(|s| s.started), SETTLED)
             || running(self.fold.as_ref().and_then(|f| f.started), PLANE_TIME)
+            || running(self.corner.as_ref().and_then(|c| c.started), LIFT)
             || running(self.rise.and_then(|(_, started)| started), RISE)
     }
 
@@ -227,13 +247,30 @@ impl Motion {
         let Some(fold) = &self.fold else {
             return 0.0;
         };
-        let to = if fold.playing { 1.0 } else { 0.0 };
+        let to = if fold.on { 1.0 } else { 0.0 };
         match self.elapsed(fold.started) {
             Some(elapsed) if elapsed < PLANE_TIME => {
                 to + (fold.from - to) * (-PLANE_RATE * elapsed).exp() as f32
             }
             _ => to,
         }
+    }
+
+    /// How far the folded corner of the rail is turned over, from 0 at rest to 1 under the pointer.
+    pub fn corner_lift(&self) -> f32 {
+        let Some(corner) = &self.corner else {
+            return 0.0;
+        };
+        let to = if corner.on { 1.0 } else { 0.0 };
+        match self.elapsed(corner.started) {
+            Some(elapsed) => corner.from + (to - corner.from) * ease_out(elapsed / LIFT) as f32,
+            None => to,
+        }
+    }
+
+    /// Puts the corner down at once, because the other one takes its place.
+    pub fn drop_corner(&mut self) {
+        self.corner = None;
     }
 
     /// How far the pleats of the seek bar have risen.
@@ -265,7 +302,26 @@ mod tests {
             place,
             playing,
             measured: false,
+            corner_hovered: false,
         }
+    }
+
+    #[test]
+    fn the_corner_lifts_and_falls_back_from_where_it_is() {
+        let mut m = Motion::default();
+        let mut step = |now: f64, corner_hovered| {
+            let shown = Shown {
+                corner_hovered,
+                ..shown(SONGS, false)
+            };
+            (m.update(now, shown, false).moving, m.corner_lift())
+        };
+        assert_eq!(step(0.0, false), (false, 0.0));
+        assert_eq!(step(1.0, true), (true, 0.0));
+        let (_, half) = step(1.05, true);
+        assert!(half > 0.3 && half < 0.9);
+        assert_eq!(step(1.05, false), (true, half));
+        assert_eq!(step(1.3, false), (false, 0.0));
     }
 
     #[test]

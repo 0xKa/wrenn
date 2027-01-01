@@ -31,6 +31,8 @@ and Removed. See docs/releasing.md.
   queue is now at the top of "Up next".
 - The play button is a paper plane that folds into the pause button.
 - The song that is playing stands out in the lists as a strip of paper pulled out of the sheet.
+- In narrow windows, the folded corner of the now-playing sheet opens it and tucks it away. It replaces
+  the arrow button.
 - Artists show a cover from one of their songs instead of their first letter.
 
 ## 1.1.0 - 2026-12-31

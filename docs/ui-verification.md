@@ -88,6 +88,8 @@ Current scenes in `SCENES`:
 | `narrow-expanded` | Graphite dark narrow window (`900×600`), expanded 264 px right rail |
 | `narrow-light` | Neutral light narrow window (`900×600`), tucked right rail |
 | `narrow-expanded-light` | Neutral light narrow window (`900×600`), expanded right rail |
+| `narrow-corner` | `narrow` with the pointer on the folded corner that expands the rail |
+| `narrow-expanded-corner` | `narrow-expanded` with the pointer on the folded corner that tucks it away |
 | `small` | Graphite dark small window (`420×620`), stacked sheets on the `Up next` tab |
 | `small-songs` | Graphite dark small window (`420×620`), stacked sheets on the `Songs` tab |
 | `small-artists` | Graphite dark small window (`420×620`), stacked sheets on the `Artists` tab |

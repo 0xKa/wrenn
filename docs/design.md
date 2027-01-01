@@ -81,7 +81,7 @@ Rules for the paper look:
 
 The right-hand now-playing and queue sheets stay docked beside the library sheet with no overlay or
 scrim, toggling between two side-by-side states (automatically tucked below 1080 px wide, and
-toggleable via the chevron on the rail, clicking the peeking cover/queue, or `Ctrl+E` / `Cmd+E`,
+toggleable via the folded corner of the now-playing sheet, clicking the peeking cover/queue, or `Ctrl+E` / `Cmd+E`,
 with a 200 ms ease-out width animation and sequential content fade):
 
 - **Tucked (88 px peeking sheets, default below 1080 px):** the right sheets narrow to a pair of
@@ -93,6 +93,10 @@ with a 200 ms ease-out width animation and sequential content fade):
   Up Next queue, omitting the volume row so all controls and queue rows fit at 600 px height),
   while the library sheet narrows cleanly beside them. Both states show all 4 track-table columns
   (`#`, `Title`, `Artist`, `Time`).
+- **The folded corner is the button.** It has no icon. It is at the top right while the rail is
+  expanded and at the top left while it is tucked, on the side the rail's edge moves to. Under the
+  pointer it turns over further (24 to 36 px) and uncovers a sheet in the accent color. In desktop and
+  small windows, where there is nothing to tuck away, the fold is only decoration.
 - **Desk header:** stays full-width (`24 px` side margins, `48 px` tall) so the folders button and
   search field stay stationary when toggling the rail and never collide with the wordmark at 680 px.
 
