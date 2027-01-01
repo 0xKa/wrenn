@@ -1,6 +1,9 @@
 //! Data and cache path resolution (`--data-dir` and XDG defaults) and lexical path helpers.
 
-use std::ffi::{OsStr, OsString};
+#[cfg(unix)]
+use std::ffi::OsStr;
+use std::ffi::OsString;
+#[cfg(unix)]
 use std::io;
 use std::path::{Component, Path, PathBuf};
 

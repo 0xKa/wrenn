@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
 use serde_json::Value;
-use wrenn_cli::{EXIT_ERROR, EXIT_NOT_RUNNING, EXIT_OK, EXIT_USAGE, run_with_io};
+use wrenn_cli::{EXIT_ERROR, EXIT_OK, EXIT_USAGE, run_with_io};
 use wrenn_core::{DataPaths, Library, NewPlaylistEntry, NewTrack};
 
 struct CliResult {
@@ -942,6 +942,8 @@ fn mistyped_commands_negative_positions_and_repeated_data_dir() {
 #[cfg(unix)]
 #[test]
 fn control_commands_exit_3_when_wrenn_is_not_running() {
+    use wrenn_cli::EXIT_NOT_RUNNING;
+
     let tmp = tempfile::tempdir().unwrap();
 
     for args in [

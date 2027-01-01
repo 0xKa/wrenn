@@ -34,6 +34,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
 
       - name: Cache the Windows libraries
         uses: actions/cache@v6
@@ -81,6 +83,8 @@ jobs:
           components: clippy
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
 
       - name: Cache the Windows libraries
         uses: actions/cache@v6

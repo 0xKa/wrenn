@@ -288,6 +288,7 @@ fn has_tooling_flags(args: &[String]) -> bool {
 /// Returns `true` for Rune live-reload dev runs (`rune dev -p wrenn`), which compile with the
 /// `hot` feature and/or set `RUNE_HOT=1`. Live-reload runs skip single-instance forwarding so
 /// they open their own dev window instead of forwarding to an installed Wrenn instance.
+#[cfg(unix)]
 fn is_hot_reload_run() -> bool {
     is_hot_reload_with(
         cfg!(feature = "hot"),
@@ -295,6 +296,7 @@ fn is_hot_reload_run() -> bool {
     )
 }
 
+#[cfg(any(unix, test))]
 fn is_hot_reload_with(hot_feature: bool, rune_hot_env: Option<&std::ffi::OsStr>) -> bool {
     hot_feature || rune_hot_env.is_some_and(|v| v == "1")
 }
@@ -432,10 +434,9 @@ fn main() {
     let launch_paths = parse_launch_paths(extra);
     let headless = rune::is_headless();
     let is_tooling = headless || has_tooling_flags(&raw_args);
-    let skip_control_socket = is_tooling || is_hot_reload_run();
 
     #[cfg(unix)]
-    let bound_control = if skip_control_socket {
+    let bound_control = if is_tooling || is_hot_reload_run() {
         None
     } else {
         match acquire_or_forward_single_instance(explicit_data_dir.as_deref(), &launch_paths) {
@@ -4623,6 +4624,9 @@ mod tests {
             audio,
             media_controls: false,
         });
+        #[cfg(not(unix))]
+        assert!(!socket, "the control socket needs Unix");
+        #[cfg(unix)]
         if socket {
             let path = data.join("control.sock");
             state =
