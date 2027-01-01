@@ -4,8 +4,9 @@
 # Usage:
 #   scripts/release preflight <version>    read-only: is main ready to release <version>?
 #   scripts/release prepare <version>      run every check, then commit "Release <version>" and tag v<version>
-#   scripts/release notes <version> [--sha256 DIGEST]
-#   scripts/release notes --unreleased     print the GitHub release body
+#   scripts/release notes <version> [--dist DIR]
+#   scripts/release notes --unreleased     print the GitHub release body, with the SHA-256 of the
+#                                          release files in DIR
 #   scripts/release package <version> <out-dir> [--bin PATH] [--dev]
 #                                          build the Linux tarball and its .sha256 from a release binary
 #   scripts/release verify-tag <version>   CI: check that tag v<version> matches HEAD, Cargo.toml and the changelog
@@ -21,7 +22,7 @@ changelog="CHANGELOG.md"
 crates=(wrenn wrenn-audio wrenn-core wrenn-platform)
 
 usage() {
-  sed -n '2,14p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
+  sed -n '2,15p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
   exit 2
 }
 
@@ -251,11 +252,11 @@ cmd_prepare() {
 }
 
 cmd_notes() {
-  local version="" digest="" section heading name
+  local version="" dist="" section heading file
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --unreleased) version="Unreleased"; shift ;;
-      --sha256) [[ $# -ge 2 ]] || usage; digest="$2"; shift 2 ;;
+      --dist) [[ $# -ge 2 ]] || usage; dist="$2"; shift 2 ;;
       -*) usage ;;
       *) version="$1"; shift ;;
     esac
@@ -263,12 +264,11 @@ cmd_notes() {
   [[ -n "$version" ]] || usage
   if [[ "$version" == "Unreleased" ]]; then
     heading="Unreleased"
-    name="wrenn-$(cargo_version)-linux-$(uname -m)"
+    version="$(cargo_version)"
   else
     check_version_arg "$version"
     has_changelog_heading "$version" || fail "$changelog has no dated section for $version"
     heading="$version"
-    name="wrenn-$version-linux-$(uname -m)"
   fi
   section="$(changelog_section "$heading")"
   [[ -n "$section" ]] || fail "the $heading section of $changelog is empty"
@@ -280,17 +280,27 @@ cmd_notes() {
   cat <<EOF
 ## Install
 
-This is a $build for Linux $(uname -m). It needs mpv's library: \`sudo dnf install mpv-libs\` on Fedora, or \`sudo apt install libmpv2\` on Debian and Ubuntu.
+This is a $build for Linux and Windows 11, on 64-bit Intel and AMD processors.
+
+### Linux
+
+It needs mpv's library: \`sudo dnf install mpv-libs\` on Fedora, or \`sudo apt install libmpv2\` on Debian and Ubuntu.
 
 \`\`\`sh
-tar xf $name.tar.gz
-$name/install.sh
+tar xf wrenn-$version-linux-x86_64.tar.gz
+wrenn-$version-linux-x86_64/install.sh
 \`\`\`
 
 \`install.sh\` puts Wrenn in \`~/.local\` with its launcher and icon. \`install.sh --uninstall\` removes them and keeps your library.
+
+### Windows
+
+Open \`wrenn-$version-windows-x86_64-setup.exe\`. It installs Wrenn for you only, without an administrator. Windows may warn you, because Wrenn isn't signed: choose **More info**, then **Run anyway**. To run Wrenn without installing it, unzip \`wrenn-$version-windows-x86_64.zip\` instead.
 EOF
-  if [[ -n "$digest" ]]; then
-    printf '\nSHA-256 of `%s.tar.gz`: `%s`\n' "$name" "$digest"
+  if [[ -n "$dist" ]]; then
+    printf '\n### SHA-256\n\n```\n'
+    for file in "$dist"/*.sha256; do cat "$file"; done
+    printf '```\n'
   fi
 }
 

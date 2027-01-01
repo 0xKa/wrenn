@@ -12,6 +12,8 @@ and Removed. See docs/releasing.md.
   `Alt+Right`, or the back and forward keys of the keyboard. In the big view, back closes it.
 - Swipe sideways with two fingers on the touchpad to go back or forward. An arrow comes in from the
   side, and the page changes when you lift your fingers. Move them back first to cancel.
+- Wrenn runs on Windows 11, with an installer, media keys and the media panel, and the same commands in
+  the terminal. Your library is in `%LOCALAPPDATA%\wrenn`.
 
 ### Changed
 
