@@ -622,6 +622,8 @@ pub fn send_command_to_path(
         {
             return Err(ClientError::NotRunning);
         }
+        // Without the folder of the socket, Windows says the network is down.
+        Err(_) if is_missing(socket_path) => return Err(ClientError::NotRunning),
         Err(err) => return Err(ClientError::Protocol(format!("failed to connect: {err}"))),
     };
 
@@ -661,6 +663,10 @@ pub fn send_command_to_path(
         ControlReply::Ok(val) => Ok(val),
         ControlReply::Err(msg) => Err(ClientError::Remote(msg)),
     }
+}
+
+fn is_missing(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound)
 }
 
 /// Sends `cmd` and deserializes the `result` JSON into `T`.
@@ -879,6 +885,9 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let sock = tmp.path().join("control.sock");
         let err = send_command_to_path(&sock, &ControlCommand::Status).unwrap_err();
+        assert_eq!(err, ClientError::NotRunning);
+        let no_folder = tmp.path().join("missing").join("control.sock");
+        let err = send_command_to_path(&no_folder, &ControlCommand::Status).unwrap_err();
         assert_eq!(err, ClientError::NotRunning);
 
         let long_sock = Path::new("/tmp").join("a".repeat(120)).join("control.sock");
