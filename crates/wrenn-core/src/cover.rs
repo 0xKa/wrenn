@@ -167,6 +167,20 @@ impl CoverSource {
         (rgba.width(), rgba.height(), rgba.into_raw())
     }
 
+    /// The whole image as opaque RGBA8 no larger than `max_side`, scaled with care. Slower than
+    /// [`Self::preview_rgba`], for a cover that is looked at closely.
+    pub fn picture_rgba(&self, max_side: u32) -> (u32, u32, Vec<u8>) {
+        let (w, h) = self.dimensions();
+        if w.max(h) <= max_side {
+            return self.preview_rgba(max_side);
+        }
+        let small = self
+            .image
+            .resize(max_side, max_side, image::imageops::FilterType::CatmullRom);
+        let rgba = DynamicImage::ImageRgb8(flatten(&small)).to_rgba8();
+        (rgba.width(), rgba.height(), rgba.into_raw())
+    }
+
     /// Crops, scales and encodes the image for embedding. An upright JPEG or PNG that needs no
     /// change is embedded byte for byte.
     pub fn prepare(&self, fit: CoverFit) -> Result<CoverData> {
@@ -299,6 +313,20 @@ pub(crate) fn flatten(image: &DynamicImage) -> RgbImage {
         };
         image::Rgb([over(r), over(g), over(b)])
     })
+}
+
+/// Reads the picture that is the cover of the song at `path`: the one in the file, or else the cover
+/// image of its folder. The covers directory only has small copies of these.
+pub fn song_picture(path: &Path) -> Result<CoverSource> {
+    let tagged = read_tagged(path).map_err(Error::CoverImage)?;
+    let pictures = embedded_pictures(&tagged);
+    if let Some(picture) = scanner::pick_cover(&pictures) {
+        return CoverSource::from_bytes(picture.data().to_vec());
+    }
+    path.parent()
+        .and_then(scanner::find_folder_cover_file)
+        .ok_or_else(|| Error::CoverImage("the song has no cover".to_owned()))
+        .and_then(|file| CoverSource::open(&file))
 }
 
 // ---- Library operations --------------------------------------------------------------------

@@ -120,6 +120,9 @@ when a file is renamed. Search looks at the shown name. Artists and albums come 
    upscaled), converted to RGB (transparent pixels become white), and atomically written as a JPEG
    to `covers_dir/<hash>.jpg`.
 
+These copies are at most 256 px. `song_picture(path)` reads the original again, by the same order, for
+showing a cover large.
+
 Covers belong to tracks. `Library::albums()` gives each album the cover most of its tracks have, so
 changing one song's cover doesn't change the album's.
 

@@ -15,7 +15,7 @@ use wrenn_core::{
     CoverData, CoverFit, CoverSource, DataPaths, Error, Library, Track, delete_all_previous_covers,
     delete_expired_previous_covers, delete_previous_cover, ensure_previous_cover_thumbnails,
     preview_cover_removal, preview_cover_restoration, remove_embedded_cover, remove_track_cover,
-    restore_cover, scan, set_embedded_cover, set_track_cover, unix_now,
+    restore_cover, scan, set_embedded_cover, set_track_cover, song_picture, unix_now,
 };
 
 const SONGS: &[&str] = &[
@@ -520,6 +520,31 @@ fn shrinks_large_images_and_converts_webp() {
     assert_eq!(image::guess_format(data.bytes()).unwrap(), ImageFormat::Png);
     // Previews show transparency as white, like the thumbnails do.
     assert_eq!(clear.preview_rgba(8).2[..4], [255, 255, 255, 255]);
+}
+
+#[test]
+fn reads_the_original_picture_of_a_song() {
+    let fx = Fixture::new(&["song.mp3", "song.flac"]);
+    let [mp3, flac] = ["song.mp3", "song.flac"].map(|song| fx.music.join(song));
+    assert!(song_picture(&mp3).is_err());
+
+    // The image in the file comes before the one of the folder.
+    let folder = encode(solid(500, 300, [1, 200, 1]), ImageFormat::Png);
+    fs::write(fx.music.join("cover.png"), folder).unwrap();
+    let own = source(encode(solid(900, 900, [200, 30, 30]), ImageFormat::Png))
+        .prepare(CoverFit::CENTERED)
+        .unwrap();
+    set_embedded_cover(&mp3, &own).unwrap();
+    assert_eq!(song_picture(&mp3).unwrap().dimensions(), (900, 900));
+    let folder = song_picture(&flac).unwrap();
+    assert_eq!(folder.dimensions(), (500, 300));
+
+    // It is only ever made smaller, and keeps its shape.
+    let (w, h, rgba) = folder.picture_rgba(1000);
+    assert_eq!((w, h), (500, 300));
+    assert_eq!(rgba[..4], [1, 200, 1, 255]);
+    let (w, h, rgba) = folder.picture_rgba(250);
+    assert_eq!((w, h, rgba.len()), (250, 150, 250 * 150 * 4));
 }
 
 #[test]

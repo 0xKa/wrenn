@@ -23,7 +23,7 @@ pub use cover::{
     CoverChange, CoverData, CoverFit, CoverRemoval, CoverRestoration, CoverSource,
     SUPPORTED_COVER_EXTENSIONS, is_supported_cover_path, preview_cover_removal,
     preview_cover_restoration, remove_embedded_cover, remove_track_cover, restore_cover,
-    set_embedded_cover, set_track_cover,
+    set_embedded_cover, set_track_cover, song_picture,
 };
 pub use cover_colors::{CoverColors, HueChroma, cover_colors};
 pub use duration::format_duration;

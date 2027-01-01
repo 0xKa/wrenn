@@ -754,7 +754,7 @@ impl<'a> SharedCoverCache<'a> {
     }
 }
 
-fn find_folder_cover_file(dir: &Path) -> Option<PathBuf> {
+pub(crate) fn find_folder_cover_file(dir: &Path) -> Option<PathBuf> {
     for name in FOLDER_COVER_NAMES {
         let candidate = dir.join(name);
         if candidate.is_file() {
