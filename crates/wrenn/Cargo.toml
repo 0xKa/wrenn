@@ -21,6 +21,10 @@ rusqlite.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 
+# Gives wrenn.exe its icon and details.
+[target.'cfg(windows)'.build-dependencies]
+winresource = { version = "0.1", default-features = false }
+
 [package.metadata.rune.dev]
 patch = ["src/ui/**/*.rs"]
 bin = "wrenn"

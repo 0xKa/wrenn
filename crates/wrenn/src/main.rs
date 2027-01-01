@@ -52,7 +52,7 @@ use worker::{AudioBackendMode, BackendConfig, LoadedCover, Undo};
 pub const APP_ID: &str = "dev.wrenn.Wrenn";
 
 /// 256×256 PNG window icon passed to `rune::set_app_icon` (Wayland `xdg-toplevel-icon-v1`,
-/// X11 `_NET_WM_ICON`, Windows/macOS window icon).
+/// X11 `_NET_WM_ICON`, macOS). Windows uses the icon in `wrenn.exe`, and this one in its media panel.
 pub(crate) const APP_ICON_PNG: &[u8] = include_bytes!("../../../assets/icons/png/wrenn-256.png");
 
 /// A named starting state for headless snapshots, scripts and tests. See docs/ui-verification.md.
@@ -442,6 +442,10 @@ fn main() {
         }
     };
 
+    // The number `build.rs` gives the icon in `wrenn.exe`. It has every size drawn for itself.
+    #[cfg(windows)]
+    rune::set_app_icon_resource(1);
+    #[cfg(not(windows))]
     if !headless && let Err(err) = rune::set_app_icon(APP_ICON_PNG) {
         eprintln!("wrenn: failed to set app icon: {err}");
     }

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Renders the app icon from assets/icons/wrenn.svg to PNGs in assets/icons/png/. See docs/icon.md.
+# Renders the app icon from assets/icons/wrenn.svg to PNGs in assets/icons/png/, and packs them in
+# assets/icons/wrenn.ico for Windows. See docs/icon.md.
 # Usage: scripts/icons   (needs ImageMagick 7 built with librsvg: `magick -list format | grep RSVG`)
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -16,3 +17,39 @@ for n in "${sizes[@]}"; do
     -depth 8 -strip -define png:exclude-chunks=date,time "png/wrenn-${n}.png"
   echo "assets/icons/png/wrenn-${n}.png"
 done
+
+# Windows: bitmaps up to 128 px, which Rune asks for, and a PNG at 256 px, which keeps the file small.
+ico_sizes=(16 24 32 48 64 128 256)
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+for n in "${ico_sizes[@]}"; do
+  magick "png/wrenn-${n}.png" -flip -depth 8 "bgra:$tmp/$n"
+done
+python3 - "$tmp" "${ico_sizes[@]}" <<'PY'
+import pathlib, struct, sys
+
+tmp, sizes = pathlib.Path(sys.argv[1]), [int(n) for n in sys.argv[2:]]
+images = []
+for n in sizes:
+    if n > 128:
+        images.append(pathlib.Path(f"png/wrenn-{n}.png").read_bytes())
+        continue
+    pixels = (tmp / str(n)).read_bytes()
+    assert len(pixels) == n * n * 4, f"{n} px has {len(pixels)} bytes"
+    # The height counts the 1-bit mask too. The mask is only for displays without transparency.
+    mask = b"".join(
+        int("".join("1" if pixels[(y * n + x) * 4 + 3] == 0 else "0" for x in range(n)).ljust((n + 31) // 32 * 32, "0"), 2)
+        .to_bytes((n + 31) // 32 * 4, "big")
+        for y in range(n)
+    )
+    header = struct.pack("<IiiHHIIiiII", 40, n, n * 2, 1, 32, 0, len(pixels) + len(mask), 0, 0, 0, 0)
+    images.append(header + pixels + mask)
+
+offset = 6 + 16 * len(images)
+entries = b""
+for n, image in zip(sizes, images):
+    entries += struct.pack("<BBBBHHII", n % 256, n % 256, 0, 0, 1, 32, len(image), offset)
+    offset += len(image)
+pathlib.Path("wrenn.ico").write_bytes(struct.pack("<HHH", 0, 1, len(images)) + entries + b"".join(images))
+PY
+echo "assets/icons/wrenn.ico"
