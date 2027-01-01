@@ -78,6 +78,9 @@ Current scenes in `SCENES`:
 | `search` | Songs tab filtered by `"harbor"` |
 | `artists` | Artists tab |
 | `artist` | Artist drill-down ("The Lanterns") |
+| `swipe` | The arrow of a swipe back, not far enough yet |
+| `swipe-far` | The same arrow, far enough to go back |
+| `swipe-forward-light` | The arrow of a swipe forward, far enough, in the light theme |
 | `playlists` | Playlists tab with New playlist, Import playlist, and per-row actions (follows `--theme`) |
 | `playlist` | Playlist drill-down ("Late Night Paper") showing header actions, reorderable entries, and dimmed missing entries (follows `--theme`) |
 | `playlist-menu` | Songs tab with track context menu and "Add to playlist" submenu open (follows `--theme`) |

@@ -108,10 +108,11 @@ impl State {
             tx.color_motion(Spring::NONE);
         }
         let (focus_changed, focus_moving) = self.update_focus(now, still, tx);
-        if motion.moving || tint.moving || focus_moving {
+        let (swipe_changed, swipe_moving) = self.update_swipe(now, still, tx);
+        if motion.moving || tint.moving || focus_moving || swipe_moving {
             tx.wake_after(Duration::ZERO);
         }
-        motion.changed || tint.changed || focus_changed
+        motion.changed || tint.changed || focus_changed || swipe_changed
     }
 
     fn current_cover(&self) -> Option<&CoverId> {

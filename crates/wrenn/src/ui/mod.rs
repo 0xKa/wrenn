@@ -278,7 +278,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .h_full()
         .fill(t.desk)
         .child(desk)
-        .children(big);
+        .children(big)
+        .children(swipe::arrow(s, window.1, &t));
 
     // Pitfall: attach `on_drop_files` to the outer element returned by `rune_kit::root`, not the
     // inner `body`, so coordinate-less drops (`at = None`) still reach the handler via `app_root`.

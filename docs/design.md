@@ -71,8 +71,12 @@ Every panel is a sheet of paper resting on a desk. At the default 1280×800 wind
   keyboard do the same, and forward undoes a step back. There is no forward button. In the big view, back
   closes it. Under a dialog they do nothing.
 - **Swiping:** two fingers moved sideways on a touchpad do the same as the side buttons of the mouse. The
-  content's direction counts: moving it to the right goes back. One swipe is one page, after about a
-  centimeter, and a scroll that starts up or down never turns into a swipe (`swipe.rs`).
+  content's direction counts: moving it to the right goes back. One swipe is one page, and a scroll
+  that starts up or down never turns into a swipe (`swipe.rs`). A round arrow comes in from the side
+  with the fingers, inside a see-through accent ring that grows. After about a centimeter the circle
+  turns accent, and lifting the fingers then changes the page. Lifting them earlier, moving them back
+  or resting them for 4 seconds cancels it, and the arrow slides out again. There is no arrow when
+  there is no page to go to. With reduced motion it stays in one place and doesn't animate out.
 - **An empty library** only has the two buttons, at the top right. The wren is on the card in the middle.
 - **Now-playing sheet:** top right, with the big cover, title, artist, seek bar, transport
   controls, and a compact volume bar (mute toggle, slider, and mono percentage) below a hairline

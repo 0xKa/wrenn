@@ -38,6 +38,7 @@ use state::{
     CoverDialog, DropTarget, RenameDialog, ScanStatus, SettingsPage, SongMenu, SongMenuPlace,
     State, View,
 };
+use swipe::Swipe;
 use window::WindowState;
 use worker::{AudioBackendMode, BackendConfig, LoadedCover, Undo};
 
@@ -84,6 +85,9 @@ pub const SCENES: &[Scene] = &[
     ("search", scene_search),
     ("artists", scene_artists),
     ("artist", scene_artist),
+    ("swipe", scene_swipe),
+    ("swipe-far", scene_swipe_far),
+    ("swipe-forward-light", scene_swipe_forward_light),
     ("playlists", scene_playlists),
     ("playlist", scene_playlist),
     ("playlist-menu", scene_playlist_menu),
@@ -917,6 +921,23 @@ fn scene_paused(s: &mut State) {
     setup_showcase_playback(s);
     s.dark_override = Some(true);
     s.playing = false;
+}
+
+/// The arrow on its way in.
+fn scene_swipe(s: &mut State) {
+    scene_artist(s);
+    s.swipe = Swipe::at(Step::Back, 0.6);
+}
+
+/// Far enough to go back.
+fn scene_swipe_far(s: &mut State) {
+    scene_artist(s);
+    s.swipe = Swipe::at(Step::Back, 1.0);
+}
+
+fn scene_swipe_forward_light(s: &mut State) {
+    scene_light(s);
+    s.swipe = Swipe::at(Step::Forward, 1.0);
 }
 
 fn scene_folders(s: &mut State) {
@@ -5373,19 +5394,27 @@ mod tests {
         }
     }
 
-    /// Moves two fingers on a touchpad by each of `moves`, then lifts them.
-    fn two_fingers(rt: &mut Runtime<State>, moves: &[(f32, f32)]) {
-        let at = |dx, dy| WheelEvent::new(dx, dy).at(300.0, 300.0).precise(true);
+    fn touchpad(dx: f32, dy: f32) -> WheelEvent {
+        WheelEvent::new(dx, dy).at(300.0, 300.0).precise(true)
+    }
+
+    /// Moves two fingers on a touchpad by each of `moves`, and leaves them there.
+    fn hold_fingers(rt: &mut Runtime<State>, moves: &[(f32, f32)]) {
         for (i, &(dx, dy)) in moves.iter().enumerate() {
             let phase = if i == 0 {
                 GesturePhase::Began
             } else {
                 GesturePhase::Moved
             };
-            rt.wheel_event(at(dx, dy).phase(phase));
+            rt.wheel_event(touchpad(dx, dy).phase(phase));
             rt.frame(0.016);
         }
-        rt.wheel_event(at(0.0, 0.0).phase(GesturePhase::Ended));
+    }
+
+    /// Moves two fingers on a touchpad by each of `moves`, then lifts them.
+    fn two_fingers(rt: &mut Runtime<State>, moves: &[(f32, f32)]) {
+        hold_fingers(rt, moves);
+        rt.wheel_event(touchpad(0.0, 0.0).phase(GesturePhase::Ended));
         rt.frame(0.1);
         rt.settle_all();
     }
@@ -5406,6 +5435,55 @@ mod tests {
             two_fingers(&mut rt, &right[..8]);
             assert_eq!(rt.state.view, View::Songs, "{size:?}");
         }
+    }
+
+    #[test]
+    fn the_arrow_follows_the_fingers_and_the_page_changes_when_they_lift() {
+        let mut rt = history_rt((1280.0, 800.0));
+        let right = [(100.0, 0.0); 20];
+        let x = |rt: &Runtime<State>| rt.find("swipe-arrow").map(|(x, _)| x);
+        // There is nothing to go back to.
+        hold_fingers(&mut rt, &right);
+        assert_eq!(x(&rt), None);
+        two_fingers(&mut rt, &right);
+        assert_eq!(rt.state.view, View::Songs);
+
+        update(&mut rt, |s| s.set_view(View::Artists));
+        hold_fingers(&mut rt, &right[..4]);
+        let near = x(&rt).unwrap();
+        hold_fingers(&mut rt, &right);
+        let far = x(&rt).unwrap();
+        assert!(far > near + 20.0, "{far} after {near}");
+        assert_eq!(rt.state.view, View::Artists, "only when they lift");
+        // Back to where they came from, which cancels it.
+        for _ in 0..8 {
+            rt.wheel_event(touchpad(-100.0, 0.0));
+            rt.frame(0.016);
+        }
+        assert!(x(&rt).unwrap() < far);
+        rt.wheel_event(touchpad(0.0, 0.0).phase(GesturePhase::Ended));
+        rt.frame(0.016);
+        assert!(x(&rt).is_some(), "it slides out");
+        rt.frame(0.3);
+        rt.frame(0.1);
+        assert_eq!(x(&rt), None);
+        assert_eq!(rt.state.view, View::Artists);
+
+        two_fingers(&mut rt, &right);
+        assert_eq!(rt.state.view, View::Songs);
+        rt.frame(0.3);
+        rt.frame(0.1);
+        assert_eq!(x(&rt), None);
+
+        // From the other side.
+        hold_fingers(&mut rt, &right.map(|(x, _)| (-x, 0.0)));
+        assert!(x(&rt).unwrap() > 1100.0);
+        // The window never hears that they left.
+        for _ in 0..50 {
+            rt.frame(0.1);
+        }
+        assert_eq!(x(&rt), None);
+        assert_eq!(rt.state.view, View::Songs);
     }
 
     #[test]

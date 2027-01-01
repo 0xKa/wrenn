@@ -124,6 +124,26 @@ impl State {
         }
     }
 
+    /// Whether [`Self::navigate`] would do something.
+    pub fn can_navigate(&self, step: Step) -> bool {
+        if self.cover_dialog.is_some() || self.rename_dialog.is_some() {
+            return false;
+        }
+        if self.focus.open {
+            return step == Step::Back;
+        }
+        let here = self.page();
+        let visits = match step {
+            Step::Back => &self.history.back,
+            Step::Forward => &self.history.forward,
+        };
+        visits.iter().any(|visit| {
+            let page = &visit.page;
+            (page.settings.is_some() || self.exists(&page.view))
+                && self.shown(page) != self.shown(&here)
+        })
+    }
+
     /// Goes to the previous or next page. Returns whether there was one.
     pub fn go(&mut self, step: Step, tx: &mut Tx) -> bool {
         loop {
