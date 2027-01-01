@@ -138,6 +138,11 @@ pub const SCENES: &[Scene] = &[
     ("settings-empty-library", scene_settings_empty_library),
     ("narrow-settings-covers", scene_settings_covers),
     ("narrow-settings-saved", scene_settings_saved),
+    ("narrow-settings-player", scene_settings_player),
+    (
+        "narrow-settings-covers-player",
+        scene_settings_covers_player,
+    ),
     ("small-settings", scene_settings),
     ("small-settings-playback", scene_settings_playback_light),
     ("small-settings-big-view", scene_settings_big_view),
@@ -1220,6 +1225,17 @@ fn scene_settings_covers(s: &mut State) {
     setup_settings(s, SettingsPage::Covers);
     s.pick_previous_cover_days(None);
     s.days_edit = TextEdit::new("45");
+}
+
+/// Settings in the little room that an open player leaves it.
+fn scene_settings_player(s: &mut State) {
+    scene_settings(s);
+    s.settings.player_open.narrow = true;
+}
+
+fn scene_settings_covers_player(s: &mut State) {
+    scene_settings_covers(s);
+    s.settings.player_open.narrow = true;
 }
 
 fn scene_settings_covers_light(s: &mut State) {
@@ -6636,6 +6652,61 @@ mod tests {
         rt.frame(0.016);
         assert!(!rt.state.focus.options_open);
         assert!(rt.state.focus.open);
+    }
+
+    /// The choices in an open Settings page, and how wide each one's label is.
+    fn settings_labels(rt: &mut Runtime<State>, width: f32) -> Vec<(String, f32)> {
+        rt.set_viewport((width, 800.0), 1.0);
+        rt.frame(0.1);
+        rt.settle_all();
+        // The layout follows the new width a frame later.
+        rt.invalidate();
+        rt.frame(0.1);
+        rt.settle_all();
+        let elements = rt.elements();
+        elements
+            .iter()
+            .filter(|e| e.role == "radio")
+            .map(|radio| {
+                let inside = format!("{}/", radio.path);
+                let label = elements
+                    .iter()
+                    .find(|e| e.text.is_some() && e.path.starts_with(&inside))
+                    .expect("a choice has a label");
+                (radio.key.clone().unwrap_or_default(), label.rect[2])
+            })
+            .collect()
+    }
+
+    #[test]
+    fn settings_choices_read_whole_at_every_width() {
+        let mut rt = playing_in_queue((1600.0, 800.0));
+        rt.state.settings.player_open.narrow = true;
+        for page in [
+            SettingsPage::Appearance,
+            SettingsPage::Playback,
+            SettingsPage::BigView,
+            SettingsPage::Covers,
+        ] {
+            rt.state.show_settings_page(page);
+            rt.invalidate();
+            let whole = settings_labels(&mut rt, 1600.0);
+            assert!(!whole.is_empty());
+            // The smallest window, both ends of the narrow layout, and both sides of where the
+            // section list loses its names and where the controls go beside their text.
+            for width in [
+                380, 420, 560, 679, 680, 700, 740, 760, 780, 800, 820, 860, 900, 1000, 1079,
+            ] {
+                let labels = settings_labels(&mut rt, width as f32);
+                assert_eq!(labels.len(), whole.len());
+                for ((key, w), (_, whole_w)) in labels.iter().zip(&whole) {
+                    assert!(
+                        w + 0.5 >= *whole_w,
+                        "{key} is cut at {width}: {w} of {whole_w}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

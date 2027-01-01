@@ -478,6 +478,8 @@ fn build_kit(t: &Tokens) -> Kit {
     });
     // Pitfall: Kit::popover_escape defaults to false; enable so Escape dismisses popovers.
     k.popover_escape = true;
+    // Pitfall: segments share their width equally by default, which cuts the longer labels.
+    k.segments_fit_labels = true;
     // Pitfall: kit form fields (TextInput, TextArea, Select, Combobox) default to a fixed 280 pt
     // width; make them fill their parent instead.
     k.with_fill_fields(true)

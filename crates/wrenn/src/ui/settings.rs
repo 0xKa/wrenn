@@ -8,7 +8,7 @@ use std::borrow::Cow;
 use rune::{
     Align, Cursor, El, GrowthSpec, Icon, Key, KeyEvent, ScrollSpec, Tx, col, el, icon, row, text,
 };
-use rune_kit::{Kit, Placement, Popover, ScrollBar, SegmentedControl, TextInput};
+use rune_kit::{Kit, Placement, Popover, ScrollBar, SegmentedControl, SegmentedMetrics, TextInput};
 use wrenn_core::{MAX_PREVIOUS_COVER_DAYS, unix_now};
 
 use super::cover::cover;
@@ -55,6 +55,13 @@ const SECTIONS: &[(SettingsPage, &str, &str, &Icon)] = &[
 ];
 
 const NAV_W: f32 = 150.0;
+/// The section list with only its icons.
+const NAV_ICONS_W: f32 = 48.0;
+/// Below this content width, the section list beside it shows only its icons. The four choices of
+/// "Keep previous covers" need about this much.
+const MIN_CONTENT_W: f32 = 265.0;
+const PAD_X: f32 = 22.0;
+const PAD_X_TIGHT: f32 = 18.0;
 /// Below this content width, wide controls go under their text.
 const STACK_BELOW_W: f32 = 470.0;
 
@@ -80,30 +87,31 @@ pub fn sheet(
         SettingsPage::Index if !small => SettingsPage::Appearance,
         page => page,
     };
-    let content_w = if small {
-        sheet_w - 36.0
-    } else {
-        sheet_w - NAV_W - 44.0
+    let icons_only = sheet_w - NAV_W - 2.0 * PAD_X < MIN_CONTENT_W;
+    let (nav_w, pad_x) = match (small, icons_only) {
+        (true, _) => (0.0, PAD_X_TIGHT),
+        (false, true) => (NAV_ICONS_W, PAD_X_TIGHT),
+        (false, false) => (NAV_W, PAD_X),
     };
-    let stacked = content_w < STACK_BELOW_W;
+    let content_w = sheet_w - nav_w - 2.0 * pad_x;
 
     let body = match page {
         SettingsPage::Index => index(t),
-        SettingsPage::Appearance => scrolling(
-            "settings-appearance",
-            small,
-            appearance(s, k, t, stacked),
-            t,
-        ),
+        SettingsPage::Appearance => {
+            let content = appearance(s, k, t, content_w);
+            scrolling("settings-appearance", pad_x, content, t)
+        }
         SettingsPage::Playback => {
-            scrolling("settings-playback", small, playback(s, k, t, stacked), t)
+            let content = playback(s, k, t, content_w);
+            scrolling("settings-playback", pad_x, content, t)
         }
         SettingsPage::BigView => {
-            scrolling("settings-big-view", small, big_view(s, k, t, stacked), t)
+            let content = big_view(s, k, t, content_w);
+            scrolling("settings-big-view", pad_x, content, t)
         }
-        SettingsPage::Covers => scrolling("settings-covers", small, covers(s, k, t, stacked), t),
-        SettingsPage::SavedCovers => saved_covers(s, t, small, stacked),
-        SettingsPage::About => scrolling("settings-about", small, about(s, t), t),
+        SettingsPage::Covers => scrolling("settings-covers", pad_x, covers(s, k, t, content_w), t),
+        SettingsPage::SavedCovers => saved_covers(s, t, small, stacks(content_w)),
+        SettingsPage::About => scrolling("settings-about", pad_x, about(s, t), t),
     };
     delete_all_popover(s, k, t, sheet_w, layer);
 
@@ -115,7 +123,7 @@ pub fn sheet(
             .w_full()
             .grow(1.0)
             .min_h(0.0)
-            .child(section_list(page, t))
+            .child(section_list(page, icons_only, t))
             .child(col().grow(1.0).min_w(0.0).h_full().min_h(0.0).child(body))
     };
     col()
@@ -188,8 +196,8 @@ fn section_title(page: SettingsPage) -> &'static str {
         .map_or("Settings", |(_, _, title, _)| title)
 }
 
-/// The list at the side of larger windows.
-fn section_list(page: SettingsPage, t: &Tokens) -> El {
+/// The list at the side of larger windows. With `icons_only`, the names are in tooltips.
+fn section_list(page: SettingsPage, icons_only: bool, t: &Tokens) -> El {
     // Saved covers belongs to Covers.
     let current = match page {
         SettingsPage::SavedCovers => SettingsPage::Covers,
@@ -197,9 +205,9 @@ fn section_list(page: SettingsPage, t: &Tokens) -> El {
     };
     let mut list = col()
         .key("settings-nav")
-        .w(NAV_W)
+        .w(if icons_only { NAV_ICONS_W } else { NAV_W })
         .h_full()
-        .px(10.0)
+        .px(if icons_only { 7.0 } else { 10.0 })
         .py(12.0)
         .gap(2.0)
         .border_sides([0.0, 1.0, 0.0, 0.0], t.line);
@@ -217,8 +225,11 @@ fn section_list(page: SettingsPage, t: &Tokens) -> El {
             .label(title)
             .cursor(Cursor::Pointer)
             .on_press(move |s: &mut State| s.show_settings_page(target))
-            .child(icon(image, 16.0).color(if active { t.accent_text } else { t.muted }))
-            .child(
+            .child(icon(image, 16.0).color(if active { t.accent_text } else { t.muted }));
+        item = if icons_only {
+            item.px(0.0).center().help(title)
+        } else {
+            item.child(
                 text(title)
                     .font(if active {
                         theme::BODY_SEMIBOLD
@@ -226,7 +237,8 @@ fn section_list(page: SettingsPage, t: &Tokens) -> El {
                         theme::BODY_MEDIUM
                     })
                     .color(if active { t.ink } else { t.muted }),
-            );
+            )
+        };
         item = if active {
             item.fill(t.selected)
         } else {
@@ -263,13 +275,13 @@ fn index(t: &Tokens) -> El {
     list
 }
 
-fn scrolling(key: &'static str, small: bool, content: El, t: &Tokens) -> El {
+fn scrolling(key: &'static str, pad_x: f32, content: El, t: &Tokens) -> El {
     col()
         .key(key)
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .px(if small { 18.0 } else { 22.0 })
+        .px(pad_x)
         .scroll(ScrollSpec::default())
         .child(content.pb(16.0))
         .scroll_bar_styled(theme::scroll_bar(t, 0.0))
@@ -329,17 +341,33 @@ fn button(
         .child(text(label).font(theme::BODY_MEDIUM).color(t.ink))
 }
 
-fn segments(control: SegmentedControl, stacked: bool) -> SegmentedControl {
-    if stacked {
-        control.width(None)
-    } else {
-        control.fit()
+/// Whether controls go under their text.
+fn stacks(content_w: f32) -> bool {
+    content_w < STACK_BELOW_W
+}
+
+/// As wide as its labels beside the text, and as wide as the page under it.
+fn segments(control: SegmentedControl, k: &Kit, content_w: f32) -> El {
+    if !stacks(content_w) {
+        return control.fit().build(k);
     }
+    // A width in points, because a control that fills its parent cuts its longer labels.
+    let control = control.width(Some(content_w));
+    if control.labels_fit(k) {
+        return control.build(k);
+    }
+    let mut tight = k.clone();
+    tight.metrics.segmented = Some(SegmentedMetrics {
+        padding_x: 8.0,
+        ..SegmentedMetrics::kit(k)
+    });
+    control.build(&tight)
 }
 
 // ---- Appearance ----------------------------------------------------------------------------
 
-fn appearance(s: &State, k: &Kit, t: &Tokens, stacked: bool) -> El {
+fn appearance(s: &State, k: &Kit, t: &Tokens, content_w: f32) -> El {
+    let stacked = stacks(content_w);
     let selected = Theme::ALL.iter().position(|th| *th == s.settings.theme);
     let control = SegmentedControl::new(&Theme::ALL.map(Theme::label), selected)
         .key("settings-theme")
@@ -366,14 +394,14 @@ fn appearance(s: &State, k: &Kit, t: &Tokens, stacked: bool) -> El {
         .child(setting(
             "Theme",
             description("System follows your desktop's light or dark setting.", t),
-            Some(segments(control, stacked).build(k)),
+            Some(segments(control, k, content_w)),
             stacked,
             t,
         ))
         .child(setting(
             "Adaptive colors",
             description("Wrenn takes its colors from the playing song's cover.", t),
-            Some(segments(adaptive_colors, stacked).build(k)),
+            Some(segments(adaptive_colors, k, content_w)),
             stacked,
             t,
         ))
@@ -381,7 +409,8 @@ fn appearance(s: &State, k: &Kit, t: &Tokens, stacked: bool) -> El {
 
 // ---- Playback ------------------------------------------------------------------------------
 
-fn playback(s: &State, k: &Kit, t: &Tokens, stacked: bool) -> El {
+fn playback(s: &State, k: &Kit, t: &Tokens, content_w: f32) -> El {
+    let stacked = stacks(content_w);
     let on = s.settings.song_volumes;
     let control = SegmentedControl::new(&["On", "Off"], Some(usize::from(!on)))
         .key("settings-song-volumes")
@@ -396,7 +425,7 @@ fn playback(s: &State, k: &Kit, t: &Tokens, stacked: bool) -> El {
              volume every time.",
             t,
         ),
-        Some(segments(control, stacked).build(k)),
+        Some(segments(control, k, content_w)),
         stacked,
         t,
     ));
@@ -506,12 +535,17 @@ pub fn big_view_control(
     })
 }
 
-fn big_view(s: &State, k: &Kit, t: &Tokens, stacked: bool) -> El {
+fn big_view(s: &State, k: &Kit, t: &Tokens, content_w: f32) -> El {
+    let stacked = stacks(content_w);
     let option = |title, words: &'static str, control| {
         setting(
             title,
             description(words, t),
-            Some(segments(big_view_control(s, control, "settings-"), stacked).build(k)),
+            Some(segments(
+                big_view_control(s, control, "settings-"),
+                k,
+                content_w,
+            )),
             stacked,
             t,
         )
@@ -553,7 +587,8 @@ fn big_view(s: &State, k: &Kit, t: &Tokens, stacked: bool) -> El {
 
 // ---- Covers --------------------------------------------------------------------------------
 
-fn covers(s: &State, k: &Kit, t: &Tokens, stacked: bool) -> El {
+fn covers(s: &State, k: &Kit, t: &Tokens, content_w: f32) -> El {
+    let stacked = stacks(content_w);
     let presets = PREVIOUS_COVER_DAY_PRESETS;
     let selected = if s.custom_days {
         Some(presets.len())
@@ -578,7 +613,7 @@ fn covers(s: &State, k: &Kit, t: &Tokens, stacked: bool) -> El {
                 tx.focus("custom-days", true);
             }
         });
-    let mut keep = col().gap(9.0).child(segments(control, stacked).build(k));
+    let mut keep = col().gap(9.0).child(segments(control, k, content_w));
     if stacked {
         keep = keep.w_full();
     }

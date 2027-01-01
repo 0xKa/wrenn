@@ -137,6 +137,8 @@ Current scenes in `SCENES`:
 | `settings-empty-library` | Settings without any songs (follows `--theme`) |
 | `narrow-settings-covers` | `settings-covers` in a narrow window (`900×600`) (follows `--theme`) |
 | `narrow-settings-saved` | `settings-saved` in a narrow window (`900×600`) (follows `--theme`) |
+| `narrow-settings-player` | `settings` in a narrow window with the player open (follows `--theme`) |
+| `narrow-settings-covers-player` | `settings-covers` in a narrow window with the player open (follows `--theme`); add `--size 680x520` for the section list with only icons |
 | `small-settings` | The section list as a page, in a small window (`420×620`) (follows `--theme`) |
 | `small-settings-playback` | Settings, on Playback, in a small window in the light theme |
 | `small-settings-big-view` | `settings-big-view` in a small window |

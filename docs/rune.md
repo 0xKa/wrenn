@@ -95,6 +95,11 @@ entry in the same commit.
   it overlapped the title. Enable `Kit::with_fill_fields(true)` on the `Kit` (as Wrenn does in
   `theme::build_kit`) or pass `.width(None)` per field, and wrap it in a shrinkable row.
   *Confirmed at `ebcbdc9`.*
+- **A `SegmentedControl` cuts its longer labels.** Its segments share the width equally, so "Accent only"
+  was cut while "Off" beside it had room to spare. Enable `Kit::segments_fit_labels` (as Wrenn does in
+  `theme::build_kit`) and pass a width in points, because the option does nothing with `.width(None)`.
+  `labels_fit(k)` tells whether the labels fit, but it is always true with `.width(None)`.
+  *Confirmed at `ebcbdc9`.*
 - **The kit `TextInput` clear button is always drawn**, even when the field is empty. Add it only
   when there is text. *Confirmed at `ebcbdc9`.*
 - **The kit `TextInput` clear button doesn't clear anything.** A click only calls `.on_action(..)`, so

@@ -240,11 +240,13 @@ content. While it is open, the gear is in the accent color on a tab-colored fill
 the switcher. The back button, `Esc`, the gear or any view closes it.
 
 - **Layout:** a header with a back button, a 150 px section list on the left, and the section's
-  settings on the right. In small windows the list is a page of its own.
+  settings on the right. In small windows the list is a page of its own. When the sheet leaves the
+  settings less than 265 px, the list shows only its icons (48 px), with the names in tooltips.
 - **Sections have an icon** before their name, in the accent color for the open one. On the About page,
   each line has an icon too, and its button is only an icon with a tooltip.
 - **A setting** is one row: its name, one sentence in muted ink, and its control at the right. Wide
-  controls go below the text when there's no room beside it. Rows are divided by hairlines.
+  controls go below the text when there's no room beside it. Rows are divided by hairlines. A choice's
+  label is never cut: each segment is as wide as its label needs.
 - **Changes apply at once.** There is no Save button. A typed number counts when the user is done
   typing, and an invalid one goes back to the last valid one.
 - **Appearance:** Theme, **System | Light | Dark**, and Adaptive colors, **Off | Accent only |

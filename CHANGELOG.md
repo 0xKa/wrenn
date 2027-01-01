@@ -18,6 +18,8 @@ and Removed. See docs/releasing.md.
 ### Fixed
 
 - The × in the search field clears the search again.
+- The choices in Settings are no longer cut off in narrow windows. In the narrowest ones, the list of
+  sections shows only its icons.
 
 ## 1.2.0 - 2027-01-01
 
