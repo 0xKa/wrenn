@@ -152,7 +152,8 @@ runs it with `--bin` pointing at the bundled binary. See docs/releasing.md.
 
 - `MediaControls::set_volume` is a no-op outside Unix/MPRIS (`MediaControls::supports_volume()`
   returns `false` on macOS/Windows).
-- Windows SMTC requires an `HWND` in `souvlaki::PlatformConfig::hwnd` (`None` today); when Windows
-  support begins, `wrenn-platform` will accept the native window handle from Rune at startup.
+- Windows SMTC requires an `HWND` in `souvlaki::PlatformConfig::hwnd`, and `souvlaki` panics without
+  one. Wrenn doesn't pass it yet, so `MediaControls::new` returns `Error::Unsupported` on Windows.
+  Rune's `WindowHandle::with_raw_handle` gives the handle. See `docs/windows.md`.
 - macOS Now Playing requires an app bundle or `NSApplication` run loop; `MediaControls::new` should
   be verified on macOS when macOS support begins.

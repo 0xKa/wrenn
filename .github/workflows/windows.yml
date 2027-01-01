@@ -1,0 +1,101 @@
+name: Windows
+
+# Builds and checks Wrenn on Windows, and uploads a folder people can try. See docs/windows.md.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # Without crt-static, wrenn.exe needs the Visual C++ runtime, which not every computer has.
+  RUSTFLAGS: -C target-feature=+crt-static -L native=${{ github.workspace }}/tmp/windows-libs
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  package:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # `wrenn --version` needs the tags.
+          fetch-depth: 0
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Cache the Windows libraries
+        uses: actions/cache@v6
+        with:
+          path: tmp/windows-libs
+          key: windows-libs-${{ hashFiles('scripts/windows-libs') }}
+
+      - name: Windows libraries
+        run: scripts/windows-libs
+
+      - name: Release build
+        run: cargo build --release --locked -p wrenn
+
+      - name: Package
+        run: |
+          scripts/package-windows tmp/Wrenn
+          tmp/Wrenn/wrenn.exe --version | tee tmp/version.txt
+          grep -q '^wrenn ' tmp/version.txt
+
+      - name: Upload the package
+        uses: actions/upload-artifact@v7
+        with:
+          name: wrenn-windows-x64
+          path: tmp/Wrenn/
+
+      - name: Open the window
+        shell: pwsh
+        run: scripts/windows-smoke.ps1 -App tmp/Wrenn/wrenn.exe -Out tmp/smoke
+
+      - name: Upload the screenshot
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-smoke
+          path: tmp/smoke/
+          if-no-files-found: ignore
+
+  check:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Cache the Windows libraries
+        uses: actions/cache@v6
+        with:
+          path: tmp/windows-libs
+          key: windows-libs-${{ hashFiles('scripts/windows-libs') }}
+
+      - name: Windows libraries
+        run: |
+          scripts/windows-libs
+          cygpath -w "$PWD/tmp/windows-libs" >> "$GITHUB_PATH"
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Tests
+        if: always()
+        run: cargo test --workspace --no-fail-fast

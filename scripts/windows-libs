@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# Downloads the libraries Wrenn needs on Windows into a folder, checks them, and makes the import
+# library the MSVC linker needs. Runs in Git Bash on Windows. See docs/windows.md.
+#
+#   scripts/windows-libs [DIR]   (default: tmp/windows-libs)
+set -euo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+# The LGPL build of libmpv, for 64-bit Intel and AMD processors. The project that builds it deletes
+# old builds after about a month, so a copy has to come from elsewhere after that.
+mpv_tag="2027-01-01-d24e7fb002"
+mpv_file="mpv-dev-lgpl-x86_64-20270101-git-d24e7fb002.7z"
+mpv_url="https://github.com/zhongfly/mpv-winbuild/releases/download/$mpv_tag/$mpv_file"
+mpv_sha256="58a6f4fb631abf597938e474f34cfc600cbe34547b3467ab92e974dd95a2f65c"
+
+# libmpv doesn't start without the Vulkan loader, which Windows gets from graphics drivers and some
+# computers don't have.
+vulkan_version="1.4.370.0"
+vulkan_url="https://sdk.lunarg.com/sdk/download/$vulkan_version/windows/vulkan-runtime-components.zip"
+vulkan_sha256="c6da9e9a9cd77302e93fa4d1c5e1bbe7587abad80108d5dbebebe0d9ee9dd82f"
+
+out="${1:-$root/tmp/windows-libs}"
+mkdir -p "$out"
+cd "$out"
+
+if [[ -f mpv.lib && -f libmpv-2.dll && -f vulkan-1.dll ]]; then
+  echo "Already in $out"
+  exit 0
+fi
+
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+
+fetch() { # url sha256 file
+  curl -sSfL --retry 3 -o "$3" "$1"
+  echo "$2  $3" | sha256sum -c -
+}
+
+fetch "$mpv_url" "$mpv_sha256" "$work/mpv.7z"
+fetch "$vulkan_url" "$vulkan_sha256" "$work/vulkan.zip"
+7z e -y -o"$work" "$work/mpv.7z" libmpv-2.dll "include/mpv/*.h" >/dev/null
+7z e -y -o"$work" "$work/vulkan.zip" "VulkanRT-X64-$vulkan_version-Components/x64/vulkan-1.dll" >/dev/null
+
+# The archive only has an import library for the GNU toolchain. Rust ships a linker that makes one
+# for MSVC from a list of names. The list is every function libmpv's headers declare.
+{
+  echo "LIBRARY libmpv-2.dll"
+  echo "EXPORTS"
+  grep -hoE '\bmpv_[a-z0-9_]+\(' "$work"/*.h | tr -d '(' | sort -u | while read -r name; do
+    if grep -aqF "$name" "$work/libmpv-2.dll"; then echo "$name"; fi
+  done
+} >"$work/mpv.def"
+lld="$(find "$(rustc --print sysroot)/lib/rustlib" -name 'rust-lld*' | head -n 1)"
+[[ -n "$lld" ]] || { echo "windows-libs: rust-lld isn't in the Rust toolchain" >&2; exit 1; }
+# Dashes, not slashes: Git Bash turns arguments that start with a slash into Windows paths.
+(cd "$work" && "$lld" -flavor link -lib -def:mpv.def -machine:x64 -out:mpv.lib)
+
+mv "$work/mpv.lib" "$work/libmpv-2.dll" "$work/vulkan-1.dll" .
+echo "Libraries are in $out"
