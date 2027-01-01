@@ -27,11 +27,11 @@ const REST: f64 = 4.0;
 const LEAVE: f64 = 0.2;
 
 /// The diameter of the arrow's circle.
-const CIRCLE: f32 = 42.0;
+const CIRCLE: f32 = 32.0;
 /// The ring around it when the fingers went far enough.
-const RING: f32 = 78.0;
+const RING: f32 = 56.0;
 /// The arrow's center, from the side of the window.
-const IN: f32 = 62.0;
+const IN: f32 = 44.0;
 
 #[derive(Debug, Default)]
 pub struct Swipe {
@@ -247,7 +247,7 @@ pub fn arrow(s: &State, height: f32, t: &Tokens) -> Option<El> {
                     .fill(fill)
                     .border(1.0, line)
                     .box_shadow(t.shadow_contact)
-                    .child(icon(image, 20.0).color(ink)),
+                    .child(icon(image, 16.0).color(ink)),
             ),
     )
 }

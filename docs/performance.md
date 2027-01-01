@@ -45,6 +45,9 @@ Build the release binary with Rune's headless tooling enabled:
 nice -n 19 cargo build --release -p wrenn --features tooling -j 4
 ```
 
+Without `--features tooling`, a release binary ignores `--snap` and the other flags and opens a real
+window.
+
 Then run headless workloads against the generated synthetic DBs:
 
 ```sh
@@ -141,8 +144,12 @@ The parts that are animated since 2027-01-01 (`library` scene with 10,000 demo s
 | Switch view twice, then pause (wave, figure, paper plane) | 1.3 ms / 2.5 ms | 0 of 252 |
 | Play two songs in a row (colors fade, pleats rise), 5 real songs | 0.5 ms / 0.7 ms | 0 of 318 |
 | Scroll with the playing strip | 3.1 ms / 4.7 ms | 0 of 150 |
+| Swipe back and forth with the arrow, drawn at 2x | 1.6 ms / 3.1 ms | 0 of 270 |
 
 At rest, none of them ask for frames.
+
+The debug build needs about 27 ms for each frame of that swipe, which is visibly jerky. Judge how
+smooth something is with a release build.
 
 Covers in the songs list (10,000 songs with cover files, release build, scrolling for 2.4 s). Without
 covers means the same library with its cover files missing:
