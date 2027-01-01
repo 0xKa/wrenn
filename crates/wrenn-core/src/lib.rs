@@ -6,6 +6,7 @@
 #![forbid(unsafe_code)]
 
 pub mod cover;
+pub mod cover_colors;
 pub mod duration;
 pub mod error;
 pub mod library;
@@ -24,6 +25,7 @@ pub use cover::{
     preview_cover_restoration, remove_embedded_cover, remove_track_cover, restore_cover,
     set_embedded_cover, set_track_cover,
 };
+pub use cover_colors::{CoverColors, HueChroma, cover_colors};
 pub use duration::format_duration;
 pub use error::{Error, Result};
 pub use library::Library;

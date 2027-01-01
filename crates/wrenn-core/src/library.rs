@@ -94,12 +94,23 @@ CREATE TABLE song_volumes (
 ) WITHOUT ROWID;
 "#;
 
+/// How loud a song is along the way. `mtime` is that of the file that was measured, so a changed file
+/// is measured again.
+const MIGRATION_V5: &str = r#"
+CREATE TABLE loudness (
+    track_id INTEGER PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE,
+    mtime INTEGER NOT NULL,
+    parts BLOB NOT NULL
+);
+"#;
+
 /// Ordered list of SQLite schema migrations. The 1-based index matches `PRAGMA user_version`.
 const MIGRATIONS: &[&str] = &[
     MIGRATION_V1,
     MIGRATION_V2,
     previous_covers::MIGRATION,
     MIGRATION_V4,
+    MIGRATION_V5,
 ];
 
 /// Persistent SQLite library holding tracks, albums, covers, playlists, and settings.
@@ -719,6 +730,28 @@ impl Library {
         Ok(())
     }
 
+    /// How loud each part of a song is, if its file was measured and hasn't changed since.
+    pub fn loudness(&self, track: TrackId) -> Result<Option<Vec<u8>>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT loudness.parts FROM loudness
+             JOIN tracks ON tracks.id = loudness.track_id AND tracks.mtime = loudness.mtime
+             WHERE loudness.track_id = ?1",
+        )?;
+        Ok(stmt
+            .query_row(params![track.0], |row| row.get(0))
+            .optional()?)
+    }
+
+    /// Remembers how loud each part of a song is. Does nothing if the song is gone.
+    pub fn set_loudness(&mut self, track: TrackId, parts: &[u8]) -> Result<()> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO loudness (track_id, mtime, parts)
+             SELECT id, mtime, ?2 FROM tracks WHERE id = ?1",
+            params![track.0, parts],
+        )?;
+        Ok(())
+    }
+
     /// Returns the configured list of music folders.
     pub fn music_folders(&self) -> Result<Vec<PathBuf>> {
         let Some(raw) = self.get_setting(MUSIC_FOLDERS_KEY)? else {
@@ -1247,7 +1280,7 @@ mod tests {
     #[test]
     fn opens_and_migrates_in_memory() {
         let lib = Library::open_in_memory().unwrap();
-        assert_eq!(lib.schema_version().unwrap(), 4);
+        assert_eq!(lib.schema_version().unwrap(), 5);
         assert!(lib.all_tracks().unwrap().is_empty());
         assert!(lib.albums().unwrap().is_empty());
         assert!(lib.artists().unwrap().is_empty());
@@ -1273,6 +1306,31 @@ mod tests {
             lib.song_volumes().unwrap(),
             HashMap::from([(quiet.to_owned(), 100)])
         );
+    }
+
+    #[test]
+    fn loudness_belongs_to_the_file_that_was_measured() {
+        let mut lib = Library::open_in_memory().unwrap();
+        let mut track = sample_track("/music/a.flac", "Paper Boats", "The Lanterns", "Harbor");
+        let id = lib.upsert_tracks(&[track.clone()]).unwrap()[0];
+        assert_eq!(lib.loudness(id).unwrap(), None);
+        lib.set_loudness(id, &[1, 2]).unwrap();
+        lib.set_loudness(id, &[7, 255]).unwrap();
+        assert_eq!(lib.loudness(id).unwrap(), Some(vec![7, 255]));
+
+        track.mtime += 1;
+        lib.upsert_tracks(&[track]).unwrap();
+        assert_eq!(lib.loudness(id).unwrap(), None, "the file changed");
+
+        lib.set_loudness(id, &[3]).unwrap();
+        lib.conn.execute("DELETE FROM tracks", []).unwrap();
+        assert_eq!(lib.loudness(id).unwrap(), None);
+        lib.set_loudness(id, &[3]).unwrap();
+        let rows: u32 = lib
+            .conn
+            .query_row("SELECT COUNT(*) FROM loudness", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(rows, 0, "nothing is kept for a song that is gone");
     }
 
     #[test]
@@ -1305,7 +1363,7 @@ mod tests {
         }
 
         let mut lib = Library::open(&db_path).unwrap();
-        assert_eq!(lib.schema_version().unwrap(), 4);
+        assert_eq!(lib.schema_version().unwrap(), 5);
         let tracks = lib.all_tracks().unwrap();
         assert_eq!(tracks.len(), 1);
         assert_eq!(tracks[0].tag_title, "Paper Boats");
@@ -1335,7 +1393,7 @@ mod tests {
             err,
             Error::UnsupportedSchemaVersion {
                 found: 999,
-                supported: 4
+                supported: 5
             }
         ));
     }

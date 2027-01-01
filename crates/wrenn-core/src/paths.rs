@@ -4,6 +4,8 @@ use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
+use crate::model::CoverId;
+
 /// Resolved on-disk paths for Wrenn's SQLite database, cover thumbnail cache and replaced covers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DataPaths {
@@ -44,6 +46,17 @@ impl DataPaths {
             covers_dir: cache_home.join("wrenn").join("covers"),
             previous_covers_dir: data_home.join("wrenn").join("previous-covers"),
         }
+    }
+
+    /// Where the thumbnail of a cover is.
+    pub fn cover_path(&self, cover: &CoverId) -> PathBuf {
+        self.covers_dir.join(format!("{}.jpg", cover.as_str()))
+    }
+
+    /// Where a song is decoded to while its loudness is measured. It lives beside the thumbnails, and
+    /// always has the same name, so a file left behind by a crash is overwritten.
+    pub fn loudness_scratch(&self) -> PathBuf {
+        self.covers_dir.with_file_name("loudness.pcm")
     }
 
     /// Resolves data paths from CLI arguments, falling back to XDG defaults when `--data-dir`
