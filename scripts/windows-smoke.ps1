@@ -46,7 +46,8 @@ try {
     Wait-Until 'the window' {
         if ($wrenn.HasExited) { throw "Wrenn closed by itself with exit code $($wrenn.ExitCode)" }
         $wrenn.Refresh()
-        $wrenn.MainWindowHandle -ne 0
+        # While Wrenn starts, Windows can report Rune's helper window as the main one.
+        $wrenn.MainWindowTitle -eq 'Wrenn'
     }
     Wait-Until 'the control socket' {
         & $command "--data-dir=$data" status --json 2>$null | Out-Null
@@ -77,7 +78,8 @@ try {
     $graphics.CopyFromScreen($screen.Location, [Drawing.Point]::Empty, $screen.Size)
     $image.Save((Join-Path $Out 'window.png'))
 
-    $null = $wrenn.CloseMainWindow()
+    $wrenn.Refresh()
+    if (-not $wrenn.CloseMainWindow()) { throw 'Wrenn has no window to close' }
     if (-not $wrenn.WaitForExit(10000)) { throw 'Wrenn did not close' }
     if ($wrenn.ExitCode -ne 0) { throw "Wrenn closed with exit code $($wrenn.ExitCode)" }
 }
