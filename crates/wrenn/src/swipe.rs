@@ -31,7 +31,7 @@ const CIRCLE: f32 = 32.0;
 /// The ring around it when the fingers went far enough.
 const RING: f32 = 56.0;
 /// The arrow's center, from the side of the window.
-const IN: f32 = 44.0;
+const IN: f32 = 100.0;
 
 #[derive(Debug, Default)]
 pub struct Swipe {
