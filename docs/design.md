@@ -67,7 +67,9 @@ Every panel is a sheet of paper resting on a desk. At the default 1280×800 wind
 - **Going back:** the back button of an artist, a playlist or Settings returns to the page that was open
   before, scrolled to where it was. Every view, artist, playlist and section of Settings is a page, and
   so is *Up next* in small windows. A search, a menu or the big view isn't. Deleted playlists are
-  skipped.
+  skipped. The side buttons of the mouse, `Alt+Left` and `Alt+Right`, and the back and forward keys of a
+  keyboard do the same, and forward undoes a step back. There is no forward button. In the big view, back
+  closes it. Under a dialog they do nothing.
 - **An empty library** only has the two buttons, at the top right. The wren is on the card in the middle.
 - **Now-playing sheet:** top right, with the big cover, title, artist, seek bar, transport
   controls, and a compact volume bar (mute toggle, slider, and mono percentage) below a hairline

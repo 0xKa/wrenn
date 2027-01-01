@@ -163,7 +163,7 @@ fn header(s: &State, page: SettingsPage, t: &Tokens, small: bool, buttons: Optio
                 .center()
                 .role("button")
                 .label("Back")
-                .help("Back")
+                .help("Back (Alt+Left)")
                 .cursor(Cursor::Pointer)
                 .on_press(|s: &mut State, tx: &mut Tx| {
                     if !s.go(Step::Back, tx) {

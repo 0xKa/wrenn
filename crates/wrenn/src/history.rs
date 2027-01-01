@@ -42,7 +42,6 @@ struct Visit {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {
     Back,
-    #[allow(dead_code)] // Only tests go forward so far.
     Forward,
 }
 
@@ -111,6 +110,18 @@ impl State {
             },
             tx,
         );
+    }
+
+    /// What the back and forward buttons of a mouse, and the keys for them, do.
+    pub fn navigate(&mut self, step: Step, tx: &mut Tx) {
+        if self.cover_dialog.is_some() || self.rename_dialog.is_some() {
+            return;
+        }
+        if !self.focus.open {
+            self.go(step, tx);
+        } else if step == Step::Back {
+            self.close_focus(tx);
+        }
     }
 
     /// Goes to the previous or next page. Returns whether there was one.

@@ -6,6 +6,11 @@ and Removed. See docs/releasing.md.
 
 ## Unreleased
 
+### Added
+
+- Go back and forward between the pages you opened with the side buttons of the mouse, `Alt+Left` and
+  `Alt+Right`, or the back and forward keys of the keyboard. In the big view, back closes it.
+
 ### Changed
 
 - The strip at the top of the window is gone. Search is now the first line of the list it searches,

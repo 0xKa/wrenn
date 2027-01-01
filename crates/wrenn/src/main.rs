@@ -22,12 +22,15 @@ mod worker;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use rune::{App, AppSpec, ImageCache, Key, KeyEvent, PointerPress, TextEdit, Tx, WindowGeometry};
+use rune::{
+    App, AppSpec, ImageCache, Key, KeyEvent, Mods, PointerPress, TextEdit, Tx, WindowGeometry,
+};
 use wrenn_core::{
     CoverColors, CoverId, CoverRestoration, CoverSource, HueChroma, PlaylistId, PreviousCover,
     PreviousCoverId, PreviousCovers, Repeat, SongRename, unix_now,
 };
 
+use history::Step;
 use paths::{DataPaths, parse_data_dir_arg, parse_launch_paths};
 use settings::{AdaptiveColors, IdleControls, Theme};
 use state::{
@@ -540,6 +543,10 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         return true;
     }
+    if let Some(step) = history_key(ev) {
+        s.navigate(step, tx);
+        return true;
+    }
     if ev.key == Key::Function(11) {
         s.toggle_focus_full_screen(tx);
         return true;
@@ -598,6 +605,17 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             true
         }
         _ => false,
+    }
+}
+
+/// `Alt` with an arrow, or the keys that some keyboards have for it.
+fn history_key(ev: &KeyEvent) -> Option<Step> {
+    match ev.key {
+        Key::BrowserBack => Some(Step::Back),
+        Key::BrowserForward => Some(Step::Forward),
+        Key::Left if ev.mods == Mods::ALT => Some(Step::Back),
+        Key::Right if ev.mods == Mods::ALT => Some(Step::Forward),
+        _ => None,
     }
 }
 
@@ -1272,12 +1290,11 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
-    use rune::{Env, FileDialogKind, Key, KeyEvent, Phase, Runtime, SaveFileChoice};
+    use rune::{Env, FileDialogKind, Key, KeyEvent, Phase, PointerButton, Runtime, SaveFileChoice};
     use wrenn_audio::{Player, PlayerEvent};
     use wrenn_core::{Library, TrackId, scan};
 
     use super::*;
-    use crate::history::Step;
     use state::{AppIntent, PlayerCommand};
 
     fn headless_rt(state: State) -> Runtime<State> {
@@ -5291,6 +5308,65 @@ mod tests {
         assert!(rt.scroll_offset_f64(list).unwrap().1 > 10.0);
         update(&mut rt, |s| s.set_view(artist(&other)));
         assert!(rt.scroll_offset_f64(list).unwrap().1 < 1.0);
+    }
+
+    /// Goes back or forward with the mouse, `Alt` and an arrow, or the keys made for it.
+    fn step_by(rt: &mut Runtime<State>, way: &str, step: Step) {
+        let back = step == Step::Back;
+        match way {
+            "mouse" => {
+                let button = if back {
+                    PointerButton::Back
+                } else {
+                    PointerButton::Forward
+                };
+                rt.button_down(300.0, 400.0, button);
+                rt.button_up(300.0, 400.0, button);
+            }
+            "alt" => {
+                let mut ev = key(if back { Key::Left } else { Key::Right });
+                ev.mods = Mods::ALT;
+                rt.key(ev);
+            }
+            _ => rt.key(key(if back {
+                Key::BrowserBack
+            } else {
+                Key::BrowserForward
+            })),
+        }
+        rt.frame(0.1);
+        rt.settle_all();
+    }
+
+    #[test]
+    fn mouse_buttons_and_keys_go_back_and_forward() {
+        for way in ["mouse", "alt", "keys"] {
+            let mut rt = history_rt((1280.0, 800.0));
+            update(&mut rt, |s| s.set_view(artist(LANTERNS)));
+            step_by(&mut rt, way, Step::Back);
+            assert_eq!(rt.state.view, View::Songs, "{way}");
+            // Also while typing, as in a browser.
+            click(&mut rt, "search");
+            step_by(&mut rt, way, Step::Forward);
+            assert_eq!(rt.state.view, artist(LANTERNS), "{way}");
+
+            // In the big view, back only closes it.
+            let song = rt.state.tracks[0].id;
+            update(&mut rt, |s| s.play_from_visible(song));
+            click(&mut rt, "np-cover");
+            assert!(rt.state.focus.open, "{way}");
+            step_by(&mut rt, way, Step::Forward);
+            assert!(rt.state.focus.open, "{way}");
+            step_by(&mut rt, way, Step::Back);
+            assert!(!rt.state.focus.open, "{way}");
+            assert_eq!(rt.state.view, artist(LANTERNS), "{way}");
+
+            // A dialog keeps its page.
+            update(&mut rt, |s| s.open_rename_song(song, &mut Tx::default()));
+            step_by(&mut rt, way, Step::Back);
+            assert!(rt.state.rename_dialog.is_some(), "{way}");
+            assert_eq!(rt.state.view, artist(LANTERNS), "{way}");
+        }
     }
 
     #[test]

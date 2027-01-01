@@ -172,7 +172,7 @@ pub fn back_button(key: &'static str, fallback: View, t: &Tokens) -> El {
         .center()
         .role("button")
         .label("Back")
-        .help("Back")
+        .help("Back (Alt+Left)")
         .cursor(Cursor::Pointer)
         .on_press(move |s: &mut State, tx: &mut Tx| {
             if !s.go(Step::Back, tx) {

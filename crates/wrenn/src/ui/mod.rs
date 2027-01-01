@@ -21,9 +21,10 @@ pub mod tracks;
 
 use std::path::PathBuf;
 
-use rune::{Cursor, Curve, Cx, Easing, El, Transition, Tx, col, el, row, text};
+use rune::{Cursor, Curve, Cx, Easing, El, PointerButton, Transition, Tx, col, el, row, text};
 use rune_kit::{Toast, ToastRegion};
 
+use crate::history::Step;
 use crate::state::State;
 use crate::theme;
 
@@ -281,9 +282,19 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
 
     // Pitfall: attach `on_drop_files` to the outer element returned by `rune_kit::root`, not the
     // inner `body`, so coordinate-less drops (`at = None`) still reach the handler via `app_root`.
-    rune_kit::root(body, layer).on_drop_files(|s: &mut State, paths: &[PathBuf], _tx: &mut Tx| {
-        s.handle_dropped_paths(paths);
-    })
+    rune_kit::root(body, layer)
+        .on_drop_files(|s: &mut State, paths: &[PathBuf], _tx: &mut Tx| {
+            s.handle_dropped_paths(paths);
+        })
+        .on_button(|s: &mut State, button, tx: &mut Tx| {
+            let step = match button {
+                PointerButton::Back => Step::Back,
+                PointerButton::Forward => Step::Forward,
+                _ => return false,
+            };
+            s.navigate(step, tx);
+            true
+        })
 }
 
 /// A message with an "Undo" button beside it. A long message is cut off, so the buttons always fit.
