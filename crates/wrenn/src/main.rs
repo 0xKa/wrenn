@@ -2,6 +2,7 @@
 
 mod control;
 mod demo;
+mod focus;
 mod icons;
 mod motion;
 mod paths;
@@ -58,6 +59,16 @@ pub const SCENES: &[Scene] = &[
     ("narrow-cover-colors", scene_cover_colors),
     ("small-cover-colors", scene_cover_colors),
     ("small-cover-colors-light", scene_cover_colors_light),
+    ("focus", scene_focus),
+    ("focus-light", scene_focus_light),
+    ("focus-quiet", scene_focus_quiet),
+    ("focus-fan", scene_focus_fan),
+    ("focus-fan-light", scene_focus_fan_light),
+    ("narrow-focus", scene_focus),
+    ("small-focus", scene_focus),
+    ("small-focus-light", scene_focus_light),
+    ("small-focus-quiet", scene_focus_quiet),
+    ("small-focus-fan", scene_focus_fan),
     ("not-measured", scene_not_measured),
     ("search", scene_search),
     ("artists", scene_artists),
@@ -510,6 +521,27 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         return true;
     }
+    if ev.key == Key::Function(11) {
+        s.toggle_focus_full_screen(tx);
+        return true;
+    }
+    if s.focus.open {
+        s.stir_focus();
+        let menu_open = s.cover_menu.is_some();
+        return match &ev.key {
+            Key::Escape if !menu_open => {
+                s.close_focus(tx);
+                true
+            }
+            Key::Text(t) if t == " " && !ev.mods.cmd => {
+                s.toggle_play();
+                true
+            }
+            // What these are for is hidden.
+            Key::Command('f' | 'e') => true,
+            _ => false,
+        };
+    }
     let typing = tx.text_focused();
     match &ev.key {
         Key::Escape
@@ -709,6 +741,43 @@ fn scene_menu(s: &mut State) {
         s.menu_track = Some(tid);
         s.menu = Some(PointerPress { x: 420.0, y: 274.0 });
     }
+}
+
+/// The big view, with songs before and after the playing one.
+fn setup_focus(s: &mut State, dark: bool) {
+    setup_showcase_playback(s);
+    s.dark_override = Some(dark);
+    let songs = s.tracks[..8].iter().map(|tr| tr.id).collect();
+    s.replace_queue(songs, 3);
+    if let Some(id) = s.current_track {
+        s.art.set_loudness(id, Some(demo::loudness()));
+    }
+    s.position_ms = 86_000;
+    s.pending.clear();
+    s.focus.show_at_once();
+}
+
+fn scene_focus(s: &mut State) {
+    setup_focus(s, true);
+}
+
+fn scene_focus_light(s: &mut State) {
+    setup_focus(s, false);
+}
+
+fn scene_focus_quiet(s: &mut State) {
+    setup_focus(s, true);
+    s.focus.quiet = true;
+}
+
+fn scene_focus_fan(s: &mut State) {
+    setup_focus(s, true);
+    s.focus.fanned = true;
+}
+
+fn scene_focus_fan_light(s: &mut State) {
+    setup_focus(s, false);
+    s.focus.fanned = true;
 }
 
 fn scene_empty(s: &mut State) {
@@ -5997,5 +6066,322 @@ mod tests {
         s.tracks[songs[2]].cover = Some(CoverId("abc".to_owned()));
         assert_eq!(shown(&s), Some(s.tracks[songs[2]].id));
         assert!(s.cover_song_of_artist("Nobody").is_none());
+    }
+
+    /// A song in the middle of a queue of eight, in a window of this size.
+    fn playing_in_queue(size: (f32, f32)) -> Runtime<State> {
+        let mut s = State::demo();
+        setup_showcase_playback(&mut s);
+        let songs = s.tracks[..8].iter().map(|tr| tr.id).collect();
+        s.replace_queue(songs, 3);
+        let env = Env {
+            system_dark: true,
+            scale: 1.0,
+        };
+        let mut rt = App::new(app_spec())
+            .with_state(s)
+            .on_key_capture(on_key)
+            .headless_runtime(size, env);
+        rt.frame(0.1);
+        rt.settle_all();
+        rt
+    }
+
+    fn press(rt: &mut Runtime<State>, k: Key) {
+        rt.key(key(k));
+        rt.frame(0.016);
+    }
+
+    #[test]
+    fn the_cover_opens_the_big_view_and_closes_it() {
+        for size in [(1280.0, 800.0), (420.0, 620.0)] {
+            let mut rt = playing_in_queue(size);
+            let home = rt.find("np-cover").unwrap();
+            rt.click("np-cover");
+            rt.frame(0.016);
+            assert!(rt.state.focus.open && moving(&rt), "{size:?}");
+            let frames = frames_until_still(&mut rt);
+            assert!((20..60).contains(&frames), "{frames} frames");
+            assert!(rt.state.focus.covers_window());
+            let (x, y) = rt.find("focus-cover").unwrap();
+            assert!((x - size.0 / 2.0).abs() < 1.0, "{x} is not the middle");
+            assert!(y < size.1 / 2.0);
+            for control in ["np-play", "np-seek", "np-volume"] {
+                let path = format!("focus-controls/{control}");
+                let found = rt.find(&path).or_else(|| rt.find(control));
+                assert!(found.is_some_and(|(_, y)| y < size.1), "{control}");
+            }
+
+            rt.click("focus-cover");
+            rt.frame(0.016);
+            assert!(!rt.state.focus.open);
+            frames_until_still(&mut rt);
+            rt.settle_all();
+            assert!(!rt.state.focus.is_visible());
+            assert!(rt.find("focus-cover").is_none());
+            assert_eq!(rt.find("np-cover"), Some(home));
+        }
+    }
+
+    #[test]
+    fn the_cover_of_the_tucked_strip_still_expands_it() {
+        let mut rt = playing_in_queue((900.0, 600.0));
+        rt.click("np-cover");
+        rt.frame(0.016);
+        assert!(rt.state.narrow_rail_expanded);
+        assert!(!rt.state.focus.open);
+        rt.settle_all();
+        rt.click("np-cover");
+        rt.frame(0.016);
+        assert!(rt.state.focus.open);
+    }
+
+    #[test]
+    fn keys_work_in_the_big_view_and_escape_closes_it() {
+        let mut rt = playing_in_queue((1280.0, 800.0));
+        rt.click("np-cover");
+        rt.frame(0.016);
+        frames_until_still(&mut rt);
+        let playing = rt.state.playing;
+        press(&mut rt, Key::Text(" ".to_owned()));
+        assert_eq!(rt.state.playing, !playing);
+        press(&mut rt, Key::Command('f'));
+        assert!(rt.state.focus.open);
+
+        // Escape closes the cover's menu first.
+        let (x, y) = rt.find("focus-cover").unwrap();
+        rt.secondary_down(x, y);
+        rt.secondary_up(x, y);
+        rt.frame(0.1);
+        assert!(rt.state.cover_menu.is_some());
+        rt.settle_all();
+        press(&mut rt, Key::Escape);
+        assert!(rt.state.cover_menu.is_none() && rt.state.focus.open);
+        press(&mut rt, Key::Escape);
+        assert!(!rt.state.focus.open);
+    }
+
+    #[test]
+    fn an_image_can_be_dropped_on_the_big_cover() {
+        let mut rt = playing_in_queue((1280.0, 800.0));
+        rt.click("np-cover");
+        rt.frame(0.016);
+        frames_until_still(&mut rt);
+        rt.drop_files(vec![wide_image()], rt.find("focus-cover"));
+        for _ in 0..3 {
+            rt.frame(0.02);
+        }
+        let dialog = rt.state.cover_dialog.as_ref().map(CoverDialog::track_id);
+        assert_eq!(dialog, rt.state.current_track);
+    }
+
+    #[test]
+    fn full_screen_ends_where_it_started() {
+        let window = (1280.0, 800.0);
+        // What the desktop does with a request to go full screen or come back.
+        let answer = |rt: &mut Runtime<State>, full| {
+            rt.set_full_screen(full);
+            rt.invalidate();
+            rt.frame(0.016);
+            rt.frame(0.016);
+        };
+
+        // From the list, F11 opens the big view too, and closes it again.
+        let mut rt = playing_in_queue(window);
+        press(&mut rt, Key::Function(11));
+        assert!(rt.state.focus.open);
+        answer(&mut rt, true);
+        press(&mut rt, Key::Function(11));
+        assert!(rt.state.focus.open, "it waits for the window");
+        answer(&mut rt, false);
+        assert!(!rt.state.focus.open);
+
+        // From the big view, F11 only switches the screen, and Escape closes everything.
+        let mut rt = playing_in_queue(window);
+        rt.click("np-cover");
+        rt.frame(0.016);
+        press(&mut rt, Key::Function(11));
+        answer(&mut rt, true);
+        press(&mut rt, Key::Function(11));
+        answer(&mut rt, false);
+        assert!(rt.state.focus.open);
+        frames_until_still(&mut rt);
+        rt.click("focus-full-screen");
+        answer(&mut rt, true);
+        // The sheets keep the size they come back to.
+        assert_eq!(rt.state.focus.desk_size((1920.0, 1080.0)), window);
+        press(&mut rt, Key::Escape);
+        assert!(rt.state.focus.open);
+        answer(&mut rt, false);
+        assert!(!rt.state.focus.open);
+
+        // A desktop that never answers can't keep it open.
+        let mut rt = playing_in_queue(window);
+        press(&mut rt, Key::Function(11));
+        answer(&mut rt, true);
+        press(&mut rt, Key::Escape);
+        rt.frame(1.0);
+        rt.frame(0.016);
+        assert!(!rt.state.focus.open);
+    }
+
+    #[test]
+    fn the_controls_fade_while_the_pointer_rests() {
+        let mut rt = playing_in_queue((1280.0, 800.0));
+        rt.state.playing = true;
+        rt.click("np-cover");
+        rt.frame(0.016);
+        frames_until_still(&mut rt);
+        rt.pointer_move(600.0, 300.0);
+        rt.frame(0.016);
+        let wait = |rt: &mut Runtime<State>, seconds: f64| {
+            for _ in 0..(seconds / 0.05) as usize {
+                rt.frame(0.05);
+            }
+        };
+        wait(&mut rt, 2.5);
+        assert!(!rt.state.focus.quiet);
+        wait(&mut rt, 1.6);
+        assert!(rt.state.focus.quiet);
+        assert_eq!(rt.state.focus.hush(), 1.0);
+
+        // A button that can't be seen can't be clicked either: the first move only shows them.
+        rt.pointer_move(620.0, 320.0);
+        rt.frame(0.016);
+        assert!(!rt.state.focus.quiet);
+        wait(&mut rt, 0.5);
+        assert_eq!(rt.state.focus.hush(), 0.0);
+
+        // They stay while the song is paused, and while the covers are fanned out.
+        rt.state.playing = false;
+        wait(&mut rt, 4.0);
+        assert!(!rt.state.focus.quiet);
+        rt.state.playing = true;
+        rt.click("focus-fan");
+        wait(&mut rt, 4.0);
+        assert!(rt.state.focus.fanned && !rt.state.focus.quiet);
+    }
+
+    #[test]
+    fn a_cover_of_the_fan_plays_its_song() {
+        let mut rt = playing_in_queue((1280.0, 800.0));
+        let queue = rt.state.queue.items().to_vec();
+        rt.click("np-cover");
+        rt.frame(0.016);
+        frames_until_still(&mut rt);
+
+        // On the pile, a click on the covers under the playing one spreads them out.
+        rt.click("focus-fan");
+        rt.frame(0.016);
+        frames_until_still(&mut rt);
+        assert!(rt.state.focus.fanned);
+        let middle = rt.find("focus-cover").unwrap().0;
+        assert!(rt.find("focus-cover-2").unwrap().0 < middle);
+        assert!(rt.find("focus-cover-4").unwrap().0 > middle);
+
+        rt.click("focus-cover-5");
+        rt.frame(0.016);
+        assert_eq!(rt.state.current_track, Some(queue[5]));
+        assert_eq!(rt.state.queue.items(), queue, "the queue stays as it was");
+        frames_until_still(&mut rt);
+        assert_eq!(rt.find("focus-cover").unwrap().0, middle);
+        assert!(rt.find("focus-cover-4").unwrap().0 < middle);
+    }
+
+    #[test]
+    fn the_big_view_opens_at_once_with_reduced_motion() {
+        let mut rt = playing_in_queue((1280.0, 800.0));
+        rt.set_system_reduced_motion(true);
+        rt.invalidate();
+        rt.frame(0.016);
+        rt.frame(0.016);
+        rt.click("np-cover");
+        rt.frame(0.016);
+        assert!(rt.state.focus.covers_window() && !moving(&rt));
+    }
+
+    #[test]
+    fn the_list_is_where_it_was_after_the_big_view() {
+        let mut rt = playing_in_queue((1280.0, 420.0));
+        rt.set_wheel_glide(false);
+        rt.wheel(400.0, 300.0, -99.0);
+        rt.frame(0.016);
+        rt.settle_all();
+        let row = rt.state.track_keys[5].clone();
+        let before = rt.find(&row).unwrap();
+        rt.click("np-cover");
+        rt.frame(0.016);
+        frames_until_still(&mut rt);
+        rt.frame(0.016);
+        press(&mut rt, Key::Escape);
+        frames_until_still(&mut rt);
+        rt.settle_all();
+        assert_eq!(rt.find(&row), Some(before));
+    }
+
+    #[test]
+    fn the_title_finds_the_playing_song() {
+        for size in [(1280.0, 420.0), (420.0, 620.0)] {
+            let mut rt = playing_in_queue(size);
+            let last = rt.state.visible_tracks[rt.state.visible_tracks.len() - 1];
+            let (id, row) = (rt.state.tracks[last].id, rt.state.track_keys[last].clone());
+            rt.state.replace_queue(vec![id], 0);
+            rt.state.search.text = "zzzz".to_owned();
+            rt.state.recompute();
+            rt.invalidate();
+            rt.frame(0.1);
+            rt.settle_all();
+            assert!(rt.find(&row).is_none());
+            rt.click("np-title");
+            rt.frame(0.016);
+            rt.settle_all();
+            rt.frame(0.016);
+            assert!(rt.state.search.text.is_empty(), "the search hid it");
+            assert!(rt.find(&row).is_some(), "{size:?}");
+        }
+    }
+
+    #[test]
+    fn the_title_finds_the_song_in_the_open_playlist() {
+        let mut s = State::demo();
+        scene_playlist(&mut s);
+        let entries = &s.playlist_entries[&PlaylistId(1)];
+        let id = entries.last().unwrap().track_id.unwrap();
+        let first = entries.iter().position(|e| e.track_id == Some(id)).unwrap();
+        let uid = s.playlist_entry_uids[&PlaylistId(1)][first].clone();
+        s.replace_queue(vec![id], 0);
+        let mut rt = headless_rt(s);
+        rt.settle_all();
+        rt.click("np-title");
+        rt.frame(0.016);
+        rt.settle_all();
+        assert_eq!(rt.state.view, View::Playlist(PlaylistId(1)));
+        assert!(rt.find(&format!("playlist-entries-item-{uid}")).is_some());
+    }
+
+    #[test]
+    fn the_big_view_shows_the_picture_in_the_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let music = tmp.path().join("music");
+        fs::create_dir_all(&music).unwrap();
+        fs::copy(wide_image(), music.join("cover.jpg")).unwrap();
+        let songs = [cover_song("song.flac")];
+        let (mut rt, _) = cover_rt(tmp.path(), &songs, AudioBackendMode::Disabled, false);
+        let song = rt.state.tracks[0].clone();
+        let cover = song.cover.expect("cover.jpg is its cover");
+        rt.state.replace_queue(vec![song.id], 0);
+        rt.frame(0.1);
+        rt.settle_all();
+        rt.click("np-cover");
+        let shown = cover.clone();
+        wait_until(&mut rt, Duration::from_secs(5), move |s| {
+            s.focus.picture(&shown).is_some()
+        });
+
+        // It is large, so it isn't kept longer than needed.
+        rt.key(key(Key::Escape));
+        wait_until(&mut rt, Duration::from_secs(5), |s| !s.focus.is_visible());
+        rt.frame(0.016);
+        assert!(rt.state.focus.picture(&cover).is_none());
     }
 }

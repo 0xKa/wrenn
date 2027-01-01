@@ -16,6 +16,11 @@ and Removed. See docs/releasing.md.
   in the background, and the bar is a plain line until then.
 - The covers of the next three songs lie under the big cover.
 - Every song in Songs, on artist pages and in playlists has its cover beside its title.
+- Click the big cover to clear the window and see it as large as it gets, in the quality of the picture
+  in the file. Click it again or press `Esc` to go back. `F11` or the button in the corner makes it
+  fill the whole screen. While the pointer rests, the controls fade.
+- In this big view, spread out the covers of the songs before and after, and click one to play it.
+- Click the title of the song that is playing to find it in the list.
 
 ### Changed
 

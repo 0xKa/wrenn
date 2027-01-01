@@ -21,7 +21,7 @@ use wrenn_core::{
     delete_expired_previous_covers, delete_previous_cover, ensure_previous_cover_thumbnails,
     export_playlist_file, file_title, fold_for_search, format_duration, import_playlist_file,
     preview_cover_removal, preview_cover_restoration, remove_track_cover, rename_song,
-    restore_cover, scan_cancellable, set_track_cover, undo_song_rename, unix_now,
+    restore_cover, scan_cancellable, set_track_cover, song_picture, undo_song_rename, unix_now,
 };
 use wrenn_platform::{Config as MediaControlsConfig, ControlEvent, MediaControls};
 
@@ -283,6 +283,13 @@ pub enum BgEvent {
         cover: CoverId,
         colors: Option<CoverColors>,
     },
+    /// A song's cover at its full size, or `side` pixels if that is smaller. `None` if it can't be
+    /// read.
+    Picture {
+        cover: CoverId,
+        side: u32,
+        picture: Option<(u32, u32, Vec<u8>)>,
+    },
     /// How loud each part of a song is. `None` if it couldn't be measured.
     Loudness {
         track: TrackId,
@@ -474,6 +481,17 @@ impl BackendHandles {
         self.spawn_cover_task(move || BgEvent::CoverColors {
             colors: cover_colors(&path),
             cover,
+        });
+    }
+
+    /// Reads the cover of the song at `path` for the big view, no larger than `side` pixels.
+    pub fn read_picture(&self, cover: CoverId, path: PathBuf, side: u32) {
+        self.spawn_cover_task(move || BgEvent::Picture {
+            picture: song_picture(&path)
+                .ok()
+                .map(|source| source.picture_rgba(side)),
+            cover,
+            side,
         });
     }
 

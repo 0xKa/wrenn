@@ -41,6 +41,13 @@ pub const WORDMARK_SM: TextStyle = TextStyle::new(14.5, 700.0).tracking(-0.29);
 pub const NP_TITLE: TextStyle = TextStyle::new(19.0, 700.0).tracking(-0.38).lh(22.8);
 pub const NP_TITLE_NARROW: TextStyle = TextStyle::new(16.0, 700.0).tracking(-0.32).lh(19.2);
 pub const NP_TITLE_SMALL: TextStyle = TextStyle::new(17.0, 700.0).tracking(-0.34).lh(20.4);
+/// The title and the artist in the big view, and both in small and in large windows.
+pub const FOCUS_TITLE: TextStyle = TextStyle::new(25.0, 700.0).tracking(-0.5).lh(30.0);
+pub const FOCUS_ARTIST: TextStyle = TextStyle::new(15.0, 400.0).lh(20.0);
+pub const FOCUS_TITLE_SMALL: TextStyle = TextStyle::new(20.0, 700.0).tracking(-0.4).lh(24.0);
+pub const FOCUS_ARTIST_SMALL: TextStyle = TextStyle::new(13.0, 400.0).lh(17.0);
+pub const FOCUS_TITLE_LARGE: TextStyle = TextStyle::new(34.0, 700.0).tracking(-0.7).lh(40.0);
+pub const FOCUS_ARTIST_LARGE: TextStyle = TextStyle::new(19.0, 400.0).lh(25.0);
 pub const VIEW_TITLE: TextStyle = TextStyle::new(18.0, 700.0).tracking(-0.36).lh(22.0);
 pub const TAB: TextStyle = TextStyle::new(14.0, 500.0);
 pub const TAB_ACTIVE: TextStyle = TextStyle::new(14.0, 700.0);

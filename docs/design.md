@@ -19,6 +19,7 @@ designing or styling any UI, and update it when a decision changes.
 | Now playing and the playing song | **Pleated seek bar, paper-plane play button, pile of covers, pulled strip** (below). | The user wants the paper idea to reach the parts that move with the music. Up next and the volume slider stay as they are. |
 | Adaptive colors | **The background takes the cover's main color, and the accent its second color** (below). Settings can limit it to the accent or turn it off. | The user wants the window to change with the music. The second color keeps the accent apart from the background. |
 | Covers in song lists | **Crooked prints:** small printed photos with a pale edge, laid down a little crooked (below). | Covers are quicker to spot than titles, and the prints match the pile under the big cover. Rows stay as low as they were. |
+| Clicking the big cover | **The big view:** the sheets slide off the desk and the cover grows in the middle (below). `F11` takes it to the whole screen. | The user wants to sit back and look at the cover. It is the same desk and the same pile, so it doesn't feel like another window. |
 | Artist tiles | **One cover:** a small square cover from one of the artist's songs, not a letter. | Simple, and it shows the user's own music. |
 | Covers that aren't square | **Natural shape:** centred in the square slot with the usual rounded corners, and no bars, border or background. In song lists, the print's edge follows the shape. | Shows the picture as it is, without frames that look like part of it. |
 | Changing a cover | **A preview dialog, then Save cover** (below). | The image is written into the user's file, so nothing happens on a menu click or a drop alone. |
@@ -144,6 +145,32 @@ It is on the top edge of the library sheet, and of the bottom sheet in small win
   artist pages and playlists have them, in every window size. Up next keeps its plain covers. A missing
   song in a playlist has a blank, faded print.
   A cover that isn't square gives a print of its own shape.
+- **Title:** a click finds the song in the open list. If it isn't there, Songs opens, without a search.
+
+## The big view
+
+A click on the cover in the now-playing sheet opens it, in every window size. In the tucked strip of a
+narrow window, a click on the cover still expands the rail.
+
+- **Opening:** the sheets slide off the desk, and the cover and its pile move to the middle and grow, in
+  0.45 s. Everything else waits where it was: the list comes back at the same place.
+- **What is there:** the cover, and below it the title, the artist, the seek bar, the transport controls
+  and the volume, straight on the desk. The cover takes all the room that is left. In the top right
+  corner are buttons to spread the covers, for full screen, and to close.
+- **The picture** is the one in the song's file, up to 2048 px, not the small copy the lists show. The
+  small copy is there until it has been read.
+- **Closing:** a click on the cover, `Esc`, or the button in the corner.
+- **Full screen:** `F11` or the button. `F11` from the list opens the big view in full screen, and a
+  second `F11` goes back to the list. `F11` from the big view only switches the screen. Closing always
+  brings the window back as it was.
+- **Rest:** after 3 s without the pointer or a key, the controls and the pointer fade, and the cover
+  grows a little. The first move or click only brings them back. They stay while the song is paused,
+  while the covers are spread, and while a menu, a dialog or a toast is open.
+- **The fan:** the button, or a click on the covers that peek out under the big one, spreads the
+  covers of two songs before and two after. A click on one plays it, and the covers move over. The
+  queue keeps its order.
+- **The cover's menu and dropping an image on it** work as in the sheet.
+- **Reduced motion:** everything happens at once.
 
 ## Changing a song's cover
 

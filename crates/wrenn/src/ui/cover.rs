@@ -1,6 +1,6 @@
 //! Album cover component: loads real thumbnails via `ImageCache`, falling back to gradients.
 
-use rune::{Color, El, Shadow, SurfaceFit, el, icon, row};
+use rune::{Color, El, Image, Pixels, Shadow, SurfaceFit, el, icon, row};
 use wrenn_core::{AlbumId, CoverId, Track, TrackId};
 
 use crate::demo;
@@ -21,96 +21,162 @@ pub fn cover(
     radius: f32,
     t: &Tokens,
 ) -> El {
+    let image = s.cover_image(cover_id, size);
+    let image = image.filter(|img| img.error().is_none());
+    cover_of(
+        image.as_ref().map(|img| img.pixels()),
+        album_id,
+        size,
+        radius,
+        t,
+    )
+}
+
+fn cover_of(
+    image: Option<&Pixels>,
+    album_id: Option<AlbumId>,
+    size: f32,
+    radius: f32,
+    t: &Tokens,
+) -> El {
     let base = el().size(size, size).radius(radius).clip_rounded(radius);
 
     // No gradient behind an image, not even while it loads: it would show as bars beside a wide or
     // tall one. `pixels_fit` rounds the image's own corners.
-    match s.cover_image(cover_id, size) {
-        Some(img) if img.error().is_none() => base.pixels_fit(img.pixels(), SurfaceFit::Fit),
-        _ => match album_id {
-            Some(aid) => {
-                let (c0, c1) = demo::cover_gradient_colors(aid);
-                base.linear_gradient(135.0_f32.to_radians(), [(0.0, c0), (1.0, c1)])
-            }
-            None => base
-                .fill(t.tab)
-                .center()
-                .child(icon(&icons::DISC, (size * 0.34).clamp(16.0, 48.0)).color(t.muted)),
-        },
+    match (image, album_id) {
+        (Some(image), _) => base.pixels_fit(image, SurfaceFit::Fit),
+        (None, Some(album)) => {
+            let (c0, c1) = demo::cover_gradient_colors(album);
+            base.linear_gradient(135.0_f32.to_radians(), [(0.0, c0), (1.0, c1)])
+        }
+        (None, None) => base
+            .fill(t.tab)
+            .center()
+            .child(icon(&icons::DISC, (size * 0.34).clamp(16.0, 48.0)).color(t.muted)),
     }
 }
+
+/// How a cover lies on the desk or on a pile.
+#[derive(Clone, Copy)]
+pub struct Lying {
+    /// The side of the square it fits in.
+    pub size: f32,
+    /// Degrees.
+    pub turn: f32,
+    /// How much darker it is.
+    pub shade: f32,
+    /// How far it is lifted off the sheet onto the desk of the big view.
+    pub lift: f32,
+}
+
+/// A song's cover with a shadow, in the middle of a square of its size.
+pub fn lying_cover(s: &State, track: Option<TrackId>, at: Lying, t: &Tokens) -> El {
+    let Lying { size, .. } = at;
+    let cover_id = track
+        .and_then(|id| s.track(id))
+        .and_then(|tr| tr.cover.as_ref());
+    // While its size changes all the time, it must not be decoded for each of them.
+    let decoded = if s.focus.is_visible() {
+        LARGEST_THUMBNAIL
+    } else {
+        size
+    };
+    let thumbnail = s
+        .cover_image(cover_id, decoded)
+        .filter(|img| img.error().is_none());
+    let [w, h] = fit(thumbnail.as_ref(), size);
+    let image = cover_id
+        .and_then(|id| s.focus.picture(id))
+        .or_else(|| thumbnail.as_ref().map(|img| img.pixels()));
+    let album = track.and_then(|id| s.album_for_track(id));
+    let photo = el()
+        .size(w, h)
+        .radius(2.0)
+        .box_shadow(Shadow {
+            x: 0.0,
+            y: 2.0 + 8.0 * at.lift,
+            blur: 8.0 + 22.0 * at.lift,
+            spread: 0.0,
+            color: Color::srgb(0x000000).alpha(if t.dark { 0.40 } else { 0.25 }),
+            inset: false,
+        })
+        .child(cover_of(image, album, size, 2.0, t).pin(
+            Some((w - size) / 2.0),
+            Some((h - size) / 2.0),
+            None,
+            None,
+        ))
+        .children((at.shade > 0.0).then(|| {
+            el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .radius(2.0)
+                .fill(Color::srgb(0x000000).alpha(at.shade))
+        }));
+    el().size(size, size)
+        .rotate(at.turn.to_radians())
+        .center()
+        .child(photo)
+}
+
+/// The side of the largest copies of covers that Wrenn keeps, in pixels.
+const LARGEST_THUMBNAIL: f32 = 256.0;
 
 /// How the next three covers lie under the playing one, as they are on a 196-point cover: degrees
 /// turned, and points moved right and down.
 const PILE: [(f32, f32, f32); 3] = [(4.5, 8.0, 1.0), (-5.5, -9.0, 2.0), (9.0, 4.0, 3.0)];
 const PILE_COVER: f32 = 196.0;
 /// The part of the pile's box that the playing cover fills. The others stick out around it.
-const PILE_MAIN: f32 = 0.9;
+pub const PILE_MAIN: f32 = 0.9;
+
+/// Where the cover `depth` songs after the playing one lies on a pile whose playing cover is `main`
+/// large: how it lies, and how far it is moved right and down.
+pub fn on_pile(depth: usize, main: f32) -> Option<(Lying, [f32; 2])> {
+    let &(turn, x, y) = PILE.get(depth.checked_sub(1)?)?;
+    let scale = main / PILE_COVER;
+    let lying = Lying {
+        size: main,
+        turn,
+        shade: 0.13 * depth as f32,
+        lift: 0.0,
+    };
+    Some((lying, [x * scale, y * scale]))
+}
 
 /// Puts the cover that `main` makes, for the size it is given, on a pile of the next songs' covers.
 /// The deeper a cover lies, the darker it is. Without next songs, it is only the one cover.
 pub fn pile(s: &State, size: f32, t: &Tokens, main: impl FnOnce(f32) -> El) -> El {
     let main_size = (size * PILE_MAIN).round();
     let inset = (size - main_size) / 2.0;
-    let scale = main_size / PILE_COVER;
-    let black = Color::srgb(0x000000);
-    let mut pile = el().size(size, size);
-    for (depth, track) in s
-        .queue
-        .upcoming_iter()
-        .take(PILE.len())
-        .enumerate()
-        .collect::<Vec<_>>()
-        .into_iter()
-        .rev()
-    {
-        let (turn, x, y) = PILE[depth];
-        let cover_id = s.track(track).and_then(|tr| tr.cover.as_ref());
-        let [w, h] = fitted(s, cover_id, main_size);
-        let image = cover(s, s.album_for_track(track), cover_id, main_size, 2.0, t);
-        pile = pile.child(
-            el().key(format!("np-pile-{depth}"))
-                .pin(
-                    Some(inset + x * scale + (main_size - w) / 2.0),
-                    Some(inset + y * scale + (main_size - h) / 2.0),
-                    None,
-                    None,
-                )
-                .size(w, h)
-                .rotate(turn.to_radians())
-                .radius(2.0)
-                .box_shadow(pile_shadow(t))
-                .child(image.pin(
-                    Some((w - main_size) / 2.0),
-                    Some((h - main_size) / 2.0),
-                    None,
-                    None,
-                ))
-                .child(
-                    el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                        .radius(2.0)
-                        .fill(black.alpha(0.13 * (depth + 1) as f32)),
-                ),
-        );
-    }
+    let next: Vec<TrackId> = s.queue.upcoming_iter().take(PILE.len()).collect();
+    let below = (1..=next.len()).rev().filter_map(|depth| {
+        let (lying, [x, y]) = on_pile(depth, main_size)?;
+        let cover = lying_cover(s, Some(next[depth - 1]), lying, t);
+        Some(cover.key(format!("np-pile-{depth}")).pin(
+            Some(inset + x),
+            Some(inset + y),
+            None,
+            None,
+        ))
+    });
     let current = s.current_track.and_then(|id| s.track(id));
     let [w, h] = fitted(s, current.and_then(|tr| tr.cover.as_ref()), main_size);
-    pile.child(
-        el().pin(
-            Some(inset + (main_size - w) / 2.0),
-            Some(inset + (main_size - h) / 2.0),
-            None,
-            None,
+    el().size(size, size)
+        .children(below)
+        .child(
+            el().pin(
+                Some(inset + (main_size - w) / 2.0),
+                Some(inset + (main_size - h) / 2.0),
+                None,
+                None,
+            )
+            .size(w, h)
+            .radius(2.0)
+            .box_shadow(pile_shadow(t)),
         )
-        .size(w, h)
-        .radius(2.0)
-        .box_shadow(pile_shadow(t)),
-    )
-    .child(
-        el().pin(Some(inset), Some(inset), None, None)
-            .size(main_size, main_size)
-            .child(main(main_size)),
-    )
+        .child(
+            el().pin(Some(inset), Some(inset), None, None)
+                .size(main_size, main_size)
+                .child(main(main_size)),
+        )
 }
 
 fn pile_shadow(t: &Tokens) -> Shadow {
@@ -195,7 +261,11 @@ fn print_turn(track: TrackId) -> f32 {
 
 /// The size of a cover inside a square of `size`. Covers that aren't square keep their shape.
 fn fitted(s: &State, cover_id: Option<&CoverId>, size: f32) -> [f32; 2] {
-    match s.cover_image(cover_id, size).and_then(|img| img.size()) {
+    fit(s.cover_image(cover_id, size).as_ref(), size)
+}
+
+fn fit(image: Option<&Image>, size: f32) -> [f32; 2] {
+    match image.and_then(|img| img.size()) {
         Some([w, h]) if w > 0 && h > 0 => {
             let longest = w.max(h) as f32;
             [w, h].map(|side| side as f32 / longest * size)

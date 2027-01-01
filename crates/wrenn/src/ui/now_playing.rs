@@ -1,7 +1,7 @@
 //! Now-playing paper sheets across Desktop, Narrow (tucked & expanded), and Small layouts.
 
 use rune::shape::{LineCap, Shape};
-use rune::{Align, Cursor, Drag, El, Icon, Phase, Tx, col, el, icon, row, text};
+use rune::{Align, Cursor, Drag, El, Icon, Phase, Transition, Tx, col, el, icon, row, text};
 use wrenn_core::{Repeat, format_duration};
 
 use rune_kit::Kit;
@@ -25,27 +25,51 @@ const SEEK_BAR: f32 = 4.0;
 /// Around the plane, so it is as easy to press as a button with a background.
 const PLANE_MARGIN: f32 = 3.0;
 
-/// The playing song's cover on a pile of the next songs' covers, `size` points in all.
+/// [`playing_cover`], where a click opens the big view.
+fn opening_cover(s: &State, k: &Kit, t: &Tokens, size: f32, layer: &mut Vec<El>) -> El {
+    let cover = playing_cover(s, k, t, size, layer);
+    if s.current_track.is_none() {
+        return cover;
+    }
+    cover
+        .role("button")
+        .label("Open the big view")
+        .cursor(Cursor::Pointer)
+        .on_press(|s: &mut State, tx: &mut Tx| s.open_focus(tx))
+}
+
+/// The playing song's cover on a pile of the next songs' covers, `size` points in all. It is gone
+/// from here while the big view has it.
 fn playing_cover(s: &State, k: &Kit, t: &Tokens, size: f32, layer: &mut Vec<El>) -> El {
+    let place = el().key("np-cover-home").size(size, size).on_layout_tx(
+        move |s: &mut State, rect: [f32; 4], tx: &mut Tx| {
+            // Hidden elements have no size.
+            if rect[2] >= size - 1.0 {
+                s.focus.home.set(Some(rect));
+            }
+            if !s.focus.is_visible() {
+                tx.live_only();
+            }
+        },
+    );
+    if s.focus.is_visible() {
+        return place;
+    }
     let track = s.current_track.and_then(|id| s.track(id));
     let album_id = s.current_track.and_then(|id| s.album_for_track(id));
-    pile(s, size, t, |main| {
-        now_playing_target(
+    let pile = pile(s, size, t, |main| {
+        let image = cover(
             s,
-            k,
-            t,
-            cover(
-                s,
-                album_id,
-                track.and_then(|tr| tr.cover.as_ref()),
-                main,
-                2.0,
-                t,
-            ),
+            album_id,
+            track.and_then(|tr| tr.cover.as_ref()),
             main,
-            layer,
-        )
-    })
+            2.0,
+            t,
+        );
+        now_playing_target(s, k, t, image, main, layer)
+    });
+    // The big view takes over from it in the same frame.
+    place.child(pile.transition(Transition::none()))
 }
 
 /// Desktop now-playing sheet (≥ 1080 px): big cover, metadata, seek, transport, and volume bar.
@@ -57,7 +81,7 @@ pub fn sheet(s: &State, k: &Kit, t: &Tokens, cover_size: f32, layer: &mut Vec<El
         .w_full()
         .pb(4.0)
         .justify_center()
-        .child(playing_cover(s, k, t, cover_size, layer));
+        .child(opening_cover(s, k, t, cover_size, layer));
 
     let (title, subtitle) = match current {
         Some(tr) => (tr.title.clone(), tr.artist.clone()),
@@ -71,7 +95,7 @@ pub fn sheet(s: &State, k: &Kit, t: &Tokens, cover_size: f32, layer: &mut Vec<El
         .key("np-meta")
         .w_full()
         .gap(3.0)
-        .child(title_with_menu(
+        .child(title_link(
             s,
             k,
             t,
@@ -94,49 +118,67 @@ pub fn sheet(s: &State, k: &Kit, t: &Tokens, cover_size: f32, layer: &mut Vec<El
                 .help_when_truncated(subtitle),
         );
 
+    let seek_row = seek_row(s, SEEK_HEIGHT, t);
+
+    let transport = transport_row(s, t, 46.0, 20.0, 17.0, 32.0, 12.0);
+
+    let volume_row = volume_row(s, t)
+        .pt(10.0)
+        .border_sides([1.0, 0.0, 0.0, 0.0], t.line);
+
+    folded_sheet(
+        col()
+            .key("now-playing")
+            .w_full()
+            .padding(20.0)
+            .gap(11.0)
+            .child(art)
+            .child(meta)
+            .child(seek_row)
+            .child(transport)
+            .child(volume_row),
+        FOLD_DESKTOP,
+        t,
+    )
+}
+
+/// The seek bar between the time that has passed and the length of the song.
+pub fn seek_row(s: &State, height: f32, t: &Tokens) -> El {
     let (frac, shown_pos, dur) = seek_state(s);
-    let seek_row = row()
+    let time = |key: &'static str, ms: u64| {
+        text(format_duration(ms))
+            .key(key)
+            .font(theme::MONO_SM)
+            .color(t.muted)
+            .w(36.0)
+    };
+    row()
         .key("np-seek-row")
         .w_full()
         .gap(10.0)
         .center_y()
-        .child(
-            text(format_duration(shown_pos))
-                .key("np-elapsed")
-                .font(theme::MONO_SM)
-                .color(t.muted)
-                .w(36.0),
-        )
+        .child(time("np-elapsed", shown_pos))
         .child(
             el().grow(1.0)
                 .min_w(48.0)
-                .child(seek_slider(s, frac, SEEK_HEIGHT, t)),
+                .child(seek_slider(s, frac, height, t)),
         )
-        .child(
-            text(format_duration(dur))
-                .key("np-duration")
-                .font(theme::MONO_SM)
-                .color(t.muted)
-                .w(36.0)
-                .align(Align::End),
-        );
+        .child(time("np-duration", dur).align(Align::End))
+}
 
-    let transport = transport_row(s, t, 46.0, 20.0, 17.0, 32.0, 12.0);
-
-    // Volume bar (mute toggle + slider + mono percentage).
+/// The mute button, the volume slider and the volume in percent.
+pub fn volume_row(s: &State, t: &Tokens) -> El {
     let effective_vol = if s.muted { 0 } else { s.volume };
     let vol_icon = if effective_vol == 0 {
         &icons::MUTE
     } else {
         &icons::VOLUME
     };
-    let volume_row = row()
+    row()
         .key("np-volume-row")
         .w_full()
-        .pt(10.0)
         .gap(8.0)
         .center_y()
-        .border_sides([1.0, 0.0, 0.0, 0.0], t.line)
         .child(
             el().key("np-mute")
                 .size(26.0, 26.0)
@@ -166,22 +208,7 @@ pub fn sheet(s: &State, k: &Kit, t: &Tokens, cover_size: f32, layer: &mut Vec<El
                 .color(t.muted)
                 .w(34.0)
                 .align(Align::End),
-        );
-
-    folded_sheet(
-        col()
-            .key("now-playing")
-            .w_full()
-            .padding(20.0)
-            .gap(11.0)
-            .child(art)
-            .child(meta)
-            .child(seek_row)
-            .child(transport)
-            .child(volume_row),
-        FOLD_DESKTOP,
-        t,
-    )
+        )
 }
 
 /// Narrow-window expanded now-playing sheet (264 px rail): 168 px cover, tuck chevron, full seek
@@ -200,7 +227,7 @@ pub fn narrow_expanded(s: &State, k: &Kit, t: &Tokens, cover_size: f32, layer: &
                 .w_full()
                 .h_full()
                 .justify_center()
-                .child(playing_cover(s, k, t, cover_size, layer)),
+                .child(opening_cover(s, k, t, cover_size, layer)),
         )
         .child(tuck_btn);
 
@@ -216,7 +243,7 @@ pub fn narrow_expanded(s: &State, k: &Kit, t: &Tokens, cover_size: f32, layer: &
         .key("np-meta")
         .w_full()
         .gap(2.0)
-        .child(title_with_menu(
+        .child(title_link(
             s,
             k,
             t,
@@ -449,7 +476,7 @@ pub fn small_sheet(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> El {
         .min_w(0.0)
         .pr(14.0)
         .gap(2.0)
-        .child(title_with_menu(
+        .child(title_link(
             s,
             k,
             t,
@@ -469,7 +496,7 @@ pub fn small_sheet(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> El {
         .w_full()
         .gap(13.0)
         .center_y()
-        .child(playing_cover(s, k, t, 74.0, layer))
+        .child(opening_cover(s, k, t, 74.0, layer))
         .child(meta);
 
     let (frac, shown_pos, dur) = seek_state(s);
@@ -584,7 +611,7 @@ fn seek_state(s: &State) -> (f32, u64, u64) {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn transport_row(
+pub fn transport_row(
     s: &State,
     t: &Tokens,
     play_size: f32,
@@ -802,6 +829,14 @@ pub fn volume_slider(
         })
         .child(track)
         .child(knob_layer)
+}
+
+/// Makes a click on the current song's title show it in the list, and adds its right-click menu.
+fn title_link(s: &State, k: &Kit, t: &Tokens, title: El, layer: &mut Vec<El>) -> El {
+    let title = title
+        .cursor(Cursor::Pointer)
+        .on_press(|s: &mut State, tx: &mut Tx| s.show_playing_song(tx));
+    title_with_menu(s, k, t, title, layer)
 }
 
 /// Adds the current song's right-click menu to its title.

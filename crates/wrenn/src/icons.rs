@@ -135,6 +135,24 @@ pub static CLOSE: Icon = Icon {
     body: r#"<path d="M6.5 6.5 17.5 17.5M17.5 6.5 6.5 17.5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"/>"#,
 };
 
+pub static FAN: Icon = Icon {
+    name: "fan",
+    view: 24.0,
+    body: r#"<polygon points="8,6.5 16,6.5 16,17.5 8,17.5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"/><path d="M4.8 8.2 2.8 8.7 5 17l.8-.2M19.2 8.2l2 .5L19 17l-.8-.2" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"/>"#,
+};
+
+pub static FULL_SCREEN: Icon = Icon {
+    name: "full-screen",
+    view: 24.0,
+    body: r#"<path d="M4.5 9V4.5H9M15 4.5h4.5V9M19.5 15v4.5H15M9 19.5H4.5V15" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"/>"#,
+};
+
+pub static LEAVE_FULL_SCREEN: Icon = Icon {
+    name: "leave-full-screen",
+    view: 24.0,
+    body: r#"<path d="M9 4.5V9H4.5M19.5 9H15V4.5M15 19.5V15h4.5M4.5 15H9v4.5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"/>"#,
+};
+
 pub static PLUS: Icon = Icon {
     name: "plus",
     view: 24.0,

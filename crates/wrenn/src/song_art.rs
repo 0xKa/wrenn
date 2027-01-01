@@ -105,10 +105,11 @@ impl State {
             // Rune animates colors too. On top of this fade, its parts would be out of step.
             tx.color_motion(Spring::NONE);
         }
-        if motion.moving || tint.moving {
+        let (focus_changed, focus_moving) = self.update_focus(now, still, tx);
+        if motion.moving || tint.moving || focus_moving {
             tx.wake_after(Duration::ZERO);
         }
-        motion.changed || tint.changed
+        motion.changed || tint.changed || focus_changed
     }
 
     fn current_cover(&self) -> Option<&CoverId> {

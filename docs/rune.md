@@ -197,7 +197,21 @@ entry in the same commit.
 - **`Color::srgb(u32)` is not `const`** (it converts to linear), so theme tokens are functions or
   are built at startup, not `const`s. *Confirmed at `ebcbdc9`.*
 
+### Motion
+
+- **Every element fades in over 0.3 s and out over 0.24 s** when input adds or removes it. Something that
+  takes the place of something else, such as a cover that moves between two parents, flashes. Give it
+  `.transition(Transition::none())`, and its parent `.instant_entrances()`.
+- **`El::opacity(..)` springs to its value** unless it also has `.opacity_motion(Spring::NONE)`. When the
+  app animates the value itself, the two add up and it lags.
+
 ### Headless tooling and CLI
+
+- **`Tx::set_full_screen` does nothing headless.** `Cx::is_full_screen()` is what the desktop reported
+  last, and stays false. Tests answer for the desktop with `rt.set_full_screen(..)`. How a real window
+  goes there and back can only be checked on a desktop.
+- **After `Tx::scroll_center(row)`, `rt.settle_all()` isn't enough to find the row** of a virtual list.
+  Step one more frame.
 
 - **`rune check` at a virtual workspace root only inspects root `Cargo.toml` (including
   `[workspace.dependencies]`), not member manifests.** With zero `[patch.crates-io]` entries,
@@ -268,6 +282,11 @@ approach. Add a pattern when it first appears in the code.
   `live_offset` reads. `Table` has no method to reach its viewport, so `playing_parts` looks it up in the
   built element's `children`, which Rune hides from its docs. If an update breaks that, the test
   `the_playing_strip_and_print_follow_the_table` fails.
+- **The big view (`focus.rs`, `ui/focus.rs`):** `State::update_focus` steps it in `AppSpec::poll`, like the
+  other animations of our own. The now-playing sheet reports where its pile lies with `on_layout_tx`, and
+  the covers move from there. The sheets are `.inert()` while they slide, and `.hidden(true)` once they're
+  gone, which keeps scroll positions. In full screen they keep the size they had. Keys of controls that
+  are in both places need their path, such as `focus-controls/np-controls/np-play`.
 - **Virtualized views:** `rune_kit::Table` for track lists, `El::virtual_rows` for Artists and
   Playlists, and `rune_kit::SortableList` with
   `virtual_rows` for both the reorderable Queue sheet and Playlist detail view (using

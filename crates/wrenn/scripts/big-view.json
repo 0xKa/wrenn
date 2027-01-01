@@ -1,0 +1,9 @@
+{
+  "events": [
+    { "t": 0.05, "type": "tap", "key": "np-cover" },
+    { "t": 0.80, "type": "tap", "key": "focus-fan" },
+    { "t": 1.50, "type": "tap", "key": "focus-cover-1" },
+    { "t": 2.20, "type": "tap", "key": "focus-cover" },
+    { "t": 2.90, "type": "mark", "name": "closed" }
+  ]
+}

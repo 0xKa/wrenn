@@ -32,6 +32,7 @@ use wrenn_platform::{
 
 use crate::control::{BoundControlSocket, ControlServer, apply_control_command};
 use crate::demo;
+use crate::focus::Focus;
 use crate::motion::Motion;
 use crate::paths::{dropped_paths_to_folders, short_folder_label, tilde_path};
 use crate::persistence::PersistedPlayback;
@@ -485,6 +486,9 @@ pub struct State {
     pub art: SongArt,
     pub tint: Tint,
     pub motion: Motion,
+    pub focus: Focus,
+    /// Whether the window was full screen in the last frame.
+    pub full_screen: Cell<bool>,
     /// Whether the last frame was drawn with reduced motion.
     pub reduced_motion: Cell<bool>,
 
@@ -644,6 +648,8 @@ impl State {
             art: SongArt::default(),
             tint: Tint::default(),
             motion: Motion::default(),
+            focus: Focus::default(),
+            full_screen: Cell::new(false),
             reduced_motion: Cell::new(false),
             dark_override: None,
             narrow_rail_expanded: false,
@@ -1838,6 +1844,47 @@ impl State {
         }
     }
 
+    /// Scrolls to the playing song: in the open list if it is there, or else in Songs.
+    pub fn show_playing_song(&mut self, tx: &mut Tx) {
+        let Some(id) = self.current_track else {
+            return;
+        };
+        let row = match self.playing_row(id) {
+            Some(row) => row,
+            None => {
+                self.search.clear();
+                self.set_view(View::Songs);
+                self.recompute();
+                match self.playing_row(id) {
+                    Some(row) => row,
+                    None => return,
+                }
+            }
+        };
+        self.close_settings();
+        self.small_show_queue = false;
+        tx.scroll_center(row);
+    }
+
+    /// The key of the row with this song in the open list.
+    fn playing_row(&self, id: TrackId) -> Option<String> {
+        let View::Playlist(playlist) = self.view else {
+            let song = *self.track_index.get(&id)?;
+            let listed = self.visible_tracks.contains(&song);
+            return listed.then(|| self.track_keys[song].clone());
+        };
+        let entries = self.playlist_entries.get(&playlist)?;
+        let entry = *self
+            .visible_playlist_entries
+            .iter()
+            .find(|&&entry| entries[entry].track_id == Some(id))?;
+        if !self.search.text.trim().is_empty() {
+            return Some(format!("ple{}-{entry}", playlist.0));
+        }
+        let uid = self.playlist_entry_uids.get(&playlist)?.get(entry)?;
+        Some(format!("playlist-entries-item-{uid}"))
+    }
+
     /// Switches to a top-level folder tab.
     pub fn set_tab(&mut self, tab: Tab) {
         let target = match tab {
@@ -2901,6 +2948,10 @@ impl State {
         }
     }
 
+    pub fn is_dragging_volume(&self) -> bool {
+        self.volume_drag
+    }
+
     /// Sets the volume of the songs that weren't given their own.
     pub fn set_base_volume(&mut self, vol: u8) {
         // All of them silent would seem broken.
@@ -3547,6 +3598,13 @@ impl State {
                 }
                 BgEvent::CoverColors { cover, colors } => {
                     self.art.set_colors(cover, colors);
+                }
+                BgEvent::Picture {
+                    cover,
+                    side,
+                    picture,
+                } => {
+                    changed |= self.focus.set_picture(&cover, side, picture);
                 }
                 BgEvent::Loudness { track, parts } => {
                     self.art.set_loudness(track, parts);

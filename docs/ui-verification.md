@@ -58,6 +58,16 @@ Current scenes in `SCENES`:
 | `narrow-cover-colors` | `cover-colors` in a narrow window (`900×600`) |
 | `small-cover-colors` | `cover-colors` in a small window (`420×620`) |
 | `small-cover-colors-light` | `small-cover-colors` in the light theme |
+| `focus` | The big view of the playing song, in the middle of a queue of eight |
+| `focus-light` | `focus` in the light theme |
+| `focus-quiet` | `focus` while the pointer rests: no controls, and a larger cover |
+| `focus-fan` | `focus` with the covers of the songs before and after spread out |
+| `focus-fan-light` | `focus-fan` in the light theme |
+| `narrow-focus` | `focus` in a narrow window (`900×600`) |
+| `small-focus` | `focus` in a small window (`420×620`) |
+| `small-focus-light` | `small-focus` in the light theme |
+| `small-focus-quiet` | `focus-quiet` in a small window |
+| `small-focus-fan` | `focus-fan` in a small window |
 | `not-measured` | `library` before the song's loudness is known: the plain seek bar |
 | `search` | Songs tab filtered by `"harbor"` |
 | `artists` | Artists tab |
@@ -142,6 +152,8 @@ Current scripts:
 - `crates/wrenn/scripts/queue-reorder.json`: drags a queue row in the Queue sheet to reorder it.
 - `crates/wrenn/scripts/switch-view.json`: opens Playlists and then pauses, in `library`. Film it with
   `--frames 110 --every 5 --strip` to see the switcher's wave and figure and the play button fold.
+- `crates/wrenn/scripts/big-view.json`: for `library`. Opens the big view, spreads the covers,
+  plays one of them and closes it.
 - `crates/wrenn/scripts/narrow-rail-toggle.json`: triggers `Ctrl+E` (`cmd: true, name: "e"`) in the
   `narrow` scene to verify the rail width animation with `--frames 12 --every 2 --strip`.
 

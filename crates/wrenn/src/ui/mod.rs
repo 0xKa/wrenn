@@ -6,6 +6,7 @@ pub mod cover;
 pub mod cover_dialog;
 pub mod desk;
 pub mod empty;
+pub mod focus;
 pub mod folders;
 pub mod library;
 pub mod menu;
@@ -20,7 +21,7 @@ pub mod tracks;
 
 use std::path::PathBuf;
 
-use rune::{Cursor, Curve, Cx, Easing, El, Transition, Tx, col, row, text};
+use rune::{Cursor, Curve, Cx, Easing, El, Transition, Tx, col, el, row, text};
 use rune_kit::{Toast, ToastRegion};
 
 use crate::state::State;
@@ -61,7 +62,11 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     s.reduced_motion.set(cx.is_reduced_motion());
     let look = s.tint.look(dark);
     let (t, k) = (look.t, &look.k);
-    let (win_w, win_h) = cx.window_size();
+    let window = cx.window_size();
+    s.full_screen.set(cx.is_full_screen());
+    // The sheets slide off the desk when the big view opens.
+    let (win_w, win_h) = s.focus.desk_size(window);
+    let slide = |sheet: El, x: f32, y: f32| focus::slide_off(s, sheet, x * win_w, y * win_h);
     let mode = LayoutMode::from_width(win_w);
     s.small_layout.set(mode == LayoutMode::Small);
     let mut layer: Vec<El> = Vec::new();
@@ -131,8 +136,12 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                     .px(outer_x)
                     .pb(24.0)
                     .gap(col_gap)
-                    .child(library::sheet(s, k, &t, mode, lib_w, &mut layer))
-                    .child(right_col)
+                    .child(slide(
+                        library::sheet(s, k, &t, mode, lib_w, &mut layer),
+                        -0.3,
+                        0.0,
+                    ))
+                    .child(slide(right_col, 0.2, 0.0))
             }
             LayoutMode::Narrow => {
                 let expanded = s.narrow_rail_expanded;
@@ -200,8 +209,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                     .pr(right_pad)
                     .pb(20.0)
                     .gap(col_gap)
-                    .child(lib_sheet)
-                    .child(right_col)
+                    .child(slide(lib_sheet, -0.3, 0.0))
+                    .child(slide(right_col, 0.2, 0.0))
             }
             LayoutMode::Small => col()
                 .key("desk-body")
@@ -211,8 +220,16 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .px(outer_x)
                 .pb(16.0)
                 .gap(12.0)
-                .child(now_playing::small_sheet(s, k, &t, &mut layer))
-                .child(library::small_sheet(s, k, &t, win_w, &mut layer)),
+                .child(slide(
+                    now_playing::small_sheet(s, k, &t, &mut layer),
+                    0.0,
+                    -0.3,
+                ))
+                .child(slide(
+                    library::small_sheet(s, k, &t, win_w, &mut layer),
+                    0.0,
+                    0.3,
+                )),
         }
     };
 
@@ -239,13 +256,32 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         );
     }
 
-    let body = col()
+    let mut desk = col()
         .key("root")
         .w_full()
         .h_full()
         .fill(t.desk)
-        .child(desk::header(s, k, &t, mode, outer_x, win_w))
-        .child(main_area);
+        .child(slide(
+            desk::header(s, k, &t, mode, outer_x, win_w),
+            0.0,
+            -0.08,
+        ))
+        .child(main_area)
+        // It stays there, so the lists keep their places.
+        .hidden(s.focus.covers_window());
+    if s.focus.is_visible() {
+        desk = desk.inert();
+    }
+    let big = s
+        .focus
+        .is_visible()
+        .then(|| focus::view(s, k, &t, window, cx.env().scale, &mut layer));
+    let body = el()
+        .w_full()
+        .h_full()
+        .fill(t.desk)
+        .child(desk)
+        .children(big);
 
     // Pitfall: attach `on_drop_files` to the outer element returned by `rune_kit::root`, not the
     // inner `body`, so coordinate-less drops (`at = None`) still reach the handler via `app_root`.
