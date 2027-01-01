@@ -35,11 +35,10 @@ pub use model::{
     file_title,
 };
 #[cfg(unix)]
+pub use paths::current_uid;
 pub use paths::{
-    ControlSocketPath, MAX_UNIX_SOCKET_PATH_BYTES, current_uid, validate_unix_socket_path_len,
-};
-pub use paths::{
-    DataPaths, clean_lexical_path, decode_cli_path_arg, parse_data_dir_arg, resolve_absolute_path,
+    ControlSocketPath, DataPaths, MAX_UNIX_SOCKET_PATH_BYTES, clean_lexical_path,
+    decode_cli_path_arg, parse_data_dir_arg, resolve_absolute_path, validate_unix_socket_path_len,
 };
 pub use playlist_format::{
     FINGERPRINT_BYTES, ImportReport, M3uEntry, M3uPathMode, MAX_IMPORT_DURATION_MS, MatchCounts,
