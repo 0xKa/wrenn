@@ -9,6 +9,7 @@ designing or styling any UI, and update it when a decision changes.
 |---|---|---|
 | Overall look | Wrenn's own look, not native Breeze. It follows the system light or dark setting, unless the user picks one in Settings. | One identity on Linux, macOS and Windows, while still respecting the user's theme choice. |
 | App icon | The isometric white paper wren. See `docs/icon.md`. | |
+| Top of the window | **No header.** Search is the first line of the library sheet, and the wren sits on the string beside the buttons (below). | The user disliked the empty strip with the search field far from the list. The list has the same room as before. |
 | Main layout | **Paper sheets** (below). | It carries the origami icon into the whole UI, while keeping a familiar library-plus-player structure. |
 | Color scheme | **Graphite** (dark) and **Neutral** (light), with **deep amber** (`#F59E0B`) at medium loudness (below). While a song with a colored cover plays, the cover's colors take their place. | Two quiet neutrals let the sheets and cover art breathe, while one loud accent marks playback and selection cleanly. |
 | Typography | **Bricolage Grotesque** (UI & titles) + **Spline Sans Mono** (numbers & times), both bundled OFL. | Expressive, distinctive character that stays consistent across Linux, macOS and Windows; monospace keeps track numbers and durations aligned. |
@@ -27,7 +28,7 @@ designing or styling any UI, and update it when a decision changes.
 | Song names | **The file's name,** without the extension, everywhere. | The user wants a song to be called the same in Wrenn and in the file manager. |
 | Renaming a song | **A small dialog, then Undo in the toast** (below). | It renames the user's file, so it takes a confirmation, and a typo should be easy to take back. |
 | Albums | **Not shown anywhere in the app:** no tab, pages, column or album names. | The user doesn't browse by album. The library still stores them, and the terminal commands still list and play them. |
-| Settings | **A page in the library sheet** (below), opened by a gear on the desk. | No second window and no overlay, and it has room to grow. |
+| Settings | **A page in the library sheet** (below), opened by a gear beside the views. | No second window and no overlay, and it has room to grow. |
 | UI icons | **Sharp origami** — custom minimal SVGs (`1.75 px` stroke, square caps, miter joins, solid transport). | Echoes the faceted isometric paper wren and crisp 3 px sheet corners; embeds directly via `rune::Icon::svg`. |
 
 ## Layout: paper sheets
@@ -36,25 +37,34 @@ Every panel is a sheet of paper resting on a desk. At the default 1280×800 wind
 
 ```
 ┌───────────────────────────────────────────────────────────────────────┐
-│ Desk: wren + "Wrenn"                                    search field  │
-│ ♪ Songs  ♟ Artists  ≣ Playlists                   ┌─────────────────◸ │
-│ ∿∿∿∿∿∿∿──────────────────────────────────────┐  │ Now playing     │ │
-│ │ Library sheet                                │  │ big cover       │ │
-│ │  track table, artist list or                 │  │ title · artist  │ │
-│ │  playlist, depending on the tab              │  │ seek, controls  │ │
-│ │                                              │  └─────────────────┘ │
-│ │                                              │  ┌─────────────────┐ │
-│ │                                              │  │ Queue: up next  │ │
-│ └──────────────────────────────────────────────┘  └─────────────────┘ │
+│ ♪ Songs ♟ Artists ≣ Playlists folders gear wren  ┌───────────────────◸│
+│ ∿∿∿∿∿∿∿───────────────────────────────────────┐  │ Now playing       ││
+│ │ Search                                      │  │ big cover         ││
+│ ├─────────────────────────────────────────────┤  │ title · artist    ││
+│ │ Library sheet: track table, artist list or  │  │ seek, controls    ││
+│ │  playlist, depending on the view            │  └───────────────────┘│
+│ │                                             │  ┌───────────────────┐│
+│ │                                             │  │ Queue: up next    ││
+│ │                                             │  │                   ││
+│ └─────────────────────────────────────────────┘  └───────────────────┘│
 └───────────────────────────────────────────────────────────────────────┘
 ```
 
 - **Window size:** 1280×800 the first time. After that, Wrenn reopens at its last normal size, and
   maximized if it was. It never reopens in full screen.
-- **Desk:** the window background. It holds the wordmark, the Settings and Music folders buttons, and
-  the search field.
+- **Desk:** the window background. The sheets start 14 px below the top of the window. The app's name
+  is only in the window's title bar.
 - **Library sheet:** the largest sheet, on the left. The view switcher on its top edge
-  opens Songs, Artists and Playlists.
+  opens Songs, Artists and Playlists. At the end of that edge are the Music folders and Settings
+  buttons, and the wren.
+- **The wren** stands on the string, like a bird on a wire, and looks at the views. A click opens About.
+  In light mode its paper is darker, because white is hard to see on the light desk.
+- **Search line:** the first line of the library sheet, in every view. It has no box. The magnifier is in
+  line with the track numbers, and the text with the titles. The line under it takes the accent color
+  while the field is focused or has text. At its end are a `/` as a hint for the shortcut, the progress
+  of a scan, and the × while there is text. Settings hides the search line, and `/` or `Ctrl+F` leaves
+  Settings.
+- **An empty library** only has the two buttons, at the top right. The wren is on the card in the middle.
 - **Now-playing sheet:** top right, with the big cover, title, artist, seek bar, transport
   controls, and a compact volume bar (mute toggle, slider, and mono percentage) below a hairline
   divider. Its top-right corner is folded. On desktop widths between 1080 and 1160 px, the right
@@ -103,16 +113,17 @@ it turns into the strip:
   many covers as fit its height.
 - **Each remembers its own state,** also after a restart, so a window that is made small for a moment
   doesn't change how the wide one looks.
-- **Desk header:** stays full-width (`24 px` side margins, `48 px` tall) so the folders button and
-  search field stay stationary when toggling the rail and never collide with the wordmark at 680 px.
+- **Below about 720 px with the player open,** the string only has room for the views. The buttons and the
+  wren are at the end of the search line then, as in small windows.
 
 ### Small windows (< 680 px, down to 380×560 min size, e.g. 420×620)
 
 Below 680 px wide, the two sheets stack vertically with no overlays or scrims (window `min_size` is
 `380×560`):
 
-- **Desk header:** tightens to `42 px` tall with `16 px` margins, a shrinkable search field, and a
-  compact scan counter (`1,234/5,000` with full tooltip) below 540 px so all controls fit at 380 px.
+- **Search line:** has the buttons and the wren at its end, because the four views fill the string. It is
+  in all four views, and the scan counter is compact (`1,234/5,000` with full tooltip). In Settings,
+  the buttons are in its header.
 - **Top sheet (Now playing):** folded top-right corner (`22 px`), compact horizontal header
   (`74 px` cover beside title and clickable artist, full seek bar, and all five transport
   controls underneath).
@@ -224,7 +235,7 @@ a click on the cover opens the player instead.
 
 ## Settings
 
-A gear on the desk, left of the folders button, opens Settings in place of the library sheet's
+A gear at the end of the string, beside the folders button, opens Settings in place of the library sheet's
 content. While it is open, the gear is in the accent color on a tab-colored fill and no view is open in
 the switcher. The back button, `Esc`, the gear or any view closes it.
 
@@ -261,7 +272,7 @@ and tint values will be fine-tuned once rendered in Rune):
 | Paper | `#242424` | `#FBFBF9` | Sheet surface. |
 | Ink | `#EDEDEA` | `#131313` | Primary text and icons. |
 | Muted ink | `#979795` | `#80807F` | Secondary text, column headers, timestamps, views that aren't open. |
-| Inactive tab / search | `#1C1C1C` | `#F1F1EE` | Sits between desk and paper. |
+| Small fields / quiet buttons | `#1C1C1C` | `#F1F1EE` | Sits between desk and paper. |
 | Hairline / divider | `#383838` | `#E6E6E4` | Table header rule and seek track background. |
 | Folded corner | `#3C3C3C` | `#D3D3D0` | The folded triangle on the now-playing sheet. |
 | Row hover | `#2E2E2E` | `#F1F1EF` | Subtle neutral highlight on hovered rows. |
@@ -316,7 +327,7 @@ Starting scale and density (compact):
 
 | Role | Font | Size | Weight | Notes |
 |---|---|---|---|---|
-| Wordmark | Bricolage Grotesque | 16 px | 700 | Tight tracking (`-0.02 em`). |
+| Search line | Bricolage Grotesque | 14 px | 400 | |
 | Now-playing title | Bricolage Grotesque | 19 px | 700 | Tight tracking (`-0.02 em`), 1.2 line height. |
 | View switcher | Bricolage Grotesque | 14 px, 13 px in small windows | 500 / 700 | 700 on the open view. |
 | Body / table cells | Bricolage Grotesque | 13 px | 400 / 700 | 700 on the playing track title; 32 px row height. |

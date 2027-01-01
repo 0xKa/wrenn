@@ -576,7 +576,7 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             true
         }
         Key::Command('f') => {
-            tx.focus("search", true);
+            start_search(s, tx);
             true
         }
         Key::Command('e') => {
@@ -584,7 +584,7 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             true
         }
         Key::Text(t) if t == "/" && !typing => {
-            tx.focus("search", true);
+            start_search(s, tx);
             true
         }
         Key::Text(t) if t == " " && !typing && !ev.mods.cmd => {
@@ -592,6 +592,14 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             true
         }
         _ => false,
+    }
+}
+
+/// Focuses the search line, which Settings hides.
+fn start_search(s: &mut State, tx: &mut Tx) {
+    if s.has_library() {
+        s.close_settings();
+        tx.focus("search", true);
     }
 }
 
@@ -1405,11 +1413,9 @@ mod tests {
     fn sort_header_toggles_ascending_and_descending() {
         let mut rt = headless_rt(State::demo());
 
-        let (x, y) = rt
-            .find("tracks-col-title")
-            .or_else(|| rt.find("title"))
+        let header_pos = rt
+            .find("header/title")
             .expect("table title header should exist");
-        let header_pos = if y > 60.0 { (x, y) } else { (220.0, 108.0) };
 
         rt.pointer_down(header_pos.0, header_pos.1);
         rt.pointer_up(header_pos.0, header_pos.1);
@@ -5152,6 +5158,76 @@ mod tests {
                 press(&mut rt, "settings-btn");
                 press(&mut rt, "tab-queue");
                 assert_eq!(rt.state.settings_page, None);
+            }
+        }
+    }
+
+    #[test]
+    fn the_wren_opens_about_and_searching_closes_it() {
+        let mut rt = headless_rt(State::demo());
+        rt.click("wren");
+        rt.frame(0.1);
+        rt.settle_all();
+        assert_eq!(rt.state.settings_page, Some(SettingsPage::About));
+        assert!(
+            rt.find("search").is_none(),
+            "Settings has nothing to search"
+        );
+
+        rt.key(KeyEvent::from(Key::Command('f')));
+        rt.frame(0.2);
+        assert_eq!(rt.state.settings_page, None);
+        assert!(rt.state.search.focused);
+    }
+
+    #[test]
+    fn the_buttons_and_the_wren_never_cover_the_views_or_leave_the_sheet() {
+        for w in [
+            380.0, 420.0, 679.0, 680.0, 700.0, 730.0, 900.0, 1080.0, 1280.0,
+        ] {
+            for open in [false, true] {
+                let mut s = State::demo();
+                if s.player_open() != open {
+                    s.toggle_player();
+                }
+                let env = Env {
+                    system_dark: true,
+                    scale: 1.0,
+                };
+                let mut rt = App::new(app_spec())
+                    .with_state(s)
+                    .on_key_capture(on_key)
+                    .headless_runtime((w, 600.0), env);
+                rt.frame(0.0);
+                if w >= 680.0 && rt.state.player_open() != open {
+                    rt.state.toggle_player();
+                }
+                rt.frame(0.1);
+                rt.settle_all();
+                let rect = |key: &str| {
+                    rt.elements()
+                        .into_iter()
+                        .find(|e| e.key.as_deref() == Some(key))
+                        .unwrap_or_else(|| panic!("{key} is missing at {w}"))
+                        .rect
+                };
+                let sheet = rect("library-sheet");
+                let views = rect("tab-playlists");
+                let search = rect("search");
+                for key in ["folders-btn", "settings-btn", "wren"] {
+                    let [x, y, width, height] = rect(key);
+                    assert!(
+                        x + width <= sheet[0] + sheet[2],
+                        "{key} sticks out at {w}, player open: {open}"
+                    );
+                    for other in [views, search] {
+                        let apart = x >= other[0] + other[2]
+                            || y >= other[1] + other[3]
+                            || y + height <= other[1];
+                        assert!(apart, "{key} covers something at {w}, player open: {open}");
+                    }
+                }
+                assert!(search[2] >= 120.0, "no room to search at {w}");
             }
         }
     }

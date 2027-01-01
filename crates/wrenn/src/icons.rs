@@ -25,6 +25,46 @@ pub static WREN: Icon = Icon::svg(
 </svg>"##,
 );
 
+/// The wren looking to the left, cut close so that it stands on the lower right corner of its box.
+pub static WREN_PERCHED: Icon = Icon::svg(
+    "wrenn-perched",
+    r##"<svg viewBox="-6.3 8.3 110.2 110.2">
+  <g stroke="#000" stroke-opacity="0.08" stroke-width="1" stroke-linejoin="round">
+    <polygon points="103.81,64 72.65,46 103.81,28" fill="#FAF8F3"/>
+    <polygon points="103.81,28 72.65,10 72.65,46" fill="#DAD4C8"/>
+    <polygon points="72.65,82 72.65,46 41.5,64" fill="#FFFFFF"/>
+    <polygon points="72.65,82 41.5,64 41.5,100" fill="#FAF8F3"/>
+    <polygon points="72.65,82 41.5,100 72.65,118" fill="#DAD4C8"/>
+    <polygon points="72.65,82 72.65,118 103.81,100" fill="#C4BDB0"/>
+    <polygon points="72.65,82 103.81,100 103.81,64" fill="#DAD4C8"/>
+    <polygon points="72.65,82 103.81,64 72.65,46" fill="#ECE7DE"/>
+    <polygon points="72.65,46 41.5,64 41.5,28" fill="#FFFFFF"/>
+    <polygon points="41.5,37.69 24.19,46 41.5,54.31" fill="#EE9A4D" stroke="none"/>
+    <circle cx="51.88" cy="43.23" r="4.15" fill="#2E2A26" stroke="none"/>
+  </g>
+</svg>"##,
+);
+
+/// [`WREN_PERCHED`] in more shade. White paper is hard to see on the light desk.
+pub static WREN_PERCHED_LIGHT: Icon = Icon::svg(
+    "wrenn-perched-light",
+    r##"<svg viewBox="-6.3 8.3 110.2 110.2">
+  <g stroke="#000" stroke-opacity="0.16" stroke-width="1" stroke-linejoin="round">
+    <polygon points="103.81,64 72.65,46 103.81,28" fill="#C8C6C2"/>
+    <polygon points="103.81,28 72.65,10 72.65,46" fill="#AEAAA0"/>
+    <polygon points="72.65,82 72.65,46 41.5,64" fill="#CCCCCC"/>
+    <polygon points="72.65,82 41.5,64 41.5,100" fill="#C8C6C2"/>
+    <polygon points="72.65,82 41.5,100 72.65,118" fill="#AEAAA0"/>
+    <polygon points="72.65,82 72.65,118 103.81,100" fill="#9D978D"/>
+    <polygon points="72.65,82 103.81,100 103.81,64" fill="#AEAAA0"/>
+    <polygon points="72.65,82 103.81,64 72.65,46" fill="#BDB9B2"/>
+    <polygon points="72.65,46 41.5,64 41.5,28" fill="#CCCCCC"/>
+    <polygon points="41.5,37.69 24.19,46 41.5,54.31" fill="#EE9A4D" stroke="none"/>
+    <circle cx="51.88" cy="43.23" r="4.15" fill="#2E2A26" stroke="none"/>
+  </g>
+</svg>"##,
+);
+
 pub static PLAY: Icon = Icon {
     name: "play",
     view: 24.0,

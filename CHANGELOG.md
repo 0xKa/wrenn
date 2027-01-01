@@ -6,6 +6,13 @@ and Removed. See docs/releasing.md.
 
 ## Unreleased
 
+### Changed
+
+- The strip at the top of the window is gone. Search is now the first line of the list it searches,
+  with the music folders and settings buttons above it, beside the views. The wren sits at the end of
+  that row, and a click on it opens About.
+- The progress of a scan shows on the search line.
+
 ### Fixed
 
 - The × in the search field clears the search again.

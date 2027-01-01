@@ -41,7 +41,9 @@ const RELEASES_URL: &str = "https://github.com/0xKa/wrenn/releases";
 const SOURCE_URL: &str = "https://github.com/0xKa/wrenn";
 const ISSUES_URL: &str = "https://github.com/0xKa/wrenn/issues";
 
-/// The open Settings page for a sheet of `sheet_w`, with its header and section list.
+/// The open Settings page for a sheet of `sheet_w`, with its header and section list. `buttons` go at
+/// the end of the header.
+#[allow(clippy::too_many_arguments)]
 pub fn sheet(
     s: &State,
     page: SettingsPage,
@@ -49,6 +51,7 @@ pub fn sheet(
     t: &Tokens,
     small: bool,
     sheet_w: f32,
+    buttons: Option<El>,
     layer: &mut Vec<El>,
 ) -> El {
     let page = match page {
@@ -99,11 +102,11 @@ pub fn sheet(
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .child(header(s, page, t, small))
+        .child(header(s, page, t, small, buttons))
         .child(main)
 }
 
-fn header(s: &State, page: SettingsPage, t: &Tokens, small: bool) -> El {
+fn header(s: &State, page: SettingsPage, t: &Tokens, small: bool, buttons: Option<El>) -> El {
     let title = match page {
         SettingsPage::SavedCovers => "Saved covers",
         _ if !small => "Settings",
@@ -151,6 +154,8 @@ fn header(s: &State, page: SettingsPage, t: &Tokens, small: bool) -> El {
                 |s: &mut State, _tx: &mut Tx| s.delete_covers_confirm = true,
             ));
         }
+    } else if let Some(buttons) = buttons {
+        hdr = hdr.child(el().grow(1.0).min_w(0.0)).child(buttons);
     }
     hdr
 }

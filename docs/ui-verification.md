@@ -88,8 +88,8 @@ Current scenes in `SCENES`:
 | `empty-with-playlists` | Empty library with an imported playlist: normal paper-sheets shell, inline empty prompt inside Songs tab, and visible Playlists tab (follows `--theme`) |
 | `empty-queue` | Library loaded with nothing playing and empty queue (verifies wrapped hint text) |
 | `paused` | Same as `library`, paused (Play icon shown) |
-| `folders` | Songs tab with the desk Music folders popover open (follows `--theme`) |
-| `scanning` | Songs tab with desk scanning progress (`Scanning 1,234 / 5,000`, follows `--theme`) |
+| `folders` | Songs tab with the Music folders popover open (follows `--theme`) |
+| `scanning` | Songs tab with scanning progress on the search line (`Scanning 1,234 / 5,000`, follows `--theme`) |
 | `tucked` | Graphite dark wide window with the player and the queue tucked away |
 | `tucked-light` | `tucked` in light mode |
 | `player-corner` | `library` with the pointer on the folded corner that tucks the player away |

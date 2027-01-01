@@ -1871,6 +1871,11 @@ impl State {
         }
     }
 
+    /// Whether there are songs or playlists to show.
+    pub fn has_library(&self) -> bool {
+        !(self.tracks.is_empty() && self.playlists.is_empty())
+    }
+
     /// Empties the search field and shows the whole list again.
     pub fn clear_search(&mut self) {
         self.search.clear();

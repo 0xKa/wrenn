@@ -86,8 +86,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         LayoutMode::Small => 16.0,
     };
 
-    let main_area = if s.loading || (s.tracks.is_empty() && s.playlists.is_empty()) {
-        match s.settings_page {
+    let main_area = if s.loading || !s.has_library() {
+        let content = match s.settings_page {
             Some(page) => {
                 let small = mode == LayoutMode::Small;
                 col()
@@ -108,7 +108,15 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                     ))
             }
             None => empty::view(s, &t, win_w),
-        }
+        };
+        col()
+            .key("empty-desk")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            // Nothing at all for the moment it takes to load, as the buttons move afterwards.
+            .children((!s.loading).then(|| desk::empty_bar(s, outer_x, &t)))
+            .child(content)
     } else {
         match mode {
             LayoutMode::Desktop | LayoutMode::Narrow => {
@@ -128,7 +136,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                     (RAIL_TUCKED_W, 0.0)
                 };
                 let lib_w = (win_w - outer_x - right_pad - col_gap - right_w).max(280.0);
-                let avail_h = win_h - desk::height(mode) - bottom;
+                let avail_h = win_h - desk::TOP - bottom;
 
                 let player = match (open, wide) {
                     (true, true) => {
@@ -196,6 +204,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                     .w_full()
                     .grow(1.0)
                     .min_h(0.0)
+                    .pt(desk::TOP)
                     .pl(outer_x)
                     .pr(right_pad)
                     .pb(bottom)
@@ -209,6 +218,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .grow(1.0)
                 .min_h(0.0)
                 .px(outer_x)
+                .pt(desk::TOP)
                 .pb(16.0)
                 .gap(12.0)
                 .child(slide(
@@ -252,11 +262,6 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .w_full()
         .h_full()
         .fill(t.desk)
-        .child(slide(
-            desk::header(s, k, &t, mode, outer_x, win_w),
-            0.0,
-            -0.08,
-        ))
         .child(main_area)
         // It stays there, so the lists keep their places.
         .hidden(s.focus.covers_window());

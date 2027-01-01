@@ -4,6 +4,7 @@
 use rune::{El, col};
 use rune_kit::Kit;
 
+use super::desk::{self, SearchLine};
 use super::{LayoutMode, artists, playlists, queue, settings, switcher, tracks};
 use crate::state::{SettingsPage, State, View};
 use crate::theme::{self, Tokens};
@@ -18,10 +19,18 @@ pub fn sheet(
     layer: &mut Vec<El>,
 ) -> El {
     let narrow = mode == LayoutMode::Narrow;
+    let (size, top) = if narrow {
+        (switcher::NARROW, 6.0)
+    } else {
+        (switcher::DESKTOP, 8.0)
+    };
+    // In the narrowest windows with the player open, the string only has room for the views.
+    let room = sheet_w >= size.views_width() + desk::STRING_END_W;
 
     let body = match &s.view {
         _ if let Some(page) = s.settings_page => {
-            settings::sheet(s, page, k, t, false, sheet_w, layer)
+            let buttons = (!room).then(|| desk::buttons(s, t));
+            settings::sheet(s, page, k, t, false, sheet_w, buttons, layer)
         }
         View::Songs => tracks::table(s, k, t, narrow, layer),
         View::Artists => artists::list(s, t),
@@ -36,12 +45,30 @@ pub fn sheet(
         View::Playlist(pid) => playlists::detail(s, *pid, k, t, false, layer),
     };
 
-    let (size, top) = if narrow {
-        (switcher::NARROW, 6.0)
-    } else {
-        (switcher::DESKTOP, 8.0)
+    // In line with the columns of `tracks::table`.
+    let line = SearchLine {
+        inset: if narrow { 6.0 } else { 8.0 },
+        icon_x: if narrow { 16.0 } else { 18.0 },
+        text_x: if narrow { 64.0 } else { 68.0 },
+        with_buttons: !room,
     };
-    switcher::sheet(s, false, size, top, body, t).h_full()
+    let body = with_search(s, k, line, body, t);
+    let end = room.then(|| desk::string_end(s, size.height, size.lift, t));
+    switcher::sheet(s, false, size, top, body, end, t).h_full()
+}
+
+/// Puts the search line above a view. Settings has nothing to search.
+fn with_search(s: &State, k: &Kit, line: SearchLine, view: El, t: &Tokens) -> El {
+    if s.settings_page.is_some() {
+        return view;
+    }
+    col()
+        .key("library-views")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .child(desk::search_line(s, k, line, t))
+        .child(view)
 }
 
 /// Settings on a sheet of its own, for a library that has nothing to show yet.
@@ -61,7 +88,7 @@ pub fn settings_sheet(
             .grow(1.0)
             .min_h(0.0)
             .clip_rounded(theme::SHEET_RADIUS)
-            .child(settings::sheet(s, page, k, t, small, sheet_w, layer)),
+            .child(settings::sheet(s, page, k, t, small, sheet_w, None, layer)),
         t,
     )
 }
@@ -72,7 +99,8 @@ pub fn small_sheet(s: &State, k: &Kit, t: &Tokens, win_w: f32, layer: &mut Vec<E
     let sheet_w = (win_w - 32.0).max(320.0);
 
     let body = if let Some(page) = s.settings_page {
-        settings::sheet(s, page, k, t, true, sheet_w, layer)
+        let buttons = Some(desk::buttons(s, t));
+        settings::sheet(s, page, k, t, true, sheet_w, buttons, layer)
     } else if show_queue {
         queue::small_list(s, k, t, layer)
     } else {
@@ -91,5 +119,13 @@ pub fn small_sheet(s: &State, k: &Kit, t: &Tokens, win_w: f32, layer: &mut Vec<E
         }
     };
 
-    switcher::sheet(s, true, switcher::SMALL, 6.0, body, t).w_full()
+    // In line with the rows of `tracks::compact_list`. The four views fill the string.
+    let line = SearchLine {
+        inset: 8.0,
+        icon_x: 18.0,
+        text_x: 46.0,
+        with_buttons: true,
+    };
+    let body = with_search(s, k, line, body, t);
+    switcher::sheet(s, true, switcher::SMALL, 6.0, body, None, t).w_full()
 }

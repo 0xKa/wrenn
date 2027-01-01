@@ -28,16 +28,13 @@ pub const FONT_FAMILIES: (&str, &str) = ("Bricolage Grotesque", "Spline Sans Mon
 pub const SHEET_RADIUS: f32 = 3.0;
 /// Corner radius for interactive rows, buttons, and small pills.
 pub const CONTROL_RADIUS: f32 = 6.0;
-/// Corner radius for the desk search field.
-pub const SEARCH_RADIUS: f32 = 8.0;
 /// Standard track row height (compact density).
 pub const ROW_HEIGHT: f32 = 32.0;
 /// The gap between the rows of a list and the right edge of its sheet, where the scroll bar is.
 pub const SCROLL_BAR_GAP: f32 = 8.0;
 
 // Typography scale from `docs/design.md`.
-pub const WORDMARK: TextStyle = TextStyle::new(16.0, 700.0).tracking(-0.32);
-pub const WORDMARK_SM: TextStyle = TextStyle::new(14.5, 700.0).tracking(-0.29);
+pub const SEARCH: TextStyle = TextStyle::new(14.0, 400.0).lh(18.0);
 pub const NP_TITLE: TextStyle = TextStyle::new(19.0, 700.0).tracking(-0.38).lh(22.8);
 pub const NP_TITLE_NARROW: TextStyle = TextStyle::new(16.0, 700.0).tracking(-0.32).lh(19.2);
 pub const NP_TITLE_SMALL: TextStyle = TextStyle::new(17.0, 700.0).tracking(-0.34).lh(20.4);
@@ -81,7 +78,7 @@ pub struct Tokens {
     pub ink: Color,
     /// Secondary text, column headers, timestamps, inactive tabs.
     pub muted: Color,
-    /// Inactive folder tab and desk search field surface.
+    /// Small fields, quiet buttons and buttons that are open. Between desk and paper.
     pub tab: Color,
     /// Hairline dividers, table header rule, and seek track background.
     pub line: Color,

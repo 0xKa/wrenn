@@ -55,7 +55,7 @@ pub struct Size {
     pub height: f32,
     figure: f32,
     /// How far the figures stand above the sheet.
-    lift: f32,
+    pub lift: f32,
     /// Between a figure and its label.
     label_gap: f32,
     gap: f32,
@@ -97,15 +97,29 @@ pub const SMALL: Size = Size {
 };
 
 impl Size {
+    /// The space the three views take.
+    pub fn views_width(&self) -> f32 {
+        VIEWS.iter().map(|view| self.width(view)).sum::<f32>() + self.gap * 2.0
+    }
+
     fn width(&self, entry: &Entry) -> f32 {
         self.figure + self.label_gap + entry.label_w[self.label_w]
     }
 }
 
-/// Lays `body` on a sheet with the switcher along its top edge. `top` is the space above the body.
+/// Lays `body` on a sheet with the switcher along its top edge, and `end` at the end of that edge.
+/// `top` is the space above the body.
 ///
 /// The body may draw up to [`paper::STRIP_ROOM`] out of the sheet's left edge.
-pub fn sheet(s: &State, small: bool, size: Size, top: f32, body: El, t: &Tokens) -> El {
+pub fn sheet(
+    s: &State,
+    small: bool,
+    size: Size,
+    top: f32,
+    body: El,
+    end: Option<El>,
+    t: &Tokens,
+) -> El {
     let entries: Vec<&Entry> = small.then_some(&QUEUE).into_iter().chain(&VIEWS).collect();
     // The middle and half the width of an entry.
     let span_of = |place: Place| {
@@ -181,6 +195,7 @@ pub fn sheet(s: &State, small: bool, size: Size, top: f32, body: El, t: &Tokens)
         .child(string)
         .child(content)
         .child(row)
+        .children(end.map(|end| end.pin(None, Some(0.0), Some(0.0), None)))
 }
 
 fn tab(entry: &Entry, size: Size, open: bool, unfold: f32, bounce: f32, t: &Tokens) -> El {
