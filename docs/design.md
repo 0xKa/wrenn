@@ -80,11 +80,12 @@ Rules for the paper look:
 ### Narrow windows (680–1080 px, e.g. 900×600)
 
 The right-hand now-playing and queue sheets stay docked beside the library sheet with no overlay or
-scrim, toggling between two side-by-side states (automatically tucked below 1080 px wide, and
+scrim, toggling between two side-by-side states (tucked until the user opens them, and
 toggleable via the folded corner of the now-playing sheet, clicking the peeking cover/queue, or `Ctrl+E` / `Cmd+E`,
-with a 200 ms ease-out width animation and sequential content fade):
+with a 200 ms ease-out width animation). The open player stays solid while it slides to the edge, where
+it turns into the strip:
 
-- **Tucked (88 px peeking sheets, default below 1080 px):** the right sheets narrow to a pair of
+- **Tucked (88 px peeking sheets, the default here):** the right sheets narrow to a pair of
   peeking edges flush against the right side of the window (accent left edge on Now Playing, cover
   thumbnail, seek bar and timestamps, play/pause + prev/next; upcoming cover stack on Queue).
   The library sheet expands into the freed width.
@@ -95,8 +96,13 @@ with a 200 ms ease-out width animation and sequential content fade):
   (`#`, `Title`, `Artist`, `Time`).
 - **The folded corner is the button.** It has no icon. It is at the top right while the rail is
   expanded and at the top left while it is tucked, on the side the rail's edge moves to. Under the
-  pointer it turns over further (24 to 36 px) and uncovers a sheet in the accent color. In desktop and
-  small windows, where there is nothing to tuck away, the fold is only decoration.
+  pointer it turns over 12 px further and uncovers a sheet in the accent color. In small windows, where
+  there is nothing to tuck away, the fold is only decoration.
+- **Wide windows (from 1080 px) do the same.** There the player is open by default, and tucking it away
+  gives the songs up to 284 px more. The strip is the same as in narrow windows, and its queue shows as
+  many covers as fit its height.
+- **Each remembers its own state,** also after a restart, so a window that is made small for a moment
+  doesn't change how the wide one looks.
 - **Desk header:** stays full-width (`24 px` side margins, `48 px` tall) so the folders button and
   search field stay stationary when toggling the rail and never collide with the wordmark at 680 px.
 
@@ -153,8 +159,8 @@ It is on the top edge of the library sheet, and of the bottom sheet in small win
 
 ## The big view
 
-A click on the cover in the now-playing sheet opens it, in every window size. In the tucked strip of a
-narrow window, a click on the cover still expands the rail.
+A click on the cover in the now-playing sheet opens it, in every window size. In the tucked strip,
+a click on the cover opens the player instead.
 
 - **Opening:** the sheets slide off the desk, and the cover and its pile move to the middle and grow, in
   0.45 s. Everything else waits where it was: the list comes back at the same place.

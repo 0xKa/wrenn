@@ -33,7 +33,10 @@ pub const NARROW_MAX_W: f32 = 1080.0;
 pub const SMALL_MAX_W: f32 = 680.0;
 
 const RAIL_TUCKED_W: f32 = 88.0;
-const RAIL_EXPANDED_W: f32 = 264.0;
+/// What is above the queue's covers in the tucked rail, and the space below them.
+const TUCKED_ABOVE_COVERS: f32 = 340.0;
+/// The open rail in a narrow window.
+const RAIL_NARROW_W: f32 = 264.0;
 
 /// Responsive layout tier derived strictly from window width on every frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,7 +71,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let (win_w, win_h) = s.focus.desk_size(window);
     let slide = |sheet: El, x: f32, y: f32| focus::slide_off(s, sheet, x * win_w, y * win_h);
     let mode = LayoutMode::from_width(win_w);
-    s.small_layout.set(mode == LayoutMode::Small);
+    s.layout.set(mode);
     let mut layer: Vec<El> = Vec::new();
 
     let outer_x = match mode {
@@ -108,93 +111,81 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         }
     } else {
         match mode {
-            LayoutMode::Desktop => {
-                let col_gap = if win_w < 1160.0 { 22.0 } else { 30.0 };
-                let right_w = if win_w < 1160.0 { 312.0 } else { 336.0 };
-                let avail_h = (win_h - desk::HEIGHT_DESKTOP - 24.0).max(460.0);
-                let queue_min_h = 192.0;
-                let np_chrome_h = 250.0;
-                let cover_size = (avail_h - queue_min_h - 18.0 - np_chrome_h)
-                    .min(right_w - 40.0)
-                    .clamp(148.0, 296.0);
-                let lib_w = (win_w - outer_x * 2.0 - col_gap - right_w).max(320.0);
+            LayoutMode::Desktop | LayoutMode::Narrow => {
+                let wide = mode == LayoutMode::Desktop;
+                let open = s.player_open();
+                let (open_w, open_pad, col_gap, bottom) = if !wide {
+                    (RAIL_NARROW_W, 20.0, 18.0, 20.0)
+                } else if win_w < 1160.0 {
+                    (312.0, outer_x, 22.0, 24.0)
+                } else {
+                    (336.0, outer_x, 30.0, 24.0)
+                };
+                // Tucked away, it touches the edge of the window.
+                let (right_w, right_pad) = if open {
+                    (open_w, open_pad)
+                } else {
+                    (RAIL_TUCKED_W, 0.0)
+                };
+                let lib_w = (win_w - outer_x - right_pad - col_gap - right_w).max(280.0);
+                let avail_h = win_h - desk::height(mode) - bottom;
 
+                let player = match (open, wide) {
+                    (true, true) => {
+                        let queue_min_h = 192.0;
+                        let np_chrome_h = 250.0;
+                        let cover_size = (avail_h.max(460.0) - queue_min_h - 18.0 - np_chrome_h)
+                            .min(right_w - 40.0)
+                            .clamp(148.0, 296.0);
+                        [
+                            now_playing::sheet(s, k, &t, cover_size, &mut layer),
+                            queue::sheet(s, k, &t, &mut layer),
+                        ]
+                    }
+                    (true, false) => {
+                        let cover_size =
+                            (avail_h.max(380.0) - 176.0 - 16.0 - 175.0).clamp(110.0, 168.0);
+                        [
+                            now_playing::narrow_expanded(s, k, &t, cover_size, &mut layer),
+                            queue::narrow_expanded(s, k, &t, &mut layer),
+                        ]
+                    }
+                    (false, _) => {
+                        let covers = ((avail_h - TUCKED_ABOVE_COVERS) / queue::PEEK_PITCH).max(3.0);
+                        [
+                            now_playing::tucked(s, k, &t, &mut layer),
+                            queue::tucked(s, covers as usize, &t),
+                        ]
+                    }
+                };
+
+                let rail_anim = Curve::tween(0.20, Easing::EASE_OUT);
+                let fade_in = Curve::tween(0.14, Easing::EASE_OUT);
+                // The songs have their new width at once. So the open player is solid while it slides
+                // off them, and turns into the strip at the edge.
+                let (fade_out, enter_delay) = if open {
+                    (Curve::tween(0.20, Easing::EASE_IN), 0.06)
+                } else {
+                    (Curve::tween(0.06, Easing::EASE_IN), 0.12)
+                };
                 let right_col = col()
                     .key("right-col")
                     .w(right_w)
                     .h_full()
                     .min_h(0.0)
-                    .gap(18.0)
-                    .child(now_playing::sheet(s, k, &t, cover_size, &mut layer))
-                    .child(queue::sheet(s, k, &t, &mut layer));
-
-                row()
-                    .key("desk-body")
-                    .w_full()
-                    .grow(1.0)
-                    .min_h(0.0)
-                    .px(outer_x)
-                    .pb(24.0)
-                    .gap(col_gap)
-                    .child(slide(
-                        library::sheet(s, k, &t, mode, lib_w, &mut layer),
-                        -0.3,
-                        0.0,
-                    ))
-                    .child(slide(right_col, 0.2, 0.0))
-            }
-            LayoutMode::Narrow => {
-                let expanded = s.narrow_rail_expanded;
-                let rail_w = if expanded {
-                    RAIL_EXPANDED_W
-                } else {
-                    RAIL_TUCKED_W
-                };
-                let right_pad = if expanded { 20.0 } else { 0.0 };
-                let col_gap = 18.0;
-                let lib_w = (win_w - outer_x - right_pad - col_gap - rail_w).max(280.0);
-                let avail_h = (win_h - desk::HEIGHT_NARROW - 20.0).max(380.0);
-                let cover_size = (avail_h - 176.0 - 16.0 - 175.0).clamp(110.0, 168.0);
-
-                let rail_anim = Curve::tween(0.20, Easing::EASE_OUT);
-                let fade_in = Curve::tween(0.14, Easing::EASE_OUT);
-                let fade_out = Curve::tween(0.06, Easing::EASE_IN);
-
-                let rail_content = if expanded {
-                    col()
-                        .key("rail-expanded")
-                        .w_full()
-                        .h_full()
-                        .min_h(0.0)
-                        .gap(16.0)
-                        .transition(Transition::opacity())
-                        .transition_motion(fade_in, fade_out)
-                        .enter_delay(0.06)
-                        .child(now_playing::narrow_expanded(
-                            s, k, &t, cover_size, &mut layer,
-                        ))
-                        .child(queue::narrow_expanded(s, k, &t, &mut layer))
-                } else {
-                    col()
-                        .key("rail-tucked")
-                        .w_full()
-                        .h_full()
-                        .min_h(0.0)
-                        .gap(16.0)
-                        .transition(Transition::opacity())
-                        .transition_motion(fade_in, fade_out)
-                        .enter_delay(0.06)
-                        .child(now_playing::narrow_tucked(s, k, &t, &mut layer))
-                        .child(queue::narrow_tucked(s, &t))
-                };
-
-                let right_col = col()
-                    .key("right-col")
-                    .w(rail_w)
-                    .h_full()
-                    .min_h(0.0)
                     .frame_motion(rail_anim)
-                    .child(rail_content);
+                    .child(
+                        col()
+                            .key(if open { "rail-expanded" } else { "rail-tucked" })
+                            .w_full()
+                            .h_full()
+                            .min_h(0.0)
+                            .gap(if open && wide { 18.0 } else { 16.0 })
+                            .transition(Transition::opacity())
+                            .transition_motion(fade_in, fade_out)
+                            .enter_delay(enter_delay)
+                            .children(player),
+                    );
 
                 let lib_sheet = library::sheet(s, k, &t, mode, lib_w, &mut layer)
                     .frame_motion(rail_anim)
@@ -207,7 +198,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                     .min_h(0.0)
                     .pl(outer_x)
                     .pr(right_pad)
-                    .pb(20.0)
+                    .pb(bottom)
                     .gap(col_gap)
                     .child(slide(lib_sheet, -0.3, 0.0))
                     .child(slide(right_col, 0.2, 0.0))

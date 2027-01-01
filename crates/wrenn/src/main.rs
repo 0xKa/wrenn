@@ -91,6 +91,9 @@ pub const SCENES: &[Scene] = &[
     ("paused", scene_paused),
     ("folders", scene_folders),
     ("scanning", scene_scanning),
+    ("tucked", scene_tucked),
+    ("tucked-light", scene_tucked_light),
+    ("player-corner", scene_player_corner),
     ("narrow", scene_narrow),
     ("narrow-expanded", scene_narrow_expanded),
     ("narrow-light", scene_narrow_light),
@@ -577,7 +580,7 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             true
         }
         Key::Command('e') => {
-            s.toggle_narrow_rail();
+            s.toggle_player();
             true
         }
         Key::Text(t) if t == "/" && !typing => {
@@ -901,28 +904,43 @@ fn scene_scanning(s: &mut State) {
     });
 }
 
+fn scene_tucked(s: &mut State) {
+    scene_library(s);
+    s.settings.player_open.wide = false;
+}
+
+fn scene_tucked_light(s: &mut State) {
+    scene_light(s);
+    s.settings.player_open.wide = false;
+}
+
+fn scene_player_corner(s: &mut State) {
+    scene_library(s);
+    s.corner_hovered = true;
+}
+
 fn scene_narrow(s: &mut State) {
     setup_showcase_playback(s);
     s.dark_override = Some(true);
-    s.narrow_rail_expanded = false;
+    s.settings.player_open.narrow = false;
 }
 
 fn scene_narrow_expanded(s: &mut State) {
     setup_showcase_playback(s);
     s.dark_override = Some(true);
-    s.narrow_rail_expanded = true;
+    s.settings.player_open.narrow = true;
 }
 
 fn scene_narrow_light(s: &mut State) {
     setup_showcase_playback(s);
     s.dark_override = Some(false);
-    s.narrow_rail_expanded = false;
+    s.settings.player_open.narrow = false;
 }
 
 fn scene_narrow_expanded_light(s: &mut State) {
     setup_showcase_playback(s);
     s.dark_override = Some(false);
-    s.narrow_rail_expanded = true;
+    s.settings.player_open.narrow = true;
 }
 
 fn scene_narrow_corner(s: &mut State) {
@@ -1958,7 +1976,7 @@ mod tests {
         rt.click("rail-toggle");
         rt.settle_all();
         rt.frame(0.30);
-        assert!(rt.state.narrow_rail_expanded);
+        assert!(rt.state.settings.player_open.narrow);
         assert!(rt.find("rail-expanded").is_some());
         assert!(rt.find("header/artist").is_some());
         assert_eq!(rt.state.search.text, "harbor");
@@ -1991,7 +2009,7 @@ mod tests {
     }
 
     #[test]
-    fn ctrl_e_toggles_narrow_rail_tucked_and_expanded() {
+    fn ctrl_e_opens_and_tucks_the_narrow_player() {
         let mut s = State::demo();
         setup_showcase_playback(&mut s);
         let env = Env {
@@ -2004,21 +2022,21 @@ mod tests {
             .headless_runtime((900.0, 600.0), env);
         rt.frame(0.0);
 
-        assert!(!rt.state.narrow_rail_expanded);
+        assert!(!rt.state.settings.player_open.narrow);
         assert!(rt.find("rail-tucked").is_some());
         assert!(rt.find("header/artist").is_some());
 
         rt.key(key(Key::Command('e')));
         rt.settle_all();
         rt.frame(0.30);
-        assert!(rt.state.narrow_rail_expanded);
+        assert!(rt.state.settings.player_open.narrow);
         assert!(rt.find("rail-expanded").is_some());
         assert!(rt.find("header/artist").is_some());
 
         rt.key(key(Key::Command('e')));
         rt.settle_all();
         rt.frame(0.60);
-        assert!(!rt.state.narrow_rail_expanded);
+        assert!(!rt.state.settings.player_open.narrow);
         assert!(rt.find("rail-tucked").is_some());
         assert!(rt.find("header/artist").is_some());
     }
@@ -3296,7 +3314,7 @@ mod tests {
         rt.set_viewport((900.0, 600.0), 1.0);
         rt.settle_all();
         rt.frame(0.1);
-        rt.state.toggle_narrow_rail();
+        rt.state.toggle_player();
         rt.settle_all();
         rt.frame(0.35);
         rt.set_viewport((420.0, 620.0), 1.0);
@@ -4819,6 +4837,7 @@ mod tests {
     #[test]
     fn cover_menu_opens_in_every_layout_only_while_a_song_is_loaded() {
         for (w, h, expanded) in [
+            (1280.0, 800.0, true),
             (1280.0, 800.0, false),
             (900.0, 600.0, true),
             (900.0, 600.0, false),
@@ -4826,7 +4845,10 @@ mod tests {
         ] {
             let mut s = State::demo();
             setup_showcase_playback(&mut s);
-            s.narrow_rail_expanded = expanded;
+            s.settings.player_open = settings::PlayerOpen {
+                wide: expanded,
+                narrow: expanded,
+            };
             let env = Env {
                 system_dark: true,
                 scale: 1.0,
@@ -5911,7 +5933,7 @@ mod tests {
     }
 
     fn open_place(rt: &Runtime<State>) -> (motion::Switcher, Option<motion::Place>) {
-        let small = rt.state.small_layout.get();
+        let small = rt.state.layout.get() == ui::LayoutMode::Small;
         (rt.state.switcher(small), rt.state.open_place(small))
     }
 
@@ -6180,15 +6202,105 @@ mod tests {
 
     #[test]
     fn the_cover_of_the_tucked_strip_still_expands_it() {
-        let mut rt = playing_in_queue((900.0, 600.0));
-        rt.click("np-cover");
+        for size in [(900.0, 600.0), (1280.0, 800.0)] {
+            let mut rt = playing_in_queue(size);
+            rt.state.settings.player_open = settings::PlayerOpen {
+                wide: false,
+                narrow: false,
+            };
+            rt.frame(0.3);
+            rt.settle_all();
+            rt.frame(0.016);
+            rt.click("np-cover");
+            rt.frame(0.016);
+            assert!(rt.state.player_open(), "{size:?}");
+            assert!(!rt.state.focus.open);
+            rt.settle_all();
+            rt.click("np-cover");
+            rt.frame(0.016);
+            assert!(rt.state.focus.open);
+        }
+    }
+
+    #[test]
+    fn wide_and_narrow_windows_remember_their_own_player() {
+        let mut rt = playing_in_queue((1280.0, 800.0));
+        let open = |rt: &Runtime<State>| {
+            let settings::PlayerOpen { wide, narrow } = rt.state.settings.player_open;
+            (wide, narrow)
+        };
+        let resize = |rt: &mut Runtime<State>, size| {
+            rt.set_viewport(size, 1.0);
+            rt.frame(0.016);
+            rt.settle_all();
+            rt.frame(0.3);
+        };
+        assert_eq!(open(&rt), (true, false));
+        let time = rt.find("header/time").unwrap().0;
+
+        // The corner tucks it away, and the songs take its room.
+        rt.click("rail-toggle");
         rt.frame(0.016);
-        assert!(rt.state.narrow_rail_expanded);
-        assert!(!rt.state.focus.open);
         rt.settle_all();
-        rt.click("np-cover");
-        rt.frame(0.016);
-        assert!(rt.state.focus.open);
+        rt.frame(0.3);
+        assert_eq!(open(&rt), (false, false));
+        assert!(rt.find("rail-tucked").is_some() && rt.find("np-volume-row").is_none());
+        let gained = rt.find("header/time").unwrap().0 - time;
+        assert!((gained - 284.0).abs() < 1.0, "{gained}");
+
+        resize(&mut rt, (900.0, 600.0));
+        press(&mut rt, Key::Command('e'));
+        assert_eq!(open(&rt), (false, true));
+
+        // A small window has nothing to tuck away.
+        resize(&mut rt, (420.0, 620.0));
+        press(&mut rt, Key::Command('e'));
+        assert_eq!(open(&rt), (false, true));
+
+        resize(&mut rt, (1280.0, 800.0));
+        assert!(rt.find("rail-tucked").is_some());
+        press(&mut rt, Key::Command('e'));
+        assert_eq!(open(&rt), (true, true));
+        rt.settle_all();
+        rt.frame(0.3);
+        assert!(rt.find("np-volume-row").is_some());
+        assert_eq!(rt.find("header/time").unwrap().0, time);
+    }
+
+    #[test]
+    fn the_player_stays_at_the_edge_while_the_window_is_resized() {
+        let mut rt = playing_in_queue((1280.0, 800.0));
+        let from_edge = |rt: &Runtime<State>, w: f32| w - rt.find("rail-toggle").unwrap().0;
+        for open in [true, false] {
+            if !open {
+                press(&mut rt, Key::Command('e'));
+                rt.settle_all();
+                rt.frame(0.3);
+            }
+            let before = from_edge(&rt, 1280.0);
+            for w in [1300.0, 1340.0, 1280.0] {
+                rt.set_viewport((w, 800.0), 1.0);
+                rt.frame(0.016);
+                let now = from_edge(&rt, w);
+                assert!(
+                    (now - before).abs() < 1.0,
+                    "{open} {w}: {now}, not {before}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_player_opens_as_it_was_left() {
+        let tmp = tempfile::tempdir().unwrap();
+        let songs = [cover_song("song.flac")];
+        let (mut rt, data) = cover_rt(tmp.path(), &songs, AudioBackendMode::Disabled, false);
+        press(&mut rt, Key::Command('e'));
+        assert!(!rt.state.player_open());
+        let db = DataPaths::from_data_dir(&data).db_path;
+        wait_until(&mut rt, Duration::from_secs(5), move |_| {
+            !settings::Settings::peek(&db).player_open.wide
+        });
     }
 
     #[test]
@@ -6618,7 +6730,7 @@ mod tests {
             rt.pointer_down(x, y);
             rt.pointer_up(x, y);
             rt.frame(0.016);
-            assert_eq!(rt.state.narrow_rail_expanded, expanded);
+            assert_eq!(rt.state.settings.player_open.narrow, expanded);
             assert_eq!(rt.state.motion.corner_lift(), 0.0);
             rt.settle_all();
             rt.frame(0.016);

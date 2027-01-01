@@ -39,6 +39,7 @@ use crate::persistence::PersistedPlayback;
 use crate::settings::{SettingChange, Settings, Theme, parse_days};
 use crate::song_art::SongArt;
 use crate::tint::Tint;
+use crate::ui::LayoutMode;
 use crate::volume::{DEFAULT_VOLUME, Volumes};
 use crate::window::{WindowMemory, WindowState};
 use crate::worker::{
@@ -479,8 +480,8 @@ pub struct State {
     pub saved_covers_bytes: u64,
     pub saved_covers_version: u64,
     pub delete_covers_confirm: bool,
-    /// Whether the last frame used the small layout, where Settings has one more level.
-    pub small_layout: Cell<bool>,
+    /// The layout of the last frame. In the small one, Settings has one more level.
+    pub layout: Cell<LayoutMode>,
     last_theme: Theme,
 
     // The adaptive colors, and the parts of the window that move
@@ -496,9 +497,6 @@ pub struct State {
     // Chrome, overlays & theme state
     /// Fixed appearance for scenes; `None` follows the Theme setting.
     pub dark_override: Option<bool>,
-    /// User's expanded/tucked choice for the narrow-window (680–1080 px) right rail.
-    /// Defaults to `false` (tucked 88 px peeking strips).
-    pub narrow_rail_expanded: bool,
     /// Whether the pointer is on the folded corner that toggles the rail.
     pub corner_hovered: bool,
     /// Active bottom-sheet mode in small windows (< 680 px): `true` shows the `Up next` queue tab,
@@ -646,7 +644,7 @@ impl State {
             saved_covers_bytes: 0,
             saved_covers_version: 1,
             delete_covers_confirm: false,
-            small_layout: Cell::new(false),
+            layout: Cell::new(LayoutMode::Desktop),
             last_theme: Theme::System,
             art: SongArt::default(),
             tint: Tint::default(),
@@ -655,7 +653,6 @@ impl State {
             full_screen: Cell::new(false),
             reduced_motion: Cell::new(false),
             dark_override: None,
-            narrow_rail_expanded: false,
             corner_hovered: false,
             small_show_queue: true,
             menu: None,
@@ -1345,9 +1342,24 @@ impl State {
         }
     }
 
-    /// Toggles the narrow-window push-docked right rail between tucked (88 px) and expanded (264 px).
-    pub fn toggle_narrow_rail(&mut self) {
-        self.narrow_rail_expanded = !self.narrow_rail_expanded;
+    /// Whether the player and the queue are open, or tucked away at the right edge. A small window has
+    /// no edge to tuck them away to.
+    pub fn player_open(&self) -> bool {
+        match self.layout.get() {
+            LayoutMode::Desktop => self.settings.player_open.wide,
+            LayoutMode::Narrow => self.settings.player_open.narrow,
+            LayoutMode::Small => true,
+        }
+    }
+
+    /// Opens the player and the queue, or tucks them away.
+    pub fn toggle_player(&mut self) {
+        let open = !self.player_open();
+        self.change_setting(match self.layout.get() {
+            LayoutMode::Desktop => SettingChange::WidePlayer(open),
+            LayoutMode::Narrow => SettingChange::NarrowPlayer(open),
+            LayoutMode::Small => return,
+        });
         self.corner_hovered = false;
         self.motion.drop_corner();
     }
@@ -1795,7 +1807,7 @@ impl State {
     pub fn settings_back(&mut self) {
         match self.settings_page {
             Some(SettingsPage::SavedCovers) => self.show_settings_page(SettingsPage::Covers),
-            Some(page) if self.small_layout.get() && page != SettingsPage::Index => {
+            Some(page) if self.layout.get() == LayoutMode::Small && page != SettingsPage::Index => {
                 self.show_settings_page(SettingsPage::Index);
             }
             _ => self.close_settings(),

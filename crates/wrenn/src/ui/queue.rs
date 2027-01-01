@@ -123,8 +123,13 @@ pub fn narrow_expanded(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> E
         .child(top_sheet)
 }
 
-/// Narrow-window tucked queue peek strip (88 px wide, flush right) with upcoming cover stack.
-pub fn narrow_tucked(s: &State, t: &Tokens) -> El {
+const PEEK_COVER: f32 = 36.0;
+const PEEK_GAP: f32 = 8.0;
+/// From one cover in the tucked queue to the next.
+pub const PEEK_PITCH: f32 = PEEK_COVER + PEEK_GAP;
+
+/// Tucked queue peek strip (88 px wide, flush right) with the covers of up to `most` upcoming songs.
+pub fn tucked(s: &State, most: usize, t: &Tokens) -> El {
     let display_count = upcoming_display_count(s);
     let peek_corners = [theme::SHEET_RADIUS, 0.0, 0.0, theme::SHEET_RADIUS];
 
@@ -145,16 +150,16 @@ pub fn narrow_tucked(s: &State, t: &Tokens) -> El {
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .gap(8.0)
+        .gap(PEEK_GAP)
         .center_y();
 
     let mut peek_count = 0usize;
-    for (idx, tid) in s.queue.upcoming_iter().take(3).enumerate() {
+    for (idx, tid) in s.queue.upcoming_iter().take(most).enumerate() {
         let aid = s.album_for_track(tid);
         let cid = s.track(tid).and_then(|tr| tr.cover.as_ref());
         covers = covers.child(
             el().key(format!("queue-peek-art-{idx}"))
-                .child(cover(s, aid, cid, 36.0, 3.0, t)),
+                .child(cover(s, aid, cid, PEEK_COVER, 3.0, t)),
         );
         peek_count += 1;
     }
@@ -172,7 +177,8 @@ pub fn narrow_tucked(s: &State, t: &Tokens) -> El {
 
     let back_sheet = theme::paper_sheet_corners(
         el().key("queue-back-sheet")
-            .pin(Some(4.0), Some(4.0), Some(0.0), Some(0.0))
+            // Past the edge of the window, which would show where a tall one is turned away from it.
+            .pin(Some(4.0), Some(4.0), Some(-20.0), Some(0.0))
             .rotate(1.3_f32.to_radians()),
         t,
         peek_corners,
@@ -191,7 +197,7 @@ pub fn narrow_tucked(s: &State, t: &Tokens) -> El {
             .role("button")
             .label("Expand queue (Ctrl+E)")
             .help("Expand queue (Ctrl+E)")
-            .on_press(|s: &mut State| s.toggle_narrow_rail())
+            .on_press(|s: &mut State| s.toggle_player())
             .child(header)
             .child(covers),
         t,

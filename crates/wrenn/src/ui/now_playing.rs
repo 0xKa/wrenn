@@ -16,8 +16,10 @@ use crate::theme::{self, Tokens};
 const FOLD_DESKTOP: f32 = 34.0;
 const FOLD_NARROW: f32 = 24.0;
 const FOLD_SMALL: f32 = 22.0;
-/// [`FOLD_NARROW`] while the pointer is on it, and the size of the corner that can be pressed.
-const FOLD_LIFTED: f32 = 36.0;
+/// How much further a corner that can be pressed is turned over while the pointer is on it.
+const FOLD_LIFT: f32 = 12.0;
+/// The side of the square in the corner that can be pressed.
+const FOLD_TARGET: f32 = 36.0;
 /// How wide the accent edge of the tucked rail is.
 const ACCENT_EDGE: f32 = 3.0;
 
@@ -130,7 +132,8 @@ pub fn sheet(s: &State, k: &Kit, t: &Tokens, cover_size: f32, layer: &mut Vec<El
         .pt(10.0)
         .border_sides([1.0, 0.0, 0.0, 0.0], t.line);
 
-    folded_sheet(
+    turning_sheet(
+        s,
         col()
             .key("now-playing")
             .w_full()
@@ -141,7 +144,7 @@ pub fn sheet(s: &State, k: &Kit, t: &Tokens, cover_size: f32, layer: &mut Vec<El
             .child(seek_row)
             .child(transport)
             .child(volume_row),
-        FOLD_DESKTOP,
+        Corner::resting(FOLD_DESKTOP, false),
         t,
     )
 }
@@ -303,13 +306,13 @@ pub fn narrow_expanded(s: &State, k: &Kit, t: &Tokens, cover_size: f32, layer: &
             .child(meta)
             .child(seek_row)
             .child(transport),
-        false,
+        Corner::resting(FOLD_NARROW, false),
         t,
     )
 }
 
-/// Narrow-window tucked peeking now-playing strip (88 px wide, flush on right edge).
-pub fn narrow_tucked(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> El {
+/// Tucked peeking now-playing strip (88 px wide, flush on right edge).
+pub fn tucked(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> El {
     let current = s.current_track.and_then(|id| s.track(id));
 
     let (title, artist) = match current {
@@ -363,7 +366,7 @@ pub fn narrow_tucked(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> El 
         .child(
             el().key("np-peek-cover")
                 .cursor(Cursor::Pointer)
-                .on_press(|s: &mut State| s.toggle_narrow_rail())
+                .on_press(|s: &mut State| s.toggle_player())
                 .child(playing_cover(s, k, t, 62.0, layer)),
         )
         .child(
@@ -372,7 +375,7 @@ pub fn narrow_tucked(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> El 
                 .w_full()
                 .gap(1.0)
                 .cursor(Cursor::Pointer)
-                .on_press(|s: &mut State| s.toggle_narrow_rail())
+                .on_press(|s: &mut State| s.toggle_player())
                 .child(title_with_menu(
                     s,
                     k,
@@ -421,7 +424,7 @@ pub fn narrow_tucked(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> El 
     turning_sheet(
         s,
         el().key("now-playing-peek").w_full().child(inner),
-        true,
+        Corner::resting(FOLD_NARROW, true),
         t,
     )
 }
@@ -537,23 +540,24 @@ fn folded_sheet(content: El, fold: f32, t: &Tokens) -> El {
     sheet_with_corner(content, Corner::resting(fold, false), t)
 }
 
-/// A folded sheet whose corner opens and tucks away the rail of narrow windows. The corner is on the
-/// side the rail grows or shrinks to, and turns over further while the pointer is on it.
-fn turning_sheet(s: &State, content: El, tucked: bool, t: &Tokens) -> El {
-    let help = if tucked {
+/// A folded sheet whose corner opens the player and tucks it away. The corner is on the side the sheet
+/// grows or shrinks to, on the left when it is tucked, and turns over further while the pointer is on
+/// it.
+fn turning_sheet(s: &State, content: El, corner: Corner, t: &Tokens) -> El {
+    let help = if corner.left {
         "Expand player (Ctrl+E)"
     } else {
         "Tuck player (Ctrl+E)"
     };
     let corner = Corner {
         lift: s.motion.corner_lift(),
-        ..Corner::resting(FOLD_NARROW, tucked)
+        ..corner
     };
     let (left, right) = corner.pins();
     sheet_with_corner(content, corner, t).child(
         el().key("rail-toggle")
             .pin(left, Some(0.0), right, None)
-            .size(FOLD_LIFTED, FOLD_LIFTED)
+            .size(FOLD_TARGET, FOLD_TARGET)
             .role("button")
             .label(help)
             .help(help)
@@ -562,7 +566,7 @@ fn turning_sheet(s: &State, content: El, tucked: bool, t: &Tokens) -> El {
                 s.corner_hovered = on;
                 tx.request_poll();
             })
-            .on_press(|s: &mut State| s.toggle_narrow_rail()),
+            .on_press(|s: &mut State| s.toggle_player()),
     )
 }
 
@@ -595,7 +599,7 @@ impl Corner {
 
     /// How much is folded over now.
     fn cut(self) -> f32 {
-        self.size + (FOLD_LIFTED - self.size) * self.lift
+        self.size + FOLD_LIFT * self.lift
     }
 
     /// Mirrors points that are given for a corner on the right of something `w` wide.

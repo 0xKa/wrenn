@@ -354,12 +354,14 @@ approach. Add a pattern when it first appears in the code.
   `ebcbdc9` under a virtual KWin at scales 1, 1.25 and 1.5.*
 - **Responsive layouts (`crates/wrenn/src/ui/mod.rs`):** `LayoutMode::from_width(win_w)` derives
   `Desktop` (≥ 1080 px), `Narrow` (680–1080 px), or `Small` (< 680 px) from `cx.window_size()` on
-  every frame without storing a layout mode (only the user's `narrow_rail_expanded` and
-  `small_show_queue` choices live in `State`). In `Narrow` mode, both `"library-col"` and
+  every frame without storing a layout mode (only the user's `Settings::player_open` and
+  `State::small_show_queue` choices are stored). In `Desktop` and `Narrow` mode, both `"library-col"` and
   `"right-col"` keep stable keys and animate width via
   `El::frame_motion(Curve::tween(0.20, Easing::EASE_OUT))` (plus `El::hold_landing_width()` on the
-  library sheet to avoid per-frame reflow), while tucked/expanded rail contents swap with a short
-  exit fade and `enter_delay(0.06)` to prevent overlapping controls mid-flight. Headless tests drive
+  library sheet to avoid per-frame reflow), while tucked/expanded rail contents swap with a
+  fade and an `enter_delay`. With `hold_landing_width`, the library sheet is drawn at its new width
+  from the first frame, so the open player fades out late (`EASE_IN`) and covers it while it slides
+  away. Headless tests drive
   breakpoint changes with `Runtime::set_viewport((w, h), 1.0)`.
 - **Timers:** one-shot deadlines (debounced persistence, toast expiry) go through `AppSpec::poll`
   plus `tx.wake_after(..)`. Headless runs use the virtual clock, so scripts stay deterministic.

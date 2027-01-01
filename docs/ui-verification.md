@@ -90,6 +90,9 @@ Current scenes in `SCENES`:
 | `paused` | Same as `library`, paused (Play icon shown) |
 | `folders` | Songs tab with the desk Music folders popover open (follows `--theme`) |
 | `scanning` | Songs tab with desk scanning progress (`Scanning 1,234 / 5,000`, follows `--theme`) |
+| `tucked` | Graphite dark wide window with the player and the queue tucked away |
+| `tucked-light` | `tucked` in light mode |
+| `player-corner` | `library` with the pointer on the folded corner that tucks the player away |
 | `narrow` | Graphite dark narrow window (`900×600`), tucked 88 px right rail |
 | `narrow-expanded` | Graphite dark narrow window (`900×600`), expanded 264 px right rail |
 | `narrow-light` | Neutral light narrow window (`900×600`), tucked right rail |
@@ -165,7 +168,7 @@ Current scripts:
 - `crates/wrenn/scripts/big-view.json`: for `library`. Opens the big view, spreads the covers,
   plays one of them and closes it.
 - `crates/wrenn/scripts/narrow-rail-toggle.json`: triggers `Ctrl+E` (`cmd: true, name: "e"`) in the
-  `narrow` scene to verify the rail width animation with `--frames 12 --every 2 --strip`.
+  `narrow` scene (or `library` and `tucked`) to verify the rail width animation with `--frames 12 --every 2 --strip`.
 
 Give every element that a script, a test or a `--tree` query needs a stable `.key()`.
 

@@ -12,6 +12,8 @@ const IDLE_WAIT_KEY: &str = "big_view_wait";
 const SHOW_PILE_KEY: &str = "big_view_pile";
 const OPEN_FULL_SCREEN_KEY: &str = "big_view_full_screen";
 const KEEP_AWAKE_KEY: &str = "big_view_keep_awake";
+const WIDE_PLAYER_KEY: &str = "player_open_wide";
+const NARROW_PLAYER_KEY: &str = "player_open_narrow";
 
 /// How many seconds the big view can wait until it is idle.
 pub const IDLE_WAITS: [u32; 4] = [3, 5, 10, 30];
@@ -176,7 +178,34 @@ impl BigView {
     }
 }
 
-/// Everything on the Settings page.
+/// Whether the player and the queue are open, or tucked away at the edge of the window. Wide and narrow
+/// windows each remember their own. The folded corner changes it, not the Settings page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlayerOpen {
+    pub wide: bool,
+    pub narrow: bool,
+}
+
+impl Default for PlayerOpen {
+    fn default() -> Self {
+        Self {
+            wide: true,
+            narrow: false,
+        }
+    }
+}
+
+impl PlayerOpen {
+    fn load(lib: &Library) -> Self {
+        let default = Self::default();
+        Self {
+            wide: load_switch(lib, WIDE_PLAYER_KEY, default.wide),
+            narrow: load_switch(lib, NARROW_PLAYER_KEY, default.narrow),
+        }
+    }
+}
+
+/// Everything on the Settings page, and what else the user chose about the window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Settings {
     pub theme: Theme,
@@ -186,6 +215,7 @@ pub struct Settings {
     pub song_volumes: bool,
     pub adaptive_colors: AdaptiveColors,
     pub big_view: BigView,
+    pub player_open: PlayerOpen,
 }
 
 impl Default for Settings {
@@ -196,6 +226,7 @@ impl Default for Settings {
             song_volumes: true,
             adaptive_colors: AdaptiveColors::default(),
             big_view: BigView::default(),
+            player_open: PlayerOpen::default(),
         }
     }
 }
@@ -223,6 +254,7 @@ impl Settings {
                 _ => default.adaptive_colors,
             },
             big_view: BigView::load(lib),
+            player_open: PlayerOpen::load(lib),
         }
     }
 }
@@ -252,6 +284,8 @@ pub enum SettingChange {
     ShowPile(bool),
     OpenFullScreen(bool),
     KeepAwake(bool),
+    WidePlayer(bool),
+    NarrowPlayer(bool),
 }
 
 impl SettingChange {
@@ -266,6 +300,8 @@ impl SettingChange {
             Self::ShowPile(on) => settings.big_view.show_pile = on,
             Self::OpenFullScreen(on) => settings.big_view.open_full_screen = on,
             Self::KeepAwake(on) => settings.big_view.keep_awake = on,
+            Self::WidePlayer(open) => settings.player_open.wide = open,
+            Self::NarrowPlayer(open) => settings.player_open.narrow = open,
         }
     }
 
@@ -280,6 +316,8 @@ impl SettingChange {
             Self::ShowPile(on) => save_switch(lib, SHOW_PILE_KEY, on),
             Self::OpenFullScreen(on) => save_switch(lib, OPEN_FULL_SCREEN_KEY, on),
             Self::KeepAwake(on) => save_switch(lib, KEEP_AWAKE_KEY, on),
+            Self::WidePlayer(open) => save_switch(lib, WIDE_PLAYER_KEY, open),
+            Self::NarrowPlayer(open) => save_switch(lib, NARROW_PLAYER_KEY, open),
         }
     }
 }
@@ -320,6 +358,7 @@ mod tests {
                 song_volumes,
                 adaptive_colors,
                 big_view: BigView::default(),
+                player_open: PlayerOpen::default(),
             };
             assert_eq!(Settings::load(&lib), settings);
         }
@@ -360,6 +399,22 @@ mod tests {
             lib.set_setting(key, "7").unwrap();
         }
         assert_eq!(Settings::load(&lib).big_view, BigView::default());
+    }
+
+    #[test]
+    fn the_player_survives_a_round_trip_and_bad_values() {
+        let mut lib = Library::open_in_memory().unwrap();
+        for (wide, narrow) in [(false, true), (true, false), (false, false)] {
+            SettingChange::WidePlayer(wide).save(&mut lib).unwrap();
+            SettingChange::NarrowPlayer(narrow).save(&mut lib).unwrap();
+            assert_eq!(
+                Settings::load(&lib).player_open,
+                PlayerOpen { wide, narrow }
+            );
+        }
+        lib.set_setting(WIDE_PLAYER_KEY, "7").unwrap();
+        lib.set_setting(NARROW_PLAYER_KEY, "").unwrap();
+        assert_eq!(Settings::load(&lib).player_open, PlayerOpen::default());
     }
 
     #[test]

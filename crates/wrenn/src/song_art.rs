@@ -15,6 +15,7 @@ use crate::motion::{Place, Shown, Switcher};
 use crate::settings::{AdaptiveColors, SettingChange};
 use crate::state::State;
 use crate::theme::Tints;
+use crate::ui::LayoutMode;
 
 #[derive(Default)]
 pub struct SongArt {
@@ -91,7 +92,7 @@ impl State {
         self.request_loudness();
 
         let still = self.reduced_motion.get();
-        let small = self.small_layout.get();
+        let small = self.layout.get() == LayoutMode::Small;
         let shown = Shown {
             small,
             place: self.open_place(small),
