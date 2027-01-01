@@ -203,7 +203,9 @@ covers means the same library with its cover files missing:
    240-entry FIFO + full-res `ImageCache::file` (with mipmaps and retained CPU pixels) to a
    exact LRU (at most 256 covers, and as many pixels as 64 of the largest size) using `ImageCache::file_scaled_with_limits` (`max_side = 256`, `mips = false`,
    `gpu_only = true`, scaled to `size * cx.env().scale`), trimmed on `App::on_rest` and
-   `App::on_memory_warning`.
+   `App::on_memory_warning`. Trimming drops a thumbnail that nothing on screen draws, and its size is
+   unknown until it has loaded again. So lay a cover out by the size of the image that is drawn: the
+   big view draws the full picture, not the thumbnail.
 
 ## What was tried that didn't help
 

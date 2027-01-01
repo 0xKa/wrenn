@@ -84,10 +84,14 @@ pub fn lying_cover(s: &State, track: Option<TrackId>, at: Lying, t: &Tokens) -> 
     let thumbnail = s
         .cover_image(cover_id, decoded)
         .filter(|img| img.error().is_none());
-    let [w, h] = fit(thumbnail.as_ref(), size);
-    let image = cover_id
-        .and_then(|id| s.focus.picture(id))
-        .or_else(|| thumbnail.as_ref().map(|img| img.pixels()));
+    let picture = cover_id.and_then(|id| s.focus.picture(id));
+    // Once the picture shows, nothing shows the thumbnail, so it's dropped whenever the window rests
+    // and its size isn't known again until it has loaded.
+    let [w, h] = match picture {
+        Some(picture) => fit(Some(picture.size().into()), size),
+        None => fit(thumbnail.as_ref().and_then(Image::size), size),
+    };
+    let image = picture.or_else(|| thumbnail.as_ref().map(|img| img.pixels()));
     let album = track.and_then(|id| s.album_for_track(id));
     let photo = el()
         .size(w, h)
@@ -261,11 +265,12 @@ fn print_turn(track: TrackId) -> f32 {
 
 /// The size of a cover inside a square of `size`. Covers that aren't square keep their shape.
 fn fitted(s: &State, cover_id: Option<&CoverId>, size: f32) -> [f32; 2] {
-    fit(s.cover_image(cover_id, size).as_ref(), size)
+    let image = s.cover_image(cover_id, size);
+    fit(image.as_ref().and_then(Image::size), size)
 }
 
-fn fit(image: Option<&Image>, size: f32) -> [f32; 2] {
-    match image.and_then(|img| img.size()) {
+fn fit(image: Option<[u32; 2]>, size: f32) -> [f32; 2] {
+    match image {
         Some([w, h]) if w > 0 && h > 0 => {
             let longest = w.max(h) as f32;
             [w, h].map(|side| side as f32 / longest * size)

@@ -6582,6 +6582,20 @@ mod tests {
             s.focus.picture(&shown).is_some()
         });
 
+        // Its shadow keeps the picture's shape, although a window that rests drops the thumbnail.
+        let shadows = |rt: &Runtime<State>| -> Vec<[f32; 4]> {
+            let shadow = Some(rune::render::Kind::Shadow);
+            let drawn = rt.instances.iter().filter(|i| i.kind() == shadow);
+            drawn.map(|i| i.rect).collect()
+        };
+        frames_until_still(&mut rt);
+        rt.settle_all();
+        let before = shadows(&rt);
+        assert!(before.iter().any(|[_, _, w, h]| *w > 300.0 && w > h));
+        rt.state.trim_cover_cache();
+        rt.frame(0.016);
+        assert_eq!(shadows(&rt), before);
+
         // It is large, so it isn't kept longer than needed.
         rt.key(key(Key::Escape));
         wait_until(&mut rt, Duration::from_secs(5), |s| !s.focus.is_visible());
