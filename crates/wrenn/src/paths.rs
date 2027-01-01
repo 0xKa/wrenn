@@ -34,9 +34,11 @@ pub fn folder_name(path: &Path) -> String {
         .unwrap_or_else(|| path.display().to_string())
 }
 
-/// Replaces the user's home directory prefix with `~` for compact UI display.
+/// Replaces the user's home directory prefix with `~` for compact UI display. Windows has no such
+/// shorthand, so paths stay whole there.
 pub fn tilde_path(path: &Path) -> String {
-    if let Some(home) = home_dir()
+    if !cfg!(windows)
+        && let Some(home) = home_dir()
         && let Ok(rel) = path.strip_prefix(&home)
     {
         if rel.as_os_str().is_empty() {

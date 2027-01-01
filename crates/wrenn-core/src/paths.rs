@@ -29,11 +29,39 @@ impl DataPaths {
         }
     }
 
+    /// The user's own data and cache locations: `%LOCALAPPDATA%\wrenn` on Windows, the XDG
+    /// directories everywhere else.
+    pub fn user_default() -> Self {
+        if cfg!(windows) {
+            Self::windows_default(non_empty_env("LOCALAPPDATA"), home_dir())
+        } else {
+            Self::xdg_default()
+        }
+    }
+
+    /// Stores everything under `wrenn` in the local app data folder, which Windows doesn't sync
+    /// between computers. The thumbnails are in a `cache` folder of their own.
+    fn windows_default(local_app_data: Option<OsString>, home: Option<PathBuf>) -> Self {
+        let root = local_app_data
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                home.unwrap_or_else(|| PathBuf::from("."))
+                    .join("AppData")
+                    .join("Local")
+            })
+            .join("wrenn");
+        Self {
+            db_path: root.join("library.db"),
+            covers_dir: root.join("cache").join("covers"),
+            previous_covers_dir: root.join("previous-covers"),
+        }
+    }
+
     /// Resolves XDG data and cache locations:
     /// - `$XDG_DATA_HOME/wrenn/library.db` (default `~/.local/share/wrenn/library.db`), with
     ///   `previous-covers/` beside it
     /// - `$XDG_CACHE_HOME/wrenn/covers/` (default `~/.cache/wrenn/covers/`)
-    pub fn xdg_default() -> Self {
+    fn xdg_default() -> Self {
         let home = home_dir().unwrap_or_else(|| PathBuf::from("."));
         let data_home = non_empty_env("XDG_DATA_HOME")
             .map(PathBuf::from)
@@ -59,12 +87,12 @@ impl DataPaths {
         self.covers_dir.with_file_name("loudness.pcm")
     }
 
-    /// Resolves data paths from CLI arguments, falling back to XDG defaults when `--data-dir`
-    /// is not provided.
+    /// Resolves data paths from CLI arguments, falling back to [`Self::user_default`] when
+    /// `--data-dir` is not provided.
     pub fn resolve(extra_args: &[String]) -> Self {
         match parse_data_dir_arg(extra_args) {
             Some(dir) => Self::from_data_dir(dir),
-            None => Self::xdg_default(),
+            None => Self::user_default(),
         }
     }
 }
@@ -373,9 +401,11 @@ fn ensure_private_socket_dir(dir: &Path, expected_uid: u32, create: bool) -> io:
     }
 }
 
-/// Returns the user's home directory from `$HOME`, if set and non-empty.
+/// Returns the user's home directory from `$HOME` (`%USERPROFILE%` on Windows), if set and
+/// non-empty.
 pub fn home_dir() -> Option<PathBuf> {
-    non_empty_env("HOME").map(PathBuf::from)
+    let name = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    non_empty_env(name).map(PathBuf::from)
 }
 
 fn non_empty_env(name: &str) -> Option<OsString> {
@@ -416,6 +446,23 @@ mod tests {
             paths.previous_covers_dir,
             PathBuf::from("/tmp/wrenn-run/previous-covers")
         );
+    }
+
+    #[test]
+    fn windows_keeps_everything_in_local_app_data() {
+        let root = Path::new("local").join("wrenn");
+        let paths = DataPaths::windows_default(Some("local".into()), None);
+        assert_eq!(paths.db_path, root.join("library.db"));
+        assert_eq!(paths.previous_covers_dir, root.join("previous-covers"));
+        assert_eq!(paths.covers_dir, root.join("cache").join("covers"));
+        assert_eq!(
+            paths.loudness_scratch(),
+            root.join("cache").join("loudness.pcm")
+        );
+
+        let fallback = DataPaths::windows_default(None, Some("home".into()));
+        let local = Path::new("home").join("AppData").join("Local");
+        assert_eq!(fallback.db_path, local.join("wrenn").join("library.db"));
     }
 
     #[test]

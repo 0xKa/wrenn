@@ -298,7 +298,7 @@ pub fn execute(
 fn resolve_data_paths(global: &GlobalOptions) -> DataPaths {
     match &global.data_dir {
         Some(dir) => DataPaths::from_data_dir(dir),
-        None => DataPaths::xdg_default(),
+        None => DataPaths::user_default(),
     }
 }
 

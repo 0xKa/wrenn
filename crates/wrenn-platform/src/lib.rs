@@ -24,6 +24,8 @@ pub enum Error {
     SessionBus(String),
     #[error("media controls backend error: {0}")]
     Backend(String),
+    #[error("not supported on this system yet")]
+    Unsupported,
 }
 
 /// Identity configuration used to register Wrenn with the OS media controls service.
@@ -116,6 +118,10 @@ impl MediaControls {
         config: Config,
         on_event: impl Fn(ControlEvent) + Send + 'static,
     ) -> Result<Self, Error> {
+        // souvlaki panics on Windows without a window handle, which Wrenn doesn't pass yet.
+        if cfg!(windows) {
+            return Err(Error::Unsupported);
+        }
         let resolved_dbus_name = prepare_dbus_name(&config.dbus_name)?;
         let platform_config = souvlaki::PlatformConfig {
             dbus_name: &resolved_dbus_name,

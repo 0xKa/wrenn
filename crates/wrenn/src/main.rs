@@ -1,4 +1,6 @@
 #![forbid(unsafe_code)]
+// Without this, Windows opens a console next to the app. Debug builds keep it for their messages.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod control;
 mod demo;
@@ -458,7 +460,7 @@ fn main() {
         // Headless runs without `--data-dir` stay on deterministic demo data and never touch the
         // user's real data directory, audio device, or session bus.
         None if headless => None,
-        None => Some(DataPaths::xdg_default()),
+        None => Some(DataPaths::user_default()),
     };
     // Tooling runs choose their own window size, and must not change the one the user had.
     let window = match &paths {
