@@ -1,0 +1,57 @@
+# TEMPORARY: finds out why Wrenn doesn't close on Windows. Uses a package that is already built.
+name: Windows debug
+on:
+  push:
+    branches: [windows]
+    paths: [.github/workflows/windows-debug.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  close:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: wrenn-windows-x64
+          path: pkg
+          run-id: 53209674195
+          github-token: ${{ github.token }}
+      - shell: pwsh
+        run: |
+          $app = (Resolve-Path pkg/wrenn.exe).Path
+          $cmd = (Resolve-Path pkg/wrenn.com).Path
+          $music = (Resolve-Path crates/wrenn-core/tests/fixtures).Path
+          $cdb = 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe'
+          "cdb: $(Test-Path $cdb)"
+          $env:_NT_SYMBOL_PATH = 'srv*C:\sym*https://msdl.microsoft.com/download/symbols'
+          function Try-Close($name, [bool]$play, [bool]$second, [string]$how) {
+            "==== $name"
+            $data = Join-Path $env:RUNNER_TEMP "d-$name"
+            & $cmd "--data-dir=$data" folder add $music 2>$null | Out-Null
+            $p = Start-Process $app -ArgumentList "--data-dir=$data" -PassThru
+            $null = $p.Handle
+            Start-Sleep 5
+            if ($second) { Start-Process $app -ArgumentList "--data-dir=$data" -Wait }
+            if ($play) { & $cmd "--data-dir=$data" play 1; Start-Sleep 3 }
+            $p.Refresh()
+            "window $($p.MainWindowHandle) '$($p.MainWindowTitle)' responding $($p.Responding)"
+            if ($how -eq 'close') { "close sent: $($p.CloseMainWindow())" }
+            else { & $cmd "--data-dir=$data" quit }
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            if ($p.WaitForExit(6000)) { "CLOSED in $($clock.ElapsedMilliseconds) ms, exit code $($p.ExitCode)"; return }
+            $p.Refresh()
+            "HUNG: window $($p.MainWindowHandle) responding $($p.Responding)"
+            if ((Test-Path $cdb) -and -not $script:dumped) {
+              $script:dumped = $true
+              & $cdb -pv -p $p.Id -c '~*kn 40; qd' | Select-Object -Last 600
+            }
+            $p.Kill()
+          }
+          Try-Close idle $false $false close
+          Try-Close second $false $true close
+          Try-Close play $true $false close
+          Try-Close play-quit $true $false quit
+          Try-Close all $true $true close
