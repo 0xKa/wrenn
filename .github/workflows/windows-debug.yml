@@ -25,33 +25,45 @@ jobs:
           $cmd = (Resolve-Path pkg/wrenn.com).Path
           $music = (Resolve-Path crates/wrenn-core/tests/fixtures).Path
           $cdb = 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe'
-          "cdb: $(Test-Path $cdb)"
-          $env:_NT_SYMBOL_PATH = 'srv*C:\sym*https://msdl.microsoft.com/download/symbols'
-          function Try-Close($name, [bool]$play, [bool]$second, [string]$how) {
+          $script:dumps = 0
+          function Try-Close($name, [string[]]$do) {
             "==== $name"
             $data = Join-Path $env:RUNNER_TEMP "d-$name"
             & $cmd "--data-dir=$data" folder add $music 2>$null | Out-Null
-            $p = Start-Process $app -ArgumentList "--data-dir=$data" -PassThru
+            $extra = @{}
+            if ($do -contains 'log') { $extra.RedirectStandardError = "$data.log" }
+            $p = Start-Process $app -ArgumentList "--data-dir=$data" -PassThru @extra
             $null = $p.Handle
-            Start-Sleep 5
-            if ($second) { Start-Process $app -ArgumentList "--data-dir=$data" -Wait }
-            if ($play) { & $cmd "--data-dir=$data" play 1; Start-Sleep 3 }
-            $p.Refresh()
-            "window $($p.MainWindowHandle) '$($p.MainWindowTitle)' responding $($p.Responding)"
-            if ($how -eq 'close') { "close sent: $($p.CloseMainWindow())" }
-            else { & $cmd "--data-dir=$data" quit }
+            if ($do -contains 'early') {
+              while ($true) { $p.Refresh(); if ($p.MainWindowHandle -ne 0) { break }; Start-Sleep -Milliseconds 20 }
+              "early handle $($p.MainWindowHandle) '$($p.MainWindowTitle)'"
+            }
+            Start-Sleep 3
+            if ($do -contains 'second') { Start-Process $app -ArgumentList "--data-dir=$data" -Wait }
+            if ($do -contains 'repeat') { & $cmd "--data-dir=$data" repeat one }
+            if ($do -contains 'play') { & $cmd "--data-dir=$data" play 1; Start-Sleep 3 }
+            if ($do -contains 'panel') { powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/windows-media-session.ps1 | Out-String }
+            if ($do -notcontains 'early') { $p.Refresh() }
+            $fresh = Get-Process -Id $p.Id
+            "window used $($p.MainWindowHandle), now $($fresh.MainWindowHandle) '$($fresh.MainWindowTitle)' responding $($fresh.Responding)"
+            "close sent: $($p.CloseMainWindow())"
             $clock = [Diagnostics.Stopwatch]::StartNew()
             if ($p.WaitForExit(6000)) { "CLOSED in $($clock.ElapsedMilliseconds) ms, exit code $($p.ExitCode)"; return }
-            $p.Refresh()
-            "HUNG: window $($p.MainWindowHandle) responding $($p.Responding)"
-            if ((Test-Path $cdb) -and -not $script:dumped) {
-              $script:dumped = $true
-              & $cdb -pv -p $p.Id -c '~*kn 40; qd' | Select-Object -Last 600
-            }
-            $p.Kill()
+            $fresh = Get-Process -Id $p.Id -ErrorAction SilentlyContinue
+            "HUNG: window $($fresh.MainWindowHandle) responding $($fresh.Responding) threads $($fresh.Threads.Count)"
+            if ($script:dumps++ -lt 2) { & $cdb -pv -p $p.Id -c '~*kn 40; qd' | Select-Object -Last 400 }
+            "second close sent: $($fresh.CloseMainWindow()), closed: $($p.WaitForExit(3000))"
+            if (-not $p.HasExited) { $p.Kill() }
           }
-          Try-Close idle $false $false close
-          Try-Close second $false $true close
-          Try-Close play $true $false close
-          Try-Close play-quit $true $false quit
-          Try-Close all $true $true close
+          Try-Close log log,play
+          Try-Close early early,play
+          Try-Close repeat repeat,play
+          Try-Close panel play,panel
+          Try-Close all early,log,second,repeat,play,panel
+      - if: always()
+        shell: pwsh
+        run: |
+          foreach ($i in 1..2) {
+            "#### smoke $i"
+            try { scripts/windows-smoke.ps1 -Package pkg -Music crates/wrenn-core/tests/fixtures -Out "smoke$i"; "SMOKE $i OK" } catch { "SMOKE $i FAILED: $_" }
+          }
