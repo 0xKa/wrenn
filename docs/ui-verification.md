@@ -35,6 +35,12 @@ Rune scenes do not encode a window size themselves; `--size WxH` sets the headle
 `scripts/snaps` automatically passes `--size 900x600` for `narrow` / `narrow-*` scenes and
 `--size 420x620` for `small` / `small-*` scenes unless an explicit `--size` is passed after `--`.
 
+## README screenshots
+
+The README shows four scenes from `assets/screenshots/`: `library`, `light`, `cover-colors` and
+`focus-fan`. When their look changes, render each again with
+`target/debug/wrenn --snap assets/screenshots/<scene>.png --scene <scene> --size 1280x800 --settle --scale 2`.
+
 ## Scenes
 
 A scene is a named starting state, defined in `SCENES` in `crates/wrenn/src/main.rs`. Each scene is

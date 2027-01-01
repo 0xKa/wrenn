@@ -1,19 +1,17 @@
-# Wrenn
+<div align="center">
+  <img src="assets/icons/wrenn.svg" alt="Wrenn's icon, a white paper wren" width="128" height="128">
+  <h1>Wrenn</h1>
+  <p>A lightweight desktop music player for your local music library.</p>
+</div>
 
-A lightweight desktop music player for your local music library. Fast, minimal and keyboard
-friendly, with playlists you can export and import.
+Fast, minimal and keyboard friendly, with playlists you can export and import. Written in Rust with
+the [Rune](https://github.com/anomalyco/rune) UI framework, for Linux first.
 
-Wrenn is in early development. It is written in Rust with the [Rune](https://github.com/anomalyco/rune)
-UI framework and targets Linux first, with macOS and Windows later.
+**Install:** download the [latest release](https://github.com/0xKa/wrenn/releases/latest) and run its `install.sh`.
 
-## Building
+**Build:** with the latest stable Rust and mpv's development files (`mpv-devel` or `libmpv-dev`), run `cargo run -p wrenn`.
 
-You need the latest stable Rust and [`rune-cli`](https://github.com/anomalyco/rune/tree/dev/crates/rune-cli),
-installed at the Rune revision in `.rune-pin.json`:
-
-```sh
-cargo install --locked --git https://github.com/anomalyco/rune --rev "$(jq -r .rev .rune-pin.json)" rune-cli
-cargo run -p wrenn
-```
-
-`rune dev -p wrenn` runs Wrenn and reloads it as you edit.
+| | |
+|---|---|
+| ![The library in the dark theme](assets/screenshots/library.png) | ![The library in the light theme](assets/screenshots/light.png) |
+| ![Colors taken from the cover of the playing song](assets/screenshots/cover-colors.png) | ![The big view, with the covers spread out](assets/screenshots/focus-fan.png) |
