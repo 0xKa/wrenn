@@ -10,6 +10,7 @@ and Removed. See docs/releasing.md.
 
 - Go back and forward between the pages you opened with the side buttons of the mouse, `Alt+Left` and
   `Alt+Right`, or the back and forward keys of the keyboard. In the big view, back closes it.
+- Swipe sideways with two fingers on the touchpad to go back or forward.
 
 ### Changed
 

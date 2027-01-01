@@ -11,6 +11,7 @@ mod persistence;
 mod settings;
 mod song_art;
 mod state;
+mod swipe;
 mod theme;
 mod tint;
 mod ui;
@@ -1290,7 +1291,10 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
-    use rune::{Env, FileDialogKind, Key, KeyEvent, Phase, PointerButton, Runtime, SaveFileChoice};
+    use rune::{
+        Env, FileDialogKind, GesturePhase, Key, KeyEvent, Phase, PointerButton, Runtime,
+        SaveFileChoice, WheelEvent,
+    };
     use wrenn_audio::{Player, PlayerEvent};
     use wrenn_core::{Library, TrackId, scan};
 
@@ -5367,6 +5371,67 @@ mod tests {
             assert!(rt.state.rename_dialog.is_some(), "{way}");
             assert_eq!(rt.state.view, artist(LANTERNS), "{way}");
         }
+    }
+
+    /// Moves two fingers on a touchpad by each of `moves`, then lifts them.
+    fn two_fingers(rt: &mut Runtime<State>, moves: &[(f32, f32)]) {
+        let at = |dx, dy| WheelEvent::new(dx, dy).at(300.0, 300.0).precise(true);
+        for (i, &(dx, dy)) in moves.iter().enumerate() {
+            let phase = if i == 0 {
+                GesturePhase::Began
+            } else {
+                GesturePhase::Moved
+            };
+            rt.wheel_event(at(dx, dy).phase(phase));
+            rt.frame(0.016);
+        }
+        rt.wheel_event(at(0.0, 0.0).phase(GesturePhase::Ended));
+        rt.frame(0.1);
+        rt.settle_all();
+    }
+
+    #[test]
+    fn a_sideways_swipe_goes_one_page_back_or_forward() {
+        for size in [(1280.0, 500.0), (420.0, 560.0)] {
+            let mut rt = history_rt(size);
+            update(&mut rt, |s| s.set_view(View::Artists));
+            update(&mut rt, |s| s.set_view(View::Songs));
+            let right = [(100.0, 10.0); 40];
+            // However far it goes.
+            two_fingers(&mut rt, &right);
+            assert_eq!(rt.state.view, View::Artists, "{size:?}");
+            two_fingers(&mut rt, &right.map(|(x, y)| (-x, y)));
+            assert_eq!(rt.state.view, View::Songs, "{size:?}");
+            // Too short.
+            two_fingers(&mut rt, &right[..8]);
+            assert_eq!(rt.state.view, View::Songs, "{size:?}");
+        }
+    }
+
+    #[test]
+    fn scrolling_a_list_is_never_a_swipe() {
+        let list = "tracks/viewport-scroll-area/viewport";
+        let place = |rt: &Runtime<State>| rt.scroll_offset_f64(list).unwrap().1;
+        let mut rt = history_rt((1280.0, 500.0));
+        update(&mut rt, |s| s.set_view(View::Artists));
+        update(&mut rt, |s| s.set_view(View::Songs));
+        // Down, and then also sideways.
+        let mut moves = vec![(5.0, -60.0); 10];
+        moves.extend([(200.0, -20.0); 20]);
+        two_fingers(&mut rt, &moves);
+        assert_eq!(rt.state.view, View::Songs);
+        let down = place(&rt);
+        assert!(down > 500.0, "{down}");
+        // It starts a bit sideways, but turns out to be a scroll.
+        let mut moves = vec![(12.0, 0.0), (0.0, -24.0)];
+        moves.extend([(0.0, -60.0); 10]);
+        two_fingers(&mut rt, &moves);
+        assert_eq!(rt.state.view, View::Songs);
+        assert!(place(&rt) > down + 400.0, "{} after {down}", place(&rt));
+        // The wheel of a mouse, also when it tilts.
+        rt.wheel_xy(300.0, 300.0, 5000.0, 0.0);
+        rt.frame(0.1);
+        assert_eq!(rt.state.view, View::Songs);
     }
 
     #[test]

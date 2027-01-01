@@ -99,6 +99,10 @@ entry in the same commit.
   scroll viewport around that element, or none. `.scroll_bar_styled(..)` and `SortableList` put the
   viewport in an area of its own, so use a key path such as
   `tracks/viewport-scroll-area/viewport`. *Confirmed at `ebcbdc9`.*
+- **A touchpad scroll is 12 points for each step that Wayland reports**, so a centimeter of finger
+  movement is over 1000 points in `WheelEvent::dx` and `dy`. An `El::on_wheel` handler hears a scroll
+  before the scroll viewports inside it. If it returns `false`, a viewport takes the rest of that
+  gesture and the handler hears nothing until the next one. *Confirmed at `ebcbdc9`.*
 - **A `SegmentedControl` cuts its longer labels.** Its segments share the width equally, so "Accent only"
   was cut while "Off" beside it had room to spare. Enable `Kit::segments_fit_labels` (as Wrenn does in
   `theme::build_kit`) and pass a width in points, because the option does nothing with `.width(None)`.

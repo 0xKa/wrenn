@@ -70,6 +70,9 @@ Every panel is a sheet of paper resting on a desk. At the default 1280×800 wind
   skipped. The side buttons of the mouse, `Alt+Left` and `Alt+Right`, and the back and forward keys of a
   keyboard do the same, and forward undoes a step back. There is no forward button. In the big view, back
   closes it. Under a dialog they do nothing.
+- **Swiping:** two fingers moved sideways on a touchpad do the same as the side buttons of the mouse. The
+  content's direction counts: moving it to the right goes back. One swipe is one page, after about a
+  centimeter, and a scroll that starts up or down never turns into a swipe (`swipe.rs`).
 - **An empty library** only has the two buttons, at the top right. The wren is on the card in the middle.
 - **Now-playing sheet:** top right, with the big cover, title, artist, seek bar, transport
   controls, and a compact volume bar (mute toggle, slider, and mono percentage) below a hairline

@@ -39,6 +39,7 @@ use crate::paths::{dropped_paths_to_folders, short_folder_label, tilde_path};
 use crate::persistence::PersistedPlayback;
 use crate::settings::{SettingChange, Settings, Theme, parse_days};
 use crate::song_art::SongArt;
+use crate::swipe::Swipe;
 use crate::tint::Tint;
 use crate::ui::LayoutMode;
 use crate::volume::{DEFAULT_VOLUME, Volumes};
@@ -392,6 +393,7 @@ pub struct State {
     // Navigation, search, sort, selection (cached visible lists)
     pub view: View,
     pub history: History,
+    pub swipe: Swipe,
     pub search: TextEdit,
     pub sort: Option<(String, SortDir)>,
     pub table: TableState,
@@ -590,6 +592,7 @@ impl State {
             scan_progress: None,
             view: View::Songs,
             history: History::default(),
+            swipe: Swipe::default(),
             search: TextEdit::new(""),
             sort: None,
             table: TableState::new().key("tracks"),

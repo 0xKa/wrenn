@@ -26,7 +26,7 @@ use rune_kit::{Toast, ToastRegion};
 
 use crate::history::Step;
 use crate::state::State;
-use crate::theme;
+use crate::{swipe, theme};
 
 /// Breakpoint below which Wrenn switches from Desktop to the Narrow push-docked rail.
 pub const NARROW_MAX_W: f32 = 1080.0;
@@ -295,6 +295,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             s.navigate(step, tx);
             true
         })
+        .on_wheel(swipe::on_wheel)
 }
 
 /// A message with an "Undo" button beside it. A long message is cut off, so the buttons always fit.
