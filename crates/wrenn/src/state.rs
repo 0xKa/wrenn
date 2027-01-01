@@ -4,6 +4,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Duration;
 
@@ -447,6 +448,8 @@ pub struct State {
     pub backend: Option<BackendHandles>,
     pending_control_socket: Option<BoundControlSocket>,
     control_server: Option<ControlServer>,
+    /// The handle of the window on Windows, once it exists.
+    native_window: Rc<Cell<Option<isize>>>,
     control_bg_rx: Option<Receiver<BgEvent>>,
     pending_reload_replies: Vec<(u64, Sender<ControlReply>)>,
     pub player: Option<Box<dyn Player>>,
@@ -629,6 +632,7 @@ impl State {
             backend: None,
             pending_control_socket: None,
             control_server: None,
+            native_window: Rc::default(),
             control_bg_rx: None,
             pending_reload_replies: Vec::new(),
             player: None,
@@ -725,6 +729,12 @@ impl State {
     /// opened once the library finishes loading.
     pub fn with_launch_paths(mut self, paths: Vec<PathBuf>) -> Self {
         self.pending_launch_paths = paths;
+        self
+    }
+
+    /// Shares where `App::on_window` leaves the handle of the window.
+    pub fn with_native_window(mut self, window: Rc<Cell<Option<isize>>>) -> Self {
+        self.native_window = window;
         self
     }
 
@@ -4101,7 +4111,7 @@ impl State {
         // 3. Flush queued playback commands to the audio backend, and start deferred OS media
         // controls registration once the first frame has settled (`poll` runs after frame 1).
         if let Some(backend) = self.backend.as_mut() {
-            backend.ensure_media_controls_started();
+            backend.ensure_media_controls_started(self.native_window.get());
         }
         self.flush_player_commands();
 

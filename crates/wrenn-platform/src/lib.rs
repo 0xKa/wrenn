@@ -24,8 +24,8 @@ pub enum Error {
     SessionBus(String),
     #[error("media controls backend error: {0}")]
     Backend(String),
-    #[error("not supported on this system yet")]
-    Unsupported,
+    #[error("Windows needs the app's window for them")]
+    NoWindow,
 }
 
 /// Identity configuration used to register Wrenn with the OS media controls service.
@@ -40,6 +40,11 @@ pub struct Config {
     /// Matches the application ID reported via `rune::set_app_id`. Retained for MPRIS
     /// `DesktopEntry` support (not yet exposed by `souvlaki` 0.9).
     pub desktop_entry: Option<String>,
+    /// The handle (`HWND`) of the app's window. Windows needs it, and nothing else uses it.
+    pub window: Option<isize>,
+    /// Picture for songs without a cover. Only Windows uses it: `souvlaki` can't take a cover away
+    /// there, so the one of the song before would stay.
+    pub fallback_cover: Option<PathBuf>,
 }
 
 impl Default for Config {
@@ -48,6 +53,8 @@ impl Default for Config {
             dbus_name: "wrenn".to_owned(),
             display_name: "Wrenn".to_owned(),
             desktop_entry: Some("dev.wrenn.Wrenn".to_owned()),
+            window: None,
+            fallback_cover: None,
         }
     }
 }
@@ -97,6 +104,7 @@ pub enum ControlEvent {
 pub struct MediaControls {
     inner: souvlaki::MediaControls,
     dbus_name: String,
+    fallback_cover: Option<PathBuf>,
 }
 
 impl fmt::Debug for MediaControls {
@@ -118,15 +126,17 @@ impl MediaControls {
         config: Config,
         on_event: impl Fn(ControlEvent) + Send + 'static,
     ) -> Result<Self, Error> {
-        // souvlaki panics on Windows without a window handle, which Wrenn doesn't pass yet.
-        if cfg!(windows) {
-            return Err(Error::Unsupported);
+        // souvlaki panics without it.
+        if cfg!(windows) && config.window.is_none() {
+            return Err(Error::NoWindow);
         }
         let resolved_dbus_name = prepare_dbus_name(&config.dbus_name)?;
         let platform_config = souvlaki::PlatformConfig {
             dbus_name: &resolved_dbus_name,
             display_name: &config.display_name,
-            hwnd: None,
+            hwnd: config
+                .window
+                .map(|window| std::ptr::without_provenance_mut(window.cast_unsigned())),
         };
         let mut inner = souvlaki::MediaControls::new(platform_config)
             .map_err(|err| Error::Backend(err.to_string()))?;
@@ -142,6 +152,7 @@ impl MediaControls {
         Ok(Self {
             inner,
             dbus_name: resolved_dbus_name,
+            fallback_cover: config.fallback_cover,
         })
     }
 
@@ -164,6 +175,9 @@ impl MediaControls {
 
     /// Publishes track metadata (including a `file://` URL for `cover_path` when present).
     pub fn set_metadata(&mut self, metadata: Metadata) -> Result<(), Error> {
+        if cfg!(windows) {
+            return self.set_metadata_on_windows(&metadata);
+        }
         let cover_url = metadata.cover_path.as_deref().and_then(resolve_cover_url);
         let duration = metadata.duration_ms.map(clamp_duration_ms);
         let mapped = MediaMetadata {
@@ -176,6 +190,30 @@ impl MediaControls {
         self.inner
             .set_metadata(mapped)
             .map_err(|err| Error::Backend(err.to_string()))
+    }
+
+    /// `souvlaki` keeps what the last song had for everything that is missing, and publishes nothing
+    /// if the cover can't be read.
+    fn set_metadata_on_windows(&mut self, metadata: &Metadata) -> Result<(), Error> {
+        let covers = [&metadata.cover_path, &self.fallback_cover]
+            .into_iter()
+            .flatten()
+            .map(|path| Some(windows_cover_url(path)))
+            .chain([None]);
+        let mut result = Ok(());
+        for cover_url in covers {
+            result = self.inner.set_metadata(MediaMetadata {
+                title: Some(metadata.title.as_deref().unwrap_or_default()),
+                album: Some(metadata.album.as_deref().unwrap_or_default()),
+                artist: Some(metadata.artist.as_deref().unwrap_or_default()),
+                cover_url: cover_url.as_deref(),
+                duration: metadata.duration_ms.map(clamp_duration_ms),
+            });
+            if result.is_ok() {
+                break;
+            }
+        }
+        result.map_err(|err| Error::Backend(err.to_string()))
     }
 
     /// Publishes the current playback status and anchor position.
@@ -256,6 +294,11 @@ pub(crate) fn clamp_duration_ms(ms: u64) -> Duration {
 /// Normalizes a volume level to `0.0..=1.0`, rejecting `NaN` and infinities.
 pub(crate) fn normalize_volume(volume: f64) -> Option<f64> {
     volume.is_finite().then(|| volume.clamp(0.0, 1.0))
+}
+
+/// What `souvlaki` wants on Windows: it removes `file://` and opens the rest as a normal path.
+fn windows_cover_url(path: &Path) -> String {
+    format!("file://{}", path.display())
 }
 
 /// Converts a local filesystem path to a percent-encoded `file://` URL, resolving relative paths
@@ -376,6 +419,21 @@ mod tests {
         assert_eq!(cfg.dbus_name, "wrenn");
         assert_eq!(cfg.display_name, "Wrenn");
         assert_eq!(cfg.desktop_entry.as_deref(), Some("dev.wrenn.Wrenn"));
+    }
+
+    #[test]
+    fn covers_on_windows_are_plain_paths() {
+        assert_eq!(
+            windows_cover_url(Path::new(r"C:\My Music\é.jpg")),
+            r"file://C:\My Music\é.jpg"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_missing_window_is_an_error_on_windows() {
+        let controls = MediaControls::new(Config::default(), |_| {});
+        assert!(matches!(controls, Err(Error::NoWindow)));
     }
 
     #[cfg(windows)]

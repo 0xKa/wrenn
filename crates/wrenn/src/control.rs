@@ -18,12 +18,9 @@ use wrenn_core::{AlbumId, TrackId, decode_cli_path_arg};
 
 use crate::state::State;
 
-#[cfg(unix)]
 mod unix_server {
-    use std::fs::{self, File, OpenOptions, Permissions, TryLockError};
+    use std::fs::{self, File, OpenOptions, TryLockError};
     use std::io::{self, Read, Write};
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-    use std::os::unix::net::{UnixListener, UnixStream};
     use std::path::PathBuf;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -33,7 +30,8 @@ mod unix_server {
 
     use rune::Waker;
     use wrenn_cli::control::{
-        CLIENT_TIMEOUT, ControlReply, MAX_REQUEST_BYTES, encode_reply, parse_request_line,
+        CLIENT_TIMEOUT, ControlReply, MAX_REQUEST_BYTES, UnixListener, UnixStream, encode_reply,
+        parse_request_line,
     };
     use wrenn_core::{ControlSocketPath, validate_unix_socket_path_len};
 
@@ -99,14 +97,11 @@ mod unix_server {
 
             // Acquire an exclusive lock before touching `control.sock` so two concurrent launches
             // after a stale socket never race to unlink each other's fresh socket.
-            let lock_file = OpenOptions::new()
-                .read(true)
-                .write(true)
-                .create(true)
-                .truncate(false)
-                .mode(0o600)
-                .open(&lock_path)
-                .map_err(BindError::Io)?;
+            let mut options = OpenOptions::new();
+            options.read(true).write(true).create(true).truncate(false);
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+            let lock_file = options.open(&lock_path).map_err(BindError::Io)?;
 
             match lock_file.try_lock() {
                 Ok(()) => {}
@@ -138,7 +133,11 @@ mod unix_server {
                 Err(err) => return Err(BindError::Io(err)),
             };
 
-            if let Err(err) = fs::set_permissions(&path, Permissions::from_mode(0o600)) {
+            // Windows has no modes: a file there is as private as the folder it is in.
+            #[cfg(unix)]
+            if let Err(err) =
+                fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o600))
+            {
                 drop(listener);
                 let _ = fs::remove_file(&path);
                 return Err(BindError::Io(err));
@@ -423,41 +422,8 @@ mod unix_server {
     }
 }
 
-#[cfg(not(unix))]
-mod unix_server {
-    use std::io;
-    use std::sync::mpsc::Sender;
-
-    use rune::Waker;
-
-    use crate::worker::BgEvent;
-
-    #[allow(dead_code)]
-    pub struct BoundControlSocket;
-
-    pub struct ControlServer;
-
-    impl ControlServer {
-        pub fn start(
-            _bound: BoundControlSocket,
-            _bg_tx: Sender<BgEvent>,
-            _waker: Waker,
-        ) -> io::Result<Self> {
-            Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "control socket is only supported on Unix",
-            ))
-        }
-
-        pub fn shutdown_and_join(&mut self) {}
-    }
-}
-
-#[cfg(unix)]
 #[allow(unused_imports)]
-pub use unix_server::BindError;
-#[allow(unused_imports)]
-pub use unix_server::{BoundControlSocket, ControlServer};
+pub use unix_server::{BindError, BoundControlSocket, ControlServer};
 
 /// Applies a validated [`ControlCommand`] to [`State`] on the UI thread, sends the reply, and
 /// returns `true` when visible UI state changed.
@@ -812,7 +778,6 @@ fn validate_track_ids(state: &State, raw_ids: &[i64]) -> Result<Vec<TrackId>, St
 }
 
 /// Converts a slice of `PathBuf`s into UTF-8 lossy strings for `ControlCommand::Open`.
-#[cfg(unix)]
 pub fn paths_to_strings(paths: &[PathBuf]) -> Vec<String> {
     paths
         .iter()

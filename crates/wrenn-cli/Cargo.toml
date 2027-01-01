@@ -4,11 +4,19 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+# The `wrenn` command in Windows terminals. See docs/windows.md.
+[[bin]]
+name = "wrenn-console"
+path = "src/main.rs"
+
 [dependencies]
 ctrlc.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 wrenn-core = { path = "../wrenn-core" }
+
+[target.'cfg(windows)'.dependencies]
+uds_windows.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

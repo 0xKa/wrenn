@@ -3,7 +3,6 @@
 #[cfg(unix)]
 use std::ffi::OsStr;
 use std::ffi::OsString;
-#[cfg(unix)]
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
@@ -237,16 +236,16 @@ fn hex_val(b: u8) -> Option<u8> {
 }
 
 /// Maximum Unix domain socket path length in bytes (`sun_path` minus the NUL terminator:
-/// 107 bytes on Linux, 103 bytes on BSD/macOS).
-#[cfg(unix)]
-pub const MAX_UNIX_SOCKET_PATH_BYTES: usize = if cfg!(target_os = "linux") { 107 } else { 103 };
+/// 107 bytes on Linux and Windows, 103 bytes on BSD/macOS).
+pub const MAX_UNIX_SOCKET_PATH_BYTES: usize = if cfg!(any(target_os = "linux", windows)) {
+    107
+} else {
+    103
+};
 
 /// Validates that `path` fits within the OS Unix domain socket `sun_path` byte limit.
-#[cfg(unix)]
 pub fn validate_unix_socket_path_len(path: &Path) -> io::Result<()> {
-    use std::os::unix::ffi::OsStrExt;
-
-    let len = path.as_os_str().as_bytes().len();
+    let len = path.as_os_str().len();
     if len > MAX_UNIX_SOCKET_PATH_BYTES {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -260,7 +259,6 @@ pub fn validate_unix_socket_path_len(path: &Path) -> io::Result<()> {
 }
 
 /// Resolved Unix domain control socket path and ownership policy.
-#[cfg(unix)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ControlSocketPath {
     /// Full path to `control.sock`.
@@ -270,12 +268,28 @@ pub struct ControlSocketPath {
     pub private_dir: bool,
 }
 
-#[cfg(unix)]
 impl ControlSocketPath {
     /// Resolves the control socket location:
     /// - `<data-dir>/control.sock` when `--data-dir` is set,
     /// - `$XDG_RUNTIME_DIR/wrenn/control.sock` otherwise, or
     /// - `/tmp/wrenn-<uid>/control.sock` if `XDG_RUNTIME_DIR` is unset or empty.
+    ///
+    /// On Windows it is next to the library instead, in a folder only the user can open.
+    #[cfg(windows)]
+    pub fn resolve(data_dir: Option<&Path>) -> io::Result<Self> {
+        let path = match data_dir {
+            Some(dir) => dir.join("control.sock"),
+            None => DataPaths::user_default()
+                .db_path
+                .with_file_name("control.sock"),
+        };
+        Ok(Self {
+            path,
+            private_dir: false,
+        })
+    }
+
+    #[cfg(unix)]
     pub fn resolve(data_dir: Option<&Path>) -> io::Result<Self> {
         let runtime_dir = non_empty_env("XDG_RUNTIME_DIR");
         let uid = if data_dir.is_none() && runtime_dir.is_none() {
@@ -286,6 +300,7 @@ impl ControlSocketPath {
         Ok(Self::resolve_with(data_dir, runtime_dir.as_deref(), uid))
     }
 
+    #[cfg(unix)]
     fn resolve_with(data_dir: Option<&Path>, xdg_runtime_dir: Option<&OsStr>, uid: u32) -> Self {
         if let Some(dir) = data_dir {
             return Self {
@@ -326,12 +341,11 @@ impl ControlSocketPath {
         let Some(parent) = self.path.parent().filter(|p| !p.as_os_str().is_empty()) else {
             return Ok(());
         };
+        #[cfg(unix)]
         if self.private_dir {
-            let uid = current_uid()?;
-            ensure_private_socket_dir(parent, uid, true)
-        } else {
-            std::fs::create_dir_all(parent)
+            return ensure_private_socket_dir(parent, current_uid()?, true);
         }
+        std::fs::create_dir_all(parent)
     }
 
     /// Validates the socket's parent directory before connecting from a client.
@@ -340,14 +354,13 @@ impl ControlSocketPath {
     /// client treats as "not running"), and `io::ErrorKind::PermissionDenied` if it exists as a
     /// symlink or is owned by another user.
     pub fn validate_dir_for_client(&self) -> io::Result<()> {
-        if !self.private_dir {
-            return Ok(());
+        #[cfg(unix)]
+        if self.private_dir
+            && let Some(parent) = self.path.parent().filter(|p| !p.as_os_str().is_empty())
+        {
+            return ensure_private_socket_dir(parent, current_uid()?, false);
         }
-        let Some(parent) = self.path.parent().filter(|p| !p.as_os_str().is_empty()) else {
-            return Ok(());
-        };
-        let uid = current_uid()?;
-        ensure_private_socket_dir(parent, uid, false)
+        Ok(())
     }
 }
 

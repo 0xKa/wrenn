@@ -112,7 +112,7 @@ We also checked Rune at pinned revision `ebcbdc9`:
     and starts playback as soon as indexing finishes.
   - `.wrenn`, `.m3u`, and `.m3u8` files are imported as playlists.
   - Directory arguments are added as music folders and scanned.
-  - **Single-instance forwarding:** on Unix, Wrenn is single-instance per data directory via an
+  - **Single-instance forwarding:** Wrenn is single-instance per data directory via an
     exclusive `control.lock` file and its control socket (`<data-dir>/control.sock`,
     `$XDG_RUNTIME_DIR/wrenn/control.sock`, or `/tmp/wrenn-<uid>/control.sock`). Launching a second
     non-headless GUI instance for the same data directory retries briefly if the primary is still
@@ -152,8 +152,7 @@ runs it with `--bin` pointing at the bundled binary. See docs/releasing.md.
 
 - `MediaControls::set_volume` is a no-op outside Unix/MPRIS (`MediaControls::supports_volume()`
   returns `false` on macOS/Windows).
-- Windows SMTC requires an `HWND` in `souvlaki::PlatformConfig::hwnd`, and `souvlaki` panics without
-  one. Wrenn doesn't pass it yet, so `MediaControls::new` returns `Error::Unsupported` on Windows.
-  Rune's `WindowHandle::with_raw_handle` gives the handle. See `docs/windows.md`.
+- Windows SMTC requires an `HWND` in `souvlaki::PlatformConfig::hwnd`. `Config::window` carries it, and
+  `MediaControls::new` returns `Error::NoWindow` without it. See `docs/windows.md`.
 - macOS Now Playing requires an app bundle or `NSApplication` run loop; `MediaControls::new` should
   be verified on macOS when macOS support begins.

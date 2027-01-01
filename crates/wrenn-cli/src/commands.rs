@@ -1013,7 +1013,7 @@ fn cmd_folder_add_or_forward(
             }
             Ok(())
         }
-        Err(ClientError::NotRunning | ClientError::Unsupported) => {
+        Err(ClientError::NotRunning) => {
             let mut lib = Library::open(&paths.db_path)?;
             cmd_folder_add(&mut lib, paths, &abs, json, stdout, stderr, cancel)
         }
@@ -1043,7 +1043,7 @@ fn cmd_folder_remove_or_forward(
             }
             Ok(())
         }
-        Err(ClientError::NotRunning | ClientError::Unsupported) => {
+        Err(ClientError::NotRunning) => {
             let mut lib = Library::open(&paths.db_path)?;
             cmd_folder_remove(&mut lib, dir, json, stdout)
         }
@@ -1072,7 +1072,7 @@ fn cmd_scan_or_forward(
             }
             Ok(())
         }
-        Err(ClientError::NotRunning | ClientError::Unsupported) => {
+        Err(ClientError::NotRunning) => {
             let mut lib = Library::open(&paths.db_path)?;
             cmd_scan(&mut lib, paths, json, stdout, stderr, cancel)
         }

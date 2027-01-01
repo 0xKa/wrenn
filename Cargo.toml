@@ -23,6 +23,7 @@ serde_json = "1"
 souvlaki = { version = "0.9", default-features = false, features = ["use_zbus"] }
 tempfile = "3.27"
 thiserror = "2.0"
+uds_windows = "1.2"
 unicode-normalization = "0.1"
 walkdir = "2.5"
 xattr = "1.6"

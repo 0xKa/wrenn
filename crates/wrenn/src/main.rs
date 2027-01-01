@@ -23,7 +23,9 @@ mod volume;
 mod window;
 mod worker;
 
+use std::cell::Cell;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use rune::{
@@ -51,7 +53,7 @@ pub const APP_ID: &str = "dev.wrenn.Wrenn";
 
 /// 256×256 PNG window icon passed to `rune::set_app_icon` (Wayland `xdg-toplevel-icon-v1`,
 /// X11 `_NET_WM_ICON`, Windows/macOS window icon).
-const APP_ICON_PNG: &[u8] = include_bytes!("../../../assets/icons/png/wrenn-256.png");
+pub(crate) const APP_ICON_PNG: &[u8] = include_bytes!("../../../assets/icons/png/wrenn-256.png");
 
 /// A named starting state for headless snapshots, scripts and tests. See docs/ui-verification.md.
 pub type Scene = (&'static str, fn(&mut State));
@@ -288,7 +290,6 @@ fn has_tooling_flags(args: &[String]) -> bool {
 /// Returns `true` for Rune live-reload dev runs (`rune dev -p wrenn`), which compile with the
 /// `hot` feature and/or set `RUNE_HOT=1`. Live-reload runs skip single-instance forwarding so
 /// they open their own dev window instead of forwarding to an installed Wrenn instance.
-#[cfg(unix)]
 fn is_hot_reload_run() -> bool {
     is_hot_reload_with(
         cfg!(feature = "hot"),
@@ -296,12 +297,10 @@ fn is_hot_reload_run() -> bool {
     )
 }
 
-#[cfg(any(unix, test))]
 fn is_hot_reload_with(hot_feature: bool, rune_hot_env: Option<&std::ffi::OsStr>) -> bool {
     hot_feature || rune_hot_env.is_some_and(|v| v == "1")
 }
 
-#[cfg(unix)]
 enum SingleInstanceOutcome {
     Primary(Option<control::BoundControlSocket>),
     Forwarded,
@@ -310,13 +309,10 @@ enum SingleInstanceOutcome {
 
 /// Maximum time a second instance retries connecting while the lock holder finishes binding its
 /// control socket.
-#[cfg(unix)]
 const SINGLE_INSTANCE_RETRY_WINDOW: std::time::Duration = std::time::Duration::from_millis(1200);
 
-#[cfg(unix)]
 const SINGLE_INSTANCE_RETRY_STEP: std::time::Duration = std::time::Duration::from_millis(25);
 
-#[cfg(unix)]
 fn send_with_startup_retry(
     socket_path: &std::path::Path,
     cmd: &wrenn_cli::control::ControlCommand,
@@ -338,7 +334,6 @@ fn send_with_startup_retry(
     }
 }
 
-#[cfg(unix)]
 fn acquire_or_forward_single_instance(
     explicit_data_dir: Option<&std::path::Path>,
     launch_paths: &[PathBuf],
@@ -357,6 +352,8 @@ fn acquire_or_forward_single_instance(
     match control::BoundControlSocket::bind(&location) {
         Ok(bound) => SingleInstanceOutcome::Primary(Some(bound)),
         Err(control::BindError::AlreadyRunning) => {
+            // Windows only lets a window come to the front if the program in use allows it.
+            rune::allow_foreground(None);
             let deadline = std::time::Instant::now() + SINGLE_INSTANCE_RETRY_WINDOW;
             if !launch_paths.is_empty() {
                 let open_cmd = ControlCommand::Open {
@@ -435,7 +432,6 @@ fn main() {
     let headless = rune::is_headless();
     let is_tooling = headless || has_tooling_flags(&raw_args);
 
-    #[cfg(unix)]
     let bound_control = if is_tooling || is_hot_reload_run() {
         None
     } else {
@@ -445,8 +441,6 @@ fn main() {
             SingleInstanceOutcome::ForwardFailed => std::process::exit(1),
         }
     };
-    #[cfg(not(unix))]
-    let bound_control: Option<control::BoundControlSocket> = None;
 
     if !headless && let Err(err) = rune::set_app_icon(APP_ICON_PNG) {
         eprintln!("wrenn: failed to set app icon: {err}");
@@ -473,6 +467,8 @@ fn main() {
         spec.size = (w as f32, h as f32);
     }
 
+    let native_window = Rc::new(Cell::new(None));
+    let window_of_state = Rc::clone(&native_window);
     let mut app = App::new_with(spec, move || {
         let Some(paths) = paths else {
             return State::demo();
@@ -489,7 +485,9 @@ fn main() {
         .with_window(window.unwrap_or_default())
         .with_launch_paths(launch_paths)
         .with_optional_control_socket(bound_control)
-    });
+        .with_native_window(window_of_state)
+    })
+    .on_window(move |window| native_window.set(win32_handle(window)));
     if let Some(window) = window {
         app = app
             .maximized(window.maximized)
@@ -518,6 +516,19 @@ fn main() {
         })
         .on_quit(|s, _| s.flush_on_quit())
         .run();
+}
+
+/// The handle media controls need on Windows. `None` on other systems.
+fn win32_handle(window: &rune::WindowHandle) -> Option<isize> {
+    use rune::raw_window_handle::RawWindowHandle;
+
+    window
+        .with_raw_handle(|handle| match handle.as_raw() {
+            RawWindowHandle::Win32(handle) => Some(handle.hwnd.get()),
+            _ => None,
+        })
+        .ok()
+        .flatten()
 }
 
 /// Hears the window's size and whether it's maximized. Never called in headless runs.
@@ -3890,7 +3901,6 @@ mod tests {
         assert!(wrenn_cli::should_dispatch_cli(&cli_args));
     }
 
-    #[cfg(unix)]
     fn drive_cli(rt: &mut Runtime<State>, data_dir: &Path, args: &[&str]) -> (i32, String, String) {
         let mut full: Vec<String> = Vec::with_capacity(args.len() + 2);
         full.push("--data-dir".to_owned());
@@ -3920,20 +3930,21 @@ mod tests {
         handle.join().expect("CLI client thread panicked")
     }
 
-    #[cfg(unix)]
     #[test]
     fn control_socket_end_to_end_drives_playback_queue_and_rejects_bad_requests() {
         use std::io::{BufRead, BufReader, Write};
-        use std::os::unix::fs::PermissionsExt;
-        use std::os::unix::net::UnixStream;
+        use wrenn_cli::control::UnixStream;
 
         let tmp = tempfile::tempdir().unwrap();
         let sock_path = tmp.path().join("control.sock");
         let bound = control::BoundControlSocket::bind_path(&sock_path).unwrap();
 
-        // Socket mode must be 0600.
-        let mode = fs::metadata(&sock_path).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&sock_path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "only the user may connect");
+        }
 
         let mut state = State::demo().with_control_socket(bound);
         let t1 = state.tracks[0].id.0;
@@ -4153,10 +4164,9 @@ mod tests {
         assert!(!sock_path.exists());
     }
 
-    #[cfg(unix)]
     #[test]
     fn stale_control_socket_is_removed_and_rebound() {
-        use std::os::unix::net::UnixListener;
+        use wrenn_cli::control::UnixListener;
 
         let tmp = tempfile::tempdir().unwrap();
         let sock_path = tmp.path().join("control.sock");
@@ -4171,7 +4181,6 @@ mod tests {
         let _ = fs::remove_file(&sock_path);
     }
 
-    #[cfg(unix)]
     #[test]
     fn forwarded_folder_scan_and_library_changed_sync_live_backend_state() {
         let tmp = tempfile::tempdir().unwrap();
@@ -4334,7 +4343,6 @@ mod tests {
         assert!(!is_hot_reload_with(false, None));
     }
 
-    #[cfg(unix)]
     #[test]
     fn single_instance_forwards_launch_paths_and_show_to_running_instance() {
         let tmp = tempfile::tempdir().unwrap();
@@ -4369,11 +4377,10 @@ mod tests {
         assert!(!sock_path.exists());
     }
 
-    #[cfg(unix)]
     #[test]
     fn parallel_bind_after_stale_socket_allows_only_one_winner() {
-        use std::os::unix::net::{UnixListener, UnixStream};
         use std::sync::Barrier;
+        use wrenn_cli::control::{UnixListener, UnixStream};
 
         let tmp = tempfile::tempdir().unwrap();
         let sock_path = tmp.path().join("control.sock");
@@ -4417,11 +4424,10 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
     #[test]
     fn slow_idle_and_trickling_clients_do_not_block_status_or_quit() {
         use std::io::{BufRead, BufReader, Write};
-        use std::os::unix::net::UnixStream;
+        use wrenn_cli::control::UnixStream;
 
         let tmp = tempfile::tempdir().unwrap();
         let sock_path = tmp.path().join("control.sock");
@@ -4481,7 +4487,6 @@ mod tests {
         drop(idle);
     }
 
-    #[cfg(unix)]
     #[test]
     fn library_changed_during_scan_replies_immediately_and_queues_reload() {
         let tmp = tempfile::tempdir().unwrap();
@@ -4548,10 +4553,9 @@ mod tests {
         rt.state.flush_on_quit();
     }
 
-    #[cfg(unix)]
     #[test]
     fn hung_primary_returns_forward_failed_and_long_socket_path_errors_clearly() {
-        use std::os::unix::net::UnixListener;
+        use wrenn_cli::control::UnixListener;
 
         let tmp = tempfile::tempdir().unwrap();
         let sock_path = tmp.path().join("control.sock");
@@ -4629,9 +4633,6 @@ mod tests {
             audio,
             media_controls: false,
         });
-        #[cfg(not(unix))]
-        assert!(!socket, "the control socket needs Unix");
-        #[cfg(unix)]
         let state = if socket {
             let path = data.join("control.sock");
             state.with_control_socket(control::BoundControlSocket::bind_path(&path).unwrap())
@@ -4971,7 +4972,6 @@ mod tests {
         assert!(rt.find("np-cover").is_none());
     }
 
-    #[cfg(unix)]
     #[test]
     fn cli_cover_commands_show_up_in_the_open_window() {
         let tmp = tempfile::tempdir().unwrap();
