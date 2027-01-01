@@ -134,6 +134,16 @@ on a 30 s generated OGG track), wait 1.5 s for startup to settle, then diff
 
 The Albums tab measured above has since been removed.
 
+The parts that are animated since 2027-01-01 (`library` scene with 10,000 demo songs, release build):
+
+| Workload | Frame CPU while animating, p50 / p95 | Over 16.67 ms |
+|---|---:|---:|
+| Switch view twice, then pause (wave, figure, paper plane) | 1.3 ms / 2.5 ms | 0 of 252 |
+| Play two songs in a row (colors fade, pleats rise), 5 real songs | 0.5 ms / 0.7 ms | 0 of 318 |
+| Scroll with the playing strip | 3.1 ms / 4.7 ms | 0 of 150 |
+
+At rest, none of them ask for frames.
+
 > Headless RSS includes ~127 MB baseline process + Vulkan/Mesa driver + shader cache overhead
 > (`--scene empty` measured 127.3 MB without `libmpv`). On a real desktop session with a warm
 > compositor, resident memory is lower (the earlier prototype measured ~73 MB on 10k tracks).
@@ -167,8 +177,8 @@ The Albums tab measured above has since been removed.
    of per-comparison `to_lowercase()` allocations (10.4× faster on 50k title sorts).
 3. **Off-UI-thread pre-indexing & zero-alloc UI hot paths (`crates/wrenn/src/{worker,state,theme,ui/*}.rs`):**
    `PreparedLibrary` constructs `SearchIndex`, formatted durations, row keys, and lookup maps on
-   `wrenn-library` so installing a 50k snapshot on the UI thread is O(1); `theme::kit(dark)` is
-   cached in a `OnceLock` instead of rebuilding OKLab palettes every frame; `Queue::upcoming_len()`
+   `wrenn-library` so installing a 50k snapshot on the UI thread is O(1); the kit is
+   kept in `Tint` until the colors change instead of rebuilding OKLab palettes every frame; `Queue::upcoming_len()`
    and `upcoming_iter()` eliminate a 400 KB/frame vector allocation on a 50k queue; `set_sort` and
    `set_view` recompute only the active list; `PlaylistsSnapshot` refreshes playlists without
    reloading 50k tracks.

@@ -32,9 +32,12 @@ use wrenn_platform::{
 
 use crate::control::{BoundControlSocket, ControlServer, apply_control_command};
 use crate::demo;
+use crate::motion::Motion;
 use crate::paths::{dropped_paths_to_folders, short_folder_label, tilde_path};
 use crate::persistence::PersistedPlayback;
 use crate::settings::{SettingChange, Settings, Theme, parse_days};
+use crate::song_art::SongArt;
+use crate::tint::Tint;
 use crate::volume::{DEFAULT_VOLUME, Volumes};
 use crate::window::{WindowMemory, WindowState};
 use crate::worker::{
@@ -474,6 +477,13 @@ pub struct State {
     pub small_layout: Cell<bool>,
     last_theme: Theme,
 
+    // Colors from the cover, and the parts of the window that move
+    pub art: SongArt,
+    pub tint: Tint,
+    pub motion: Motion,
+    /// Whether the last frame was drawn with reduced motion.
+    pub reduced_motion: Cell<bool>,
+
     // Chrome, overlays & theme state
     /// Fixed appearance for scenes; `None` follows the Theme setting.
     pub dark_override: Option<bool>,
@@ -627,6 +637,10 @@ impl State {
             delete_covers_confirm: false,
             small_layout: Cell::new(false),
             last_theme: Theme::System,
+            art: SongArt::default(),
+            tint: Tint::default(),
+            motion: Motion::default(),
+            reduced_motion: Cell::new(false),
             dark_override: None,
             narrow_rail_expanded: false,
             small_show_queue: true,
@@ -1273,6 +1287,13 @@ impl State {
         self.track_index.get(&id).map(|&i| &self.tracks[i])
     }
 
+    /// The song whose cover stands for an artist: their first one with a cover, or else their first.
+    pub fn cover_song_of_artist(&self, name: &str) -> Option<&Track> {
+        let songs = self.artist_tracks.get(name)?;
+        let with_cover = songs.iter().find(|&&i| self.tracks[i].cover.is_some());
+        with_cover.or(songs.first()).map(|&i| &self.tracks[i])
+    }
+
     /// Returns the `AlbumId` for a track, if resolved.
     pub fn album_for_track(&self, id: TrackId) -> Option<AlbumId> {
         self.track_album.get(&id).copied()
@@ -1712,7 +1733,7 @@ impl State {
         self.days_edit = TextEdit::new(settings.previous_cover_days.to_string());
     }
 
-    fn change_setting(&mut self, change: SettingChange) {
+    pub(crate) fn change_setting(&mut self, change: SettingChange) {
         change.apply(&mut self.settings);
         if self.loading {
             self.early_settings.push(change);
@@ -3520,6 +3541,12 @@ impl State {
                     self.show_toast(msg, true);
                     changed = true;
                 }
+                BgEvent::CoverColors { cover, colors } => {
+                    self.art.set_colors(cover, colors);
+                }
+                BgEvent::Loudness { track, parts } => {
+                    self.art.set_loudness(track, parts);
+                }
                 BgEvent::ScanStarted => {
                     self.scan_progress = Some(ScanStatus {
                         scanned: 0,
@@ -4070,7 +4097,8 @@ impl State {
         }
         self.sync_media_controls();
 
-        changed
+        // 7. Colors and animations, last because everything above can change what is shown.
+        self.update_looks(now_s, tx) || changed
     }
 
     /// Flushes queued library commands and final playback state FIFO through `wrenn-library`,

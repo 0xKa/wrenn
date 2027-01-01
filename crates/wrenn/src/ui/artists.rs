@@ -5,6 +5,7 @@ use std::borrow::Cow;
 use rune::{Cursor, El, GrowthSpec, ScrollSpec, col, el, icon, row, text};
 use rune_kit::ScrollBar;
 
+use super::cover::cover;
 use crate::icons;
 use crate::state::{State, View, format_count};
 use crate::theme::{self, Tokens};
@@ -54,13 +55,7 @@ pub fn list(s: &State, t: &Tokens) -> El {
             move |s: &State, i| {
                 let a = &s.artists[s.visible_artists[i]];
                 let name = a.name.clone();
-                let initial = a
-                    .name
-                    .chars()
-                    .next()
-                    .unwrap_or('?')
-                    .to_uppercase()
-                    .to_string();
+                let song = s.cover_song_of_artist(&a.name);
                 row()
                     .w_full()
                     .h(42.0)
@@ -71,14 +66,14 @@ pub fn list(s: &State, t: &Tokens) -> El {
                     .hover_fill(tk.hover)
                     .cursor(Cursor::Pointer)
                     .on_press(move |s: &mut State| s.set_view(View::Artist(name.clone())))
-                    .child(
-                        el().size(28.0, 28.0)
-                            .radius(4.0)
-                            .fill(tk.tab)
-                            .border(1.0, tk.line)
-                            .center()
-                            .child(text(initial).font(theme::BODY_SEMIBOLD).color(tk.muted)),
-                    )
+                    .child(cover(
+                        s,
+                        song.and_then(|tr| s.album_for_track(tr.id)),
+                        song.and_then(|tr| tr.cover.as_ref()),
+                        28.0,
+                        3.0,
+                        &tk,
+                    ))
                     .child(
                         text(a.name.clone())
                             .font(theme::BODY_MEDIUM)

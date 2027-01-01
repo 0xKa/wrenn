@@ -4,8 +4,8 @@
 use std::borrow::Cow;
 
 use rune::{
-    Align, Color, Cursor, El, GrowthSpec, Key, KeyEvent, PointerPress, ScrollSpec, Shadow, Tx, col,
-    el, icon, row, text,
+    Align, Color, Cursor, El, GrowthSpec, Key, KeyEvent, PointerPress, ScrollSpec, Tx, col, el,
+    icon, row, text,
 };
 use rune_kit::{
     Kit, Placement, Popover, ScrollBar, SortableItem, SortableList, SortableMove, TextInput,
@@ -13,7 +13,7 @@ use rune_kit::{
 use wrenn_core::{PlaylistEntry, PlaylistId, format_duration};
 
 use super::artists::back_button;
-use super::{cover_dialog, menu};
+use super::{cover_dialog, menu, paper};
 use crate::icons;
 use crate::state::{DropTarget, State, View};
 use crate::theme::{self, Tokens};
@@ -216,7 +216,7 @@ pub fn list(s: &State, k: &Kit, t: &Tokens, small: bool) -> El {
     let rows = col()
         .key("playlist-rows")
         .w_full()
-        .pl(if small { 4.0 } else { 8.0 })
+        .pl(entry_inset(small))
         .pr(theme::SCROLL_BAR_GAP)
         .growth(GrowthSpec::default())
         .virtual_rows_version(s.playlists_version)
@@ -873,24 +873,22 @@ fn sortable_entries_body(s: &State, pid: PlaylistId, k: &Kit, t: &Tokens, small:
             },
         )
         .decorate_scroll_viewport(move |list| {
-            list.scroll_bar_styled(theme::scroll_bar(&tk, theme::SCROLL_BAR_GAP))
+            list.pl(paper::STRIP_ROOM + entry_inset(small))
+                .scroll_bar_styled(theme::scroll_bar(&tk, theme::SCROLL_BAR_GAP))
         })
         .on_move(move |s: &mut State, mv: SortableMove| {
             s.move_playlist_entry(pid, mv.from_index, mv.to_index);
         })
-        .build(k)
-        .grow(1.0)
-        .min_h(0.0);
+        .build(k);
 
     col()
         .key("playlist-entries-scroll")
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .pl(if small { 4.0 } else { 8.0 })
         .pr(theme::SCROLL_BAR_GAP)
         .py(4.0)
-        .child(sortable)
+        .child(paper::with_strip_room(sortable))
 }
 
 fn filtered_entries_body(s: &State, pid: PlaylistId, t: &Tokens, small: bool) -> El {
@@ -900,7 +898,7 @@ fn filtered_entries_body(s: &State, pid: PlaylistId, t: &Tokens, small: bool) ->
     let entry_rows = col()
         .key("playlist-entry-rows")
         .w_full()
-        .pl(if small { 4.0 } else { 8.0 })
+        .pl(entry_inset(small))
         .pr(theme::SCROLL_BAR_GAP)
         .growth(GrowthSpec::default())
         .virtual_rows_version((pid, s.playlists_version))
@@ -920,15 +918,22 @@ fn filtered_entries_body(s: &State, pid: PlaylistId, t: &Tokens, small: bool) ->
             },
         );
 
-    col()
+    let scroll = col()
         .key("playlist-entries-scroll")
         .w_full()
         .grow(1.0)
         .min_h(0.0)
+        .pl(paper::STRIP_ROOM)
         .py(4.0)
         .scroll(ScrollSpec::default())
         .child(entry_rows)
-        .scroll_bar_styled(theme::scroll_bar(t, 0.0))
+        .scroll_bar_styled(theme::scroll_bar(t, 0.0));
+    paper::with_strip_room(scroll)
+}
+
+/// The space at the left of a playlist's songs.
+fn entry_inset(small: bool) -> f32 {
+    if small { 4.0 } else { 8.0 }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1014,11 +1019,7 @@ fn render_entry_row(
             .gap(8.0)
             .center_y()
             .hover_group()
-            .corners(if is_playing {
-                [0.0, 4.0, 4.0, 0.0]
-            } else {
-                [5.0; 4]
-            })
+            .radius(5.0)
             .child(num_cell)
             .child(
                 col().grow(1.0).min_w(0.0).gap(1.0).child(title_line).child(
@@ -1097,11 +1098,7 @@ fn render_entry_row(
             .gap(12.0)
             .center_y()
             .hover_group()
-            .corners(if is_playing {
-                [0.0, 4.0, 4.0, 0.0]
-            } else {
-                [theme::CONTROL_RADIUS; 4]
-            })
+            .radius(theme::CONTROL_RADIUS)
             .child(num_cell)
             .child(title_cell)
             .child(
@@ -1129,18 +1126,12 @@ fn render_entry_row(
     };
 
     if is_playing {
-        r = r.box_shadow(Shadow {
-            x: 3.0,
-            y: 0.0,
-            blur: 0.0,
-            spread: 0.0,
-            color: tk.accent,
-            inset: true,
-        });
+        r = paper::lifted_strip(r, entry_inset(small), false, tk);
     }
 
     let tid = e.track_id;
     r = r
+        // Solid, for when it is dragged over the others.
         .fill(tk.paper)
         .hover_fill(tk.hover)
         .cursor(if missing {

@@ -3,13 +3,13 @@
 use std::borrow::Cow;
 
 use rune::{
-    Align, Color, Cursor, El, GrowthSpec, Key, KeyEvent, PointerPress, ScrollSpec, Shadow, Tx, col,
-    icon, row, text,
+    Align, Color, Cursor, El, GrowthSpec, Key, KeyEvent, Live, PointerPress, ScrollPos, ScrollSpec,
+    Tx, col, el, icon, row, text,
 };
 use rune_kit::{Cell, Kit, ScrollBar, Table, TableColumn, TableStyle};
 use wrenn_core::TrackId;
 
-use super::{cover_dialog, menu};
+use super::{cover_dialog, menu, paper};
 use crate::icons;
 use crate::state::{DropTarget, State};
 use crate::theme::{self, Tokens};
@@ -47,7 +47,7 @@ pub fn table(s: &State, k: &Kit, t: &Tokens, compact_cols: bool, layer: &mut Vec
     } else {
         theme::SCROLL_BAR_GAP
     };
-    let table_el = Table::new(
+    let mut table_el = Table::new(
         |s: &State| &s.table,
         |s: &mut State| &mut s.table,
         |s: &State| s.visible_tracks.len(),
@@ -131,14 +131,8 @@ pub fn table(s: &State, k: &Kit, t: &Tokens, compact_cols: bool, layer: &mut Vec
             row_el.hover(tk.hover)
         };
         if is_playing {
-            r = r.box_shadow(Shadow {
-                x: 3.0,
-                y: 0.0,
-                blur: 0.0,
-                spread: 0.0,
-                color: tk.accent,
-                inset: true,
-            });
+            // The row shows the strip under the table.
+            r = r.fill(Color::TRANSPARENT);
         }
         if s.drop_target == Some(DropTarget::Track(tr_id)) {
             r = cover_dialog::drop_outline(r, &tk);
@@ -171,15 +165,67 @@ pub fn table(s: &State, k: &Kit, t: &Tokens, compact_cols: bool, layer: &mut Vec
     .grow(1.0)
     .min_h(0.0);
 
+    let strip = playing_strip(s, &mut table_el, gap, style.header_height, t);
     let frame = col()
         .key("tracks-frame")
         .w_full()
         .grow(1.0)
         .min_h(0.0)
         .px(gap)
+        .children(strip)
         .child(table_el);
 
     menu::wrap_with_track_menu(s, k, t, frame, layer)
+}
+
+/// The strip of the playing song, which lies under the table and follows its scrolling.
+///
+/// It can't be in the table, because that clips its rows at the sides and can't be widened without
+/// its header.
+fn playing_strip(
+    s: &State,
+    table: &mut El,
+    gap: f32,
+    header_height: f32,
+    t: &Tokens,
+) -> Option<El> {
+    let playing = *s.track_index.get(&s.current_track?)?;
+    let row = s.visible_tracks.iter().position(|&i| i == playing)?;
+    let top = (row as f64) * f64::from(theme::ROW_HEIGHT);
+    let viewport = find_mut(table, "viewport")?;
+
+    let offset = Live::new([0.0, -1000.0]);
+    let follow = offset.clone();
+    *viewport = std::mem::replace(viewport, el()).chain_scroll_offset(move |at: ScrollPos| {
+        follow.set([0.0, (top - f64::from(at.offset[1])) as f32]);
+    });
+
+    let strip = el()
+        .key("playing-strip")
+        .pin(Some(paper::STRIP_ROOM + gap), Some(0.0), Some(0.0), None)
+        .h(theme::ROW_HEIGHT)
+        .live_offset(&offset);
+    let selected = s.table.is_selected(&s.track_keys[playing]);
+    Some(
+        el().key("playing-strip-area")
+            .pin(
+                Some(-paper::STRIP_ROOM),
+                Some(header_height),
+                Some(gap),
+                Some(0.0),
+            )
+            .clip_soft(0.0)
+            .child(paper::lifted_strip(strip, gap, selected, t)),
+    )
+}
+
+fn find_mut<'a>(el: &'a mut El, key: &str) -> Option<&'a mut El> {
+    if el.key_ref() == Some(key) {
+        return Some(el);
+    }
+    el.children
+        .iter_mut()
+        .find_map(|child| find_mut(child, key))
 }
 
 /// Compact two-line virtualized track list used in small windows (< 680 px).
@@ -230,11 +276,7 @@ pub fn compact_list(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> El {
                     .px(12.0)
                     .gap(10.0)
                     .center_y()
-                    .corners(if is_playing {
-                        [0.0, 4.0, 4.0, 0.0]
-                    } else {
-                        [5.0; 4]
-                    })
+                    .radius(5.0)
                     .fill(if is_selected {
                         tk.selected
                     } else {
@@ -295,14 +337,7 @@ pub fn compact_list(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> El {
                     );
 
                 if is_playing {
-                    r = r.box_shadow(Shadow {
-                        x: 3.0,
-                        y: 0.0,
-                        blur: 0.0,
-                        spread: 0.0,
-                        color: tk.accent,
-                        inset: true,
-                    });
+                    r = paper::lifted_strip(r, 4.0, is_selected, &tk);
                 }
                 if s.drop_target == Some(DropTarget::Track(tr_id)) {
                     r = cover_dialog::drop_outline(r, &tk);
@@ -316,6 +351,7 @@ pub fn compact_list(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> El {
         .w_full()
         .grow(1.0)
         .min_h(0.0)
+        .pl(paper::STRIP_ROOM)
         .py(4.0)
         .focusable(true)
         .on_key(|s: &mut State, ev: &KeyEvent, _tx: &mut Tx| {
@@ -332,7 +368,7 @@ pub fn compact_list(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> El {
         .child(rows)
         .scroll_bar_styled(theme::scroll_bar(t, 0.0));
 
-    menu::wrap_with_track_menu(s, k, t, scroll, layer)
+    menu::wrap_with_track_menu(s, k, t, paper::with_strip_room(scroll), layer)
 }
 
 fn empty_search(t: &Tokens) -> El {

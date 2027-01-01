@@ -6,9 +6,9 @@ use wrenn_core::{Repeat, format_duration};
 
 use rune_kit::Kit;
 
-use super::cover::cover;
+use super::cover::{cover, pile};
 use super::cover_dialog::now_playing_target;
-use super::menu;
+use super::{menu, paper};
 use crate::icons;
 use crate::state::{SongMenuPlace, State, View};
 use crate::theme::{self, Tokens};
@@ -17,30 +17,47 @@ const FOLD_DESKTOP: f32 = 34.0;
 const FOLD_NARROW: f32 = 24.0;
 const FOLD_SMALL: f32 = 22.0;
 
-/// Desktop now-playing sheet (≥ 1080 px): big cover, metadata, seek, transport, and volume bar.
-pub fn sheet(s: &State, k: &Kit, t: &Tokens, cover_size: f32, layer: &mut Vec<El>) -> El {
-    let current = s.current_track.and_then(|id| s.track(id));
-    let album_id = s.current_track.and_then(|id| s.album_for_track(id));
+const SEEK_HEIGHT: f32 = 36.0;
+const SEEK_HEIGHT_SM: f32 = 28.0;
+const SEEK_HEIGHT_TUCKED: f32 = 24.0;
+/// The plain seek bar of a song that hasn't been measured.
+const SEEK_BAR: f32 = 4.0;
+/// Around the plane, so it is as easy to press as a button with a background.
+const PLANE_MARGIN: f32 = 3.0;
 
-    let art = row()
-        .key("np-cover-wrap")
-        .w_full()
-        .justify_center()
-        .child(now_playing_target(
+/// The playing song's cover on a pile of the next songs' covers, `size` points in all.
+fn playing_cover(s: &State, k: &Kit, t: &Tokens, size: f32, layer: &mut Vec<El>) -> El {
+    let track = s.current_track.and_then(|id| s.track(id));
+    let album_id = s.current_track.and_then(|id| s.album_for_track(id));
+    pile(s, size, t, |main| {
+        now_playing_target(
             s,
             k,
             t,
             cover(
                 s,
                 album_id,
-                current.and_then(|tr| tr.cover.as_ref()),
-                cover_size,
+                track.and_then(|tr| tr.cover.as_ref()),
+                main,
                 2.0,
                 t,
             ),
-            cover_size,
+            main,
             layer,
-        ));
+        )
+    })
+}
+
+/// Desktop now-playing sheet (≥ 1080 px): big cover, metadata, seek, transport, and volume bar.
+pub fn sheet(s: &State, k: &Kit, t: &Tokens, cover_size: f32, layer: &mut Vec<El>) -> El {
+    let current = s.current_track.and_then(|id| s.track(id));
+
+    let art = row()
+        .key("np-cover-wrap")
+        .w_full()
+        .pb(4.0)
+        .justify_center()
+        .child(playing_cover(s, k, t, cover_size, layer));
 
     let (title, subtitle) = match current {
         Some(tr) => (tr.title.clone(), tr.artist.clone()),
@@ -90,7 +107,11 @@ pub fn sheet(s: &State, k: &Kit, t: &Tokens, cover_size: f32, layer: &mut Vec<El
                 .color(t.muted)
                 .w(36.0),
         )
-        .child(seek_slider(frac, 12.0, t))
+        .child(
+            el().grow(1.0)
+                .min_w(48.0)
+                .child(seek_slider(s, frac, SEEK_HEIGHT, t)),
+        )
         .child(
             text(format_duration(dur))
                 .key("np-duration")
@@ -100,7 +121,7 @@ pub fn sheet(s: &State, k: &Kit, t: &Tokens, cover_size: f32, layer: &mut Vec<El
                 .align(Align::End),
         );
 
-    let transport = transport_row(s, t, 40.0, 20.0, 20.0, 17.0, 32.0, 14.0);
+    let transport = transport_row(s, t, 46.0, 20.0, 17.0, 32.0, 12.0);
 
     // Volume bar (mute toggle + slider + mono percentage).
     let effective_vol = if s.muted { 0 } else { s.volume };
@@ -167,7 +188,6 @@ pub fn sheet(s: &State, k: &Kit, t: &Tokens, cover_size: f32, layer: &mut Vec<El
 /// and all five transport controls.
 pub fn narrow_expanded(s: &State, k: &Kit, t: &Tokens, cover_size: f32, layer: &mut Vec<El>) -> El {
     let current = s.current_track.and_then(|id| s.track(id));
-    let album_id = s.current_track.and_then(|id| s.album_for_track(id));
 
     let tuck_btn = rail_toggle_button(false, t).pin(Some(0.0), Some(0.0), None, None);
 
@@ -180,21 +200,7 @@ pub fn narrow_expanded(s: &State, k: &Kit, t: &Tokens, cover_size: f32, layer: &
                 .w_full()
                 .h_full()
                 .justify_center()
-                .child(now_playing_target(
-                    s,
-                    k,
-                    t,
-                    cover(
-                        s,
-                        album_id,
-                        current.and_then(|tr| tr.cover.as_ref()),
-                        cover_size,
-                        2.0,
-                        t,
-                    ),
-                    cover_size,
-                    layer,
-                )),
+                .child(playing_cover(s, k, t, cover_size, layer)),
         )
         .child(tuck_btn);
 
@@ -246,7 +252,11 @@ pub fn narrow_expanded(s: &State, k: &Kit, t: &Tokens, cover_size: f32, layer: &
                 .color(t.muted)
                 .w(32.0),
         )
-        .child(seek_slider(frac, 11.0, t))
+        .child(
+            el().grow(1.0)
+                .min_w(48.0)
+                .child(seek_slider(s, frac, SEEK_HEIGHT_SM, t)),
+        )
         .child(
             text(format_duration(dur))
                 .key("np-duration")
@@ -256,7 +266,7 @@ pub fn narrow_expanded(s: &State, k: &Kit, t: &Tokens, cover_size: f32, layer: &
                 .align(Align::End),
         );
 
-    let transport = transport_row(s, t, 34.0, 16.0, 17.0, 15.0, 28.0, 10.0);
+    let transport = transport_row(s, t, 40.0, 17.0, 15.0, 28.0, 8.0);
 
     folded_sheet(
         col()
@@ -276,7 +286,6 @@ pub fn narrow_expanded(s: &State, k: &Kit, t: &Tokens, cover_size: f32, layer: &
 /// Narrow-window tucked peeking now-playing strip (88 px wide, flush on right edge).
 pub fn narrow_tucked(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> El {
     let current = s.current_track.and_then(|id| s.track(id));
-    let album_id = s.current_track.and_then(|id| s.album_for_track(id));
 
     let (title, artist) = match current {
         Some(tr) => (tr.title.clone(), tr.artist.clone()),
@@ -284,64 +293,7 @@ pub fn narrow_tucked(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> El 
     };
 
     let (frac, shown_pos, dur) = seek_state(s);
-    let f = frac.clamp(0.0, 1.0);
-    let progress_bar = el()
-        .key("np-seek")
-        .w_full()
-        .h(12.0)
-        .role("slider")
-        .label("Seek")
-        .cursor(Cursor::Pointer)
-        .on_drag(|s: &mut State, d: &mut Drag, _tx: &mut Tx| {
-            let frac = if d.w > 0.0 {
-                (d.x / d.w).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            match d.phase {
-                Phase::Down | Phase::Move => s.seek_preview = Some(frac),
-                Phase::Up => {
-                    s.seek_frac(frac);
-                    s.seek_preview = None;
-                }
-            }
-        })
-        .child(
-            row()
-                .key("seek-track")
-                .pin(Some(0.0), Some(4.0), Some(0.0), None)
-                .h(4.0)
-                .radius(2.0)
-                .clip_rounded(2.0)
-                .child(el().h(4.0).grow(f.max(0.0001)).fill(t.accent))
-                .child(el().h(4.0).grow((1.0 - f).max(0.0001)).fill(t.line)),
-        );
-
     let timestamps = format!("{} / {}", format_duration(shown_pos), format_duration(dur));
-
-    let play_icon = if s.playing {
-        &icons::PAUSE
-    } else {
-        &icons::PLAY
-    };
-    let play_help = if s.playing {
-        "Pause (Space)"
-    } else {
-        "Play (Space)"
-    };
-    let play_btn = el()
-        .key("np-play")
-        .size(36.0, 36.0)
-        .radius(18.0)
-        .fill(t.accent)
-        .hover_brightness(1.08)
-        .center()
-        .role("button")
-        .label(play_help)
-        .help(play_help)
-        .cursor(Cursor::Pointer)
-        .on_press(|s: &mut State| s.toggle_play())
-        .child(icon(play_icon, 16.0).color(t.on_accent));
 
     let prev_next = row()
         .key("np-controls")
@@ -374,8 +326,8 @@ pub fn narrow_tucked(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> El 
                 .child(icon(&icons::NEXT, 15.0).color(t.ink.alpha(0.85))),
         );
 
-    let amber_edge = el()
-        .key("np-amber-edge")
+    let accent_edge = el()
+        .key("np-accent-edge")
         .pin(Some(0.0), Some(0.0), None, Some(0.0))
         .w(3.0)
         .fill(t.accent);
@@ -393,21 +345,7 @@ pub fn narrow_tucked(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> El 
             el().key("np-peek-cover")
                 .cursor(Cursor::Pointer)
                 .on_press(|s: &mut State| s.toggle_narrow_rail())
-                .child(now_playing_target(
-                    s,
-                    k,
-                    t,
-                    cover(
-                        s,
-                        album_id,
-                        current.and_then(|tr| tr.cover.as_ref()),
-                        62.0,
-                        2.0,
-                        t,
-                    ),
-                    62.0,
-                    layer,
-                )),
+                .child(playing_cover(s, k, t, 62.0, layer)),
         )
         .child(
             col()
@@ -447,7 +385,7 @@ pub fn narrow_tucked(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> El 
                 .w_full()
                 .gap(2.0)
                 .center_y()
-                .child(progress_bar)
+                .child(seek_slider(s, frac, SEEK_HEIGHT_TUCKED, t))
                 .child(
                     text(timestamps)
                         .key("np-elapsed")
@@ -458,7 +396,7 @@ pub fn narrow_tucked(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> El 
                         .align(Align::Center),
                 ),
         )
-        .child(play_btn)
+        .child(play_button(s, 42.0, t))
         .child(prev_next);
 
     theme::paper_sheet_corners(
@@ -466,7 +404,7 @@ pub fn narrow_tucked(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> El 
             .w_full()
             .clip_corners(peek_corners)
             .child(inner)
-            .child(amber_edge),
+            .child(accent_edge),
         t,
         peek_corners,
     )
@@ -476,7 +414,6 @@ pub fn narrow_tucked(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> El 
 /// title/artist, full seek bar, and all five transport controls.
 pub fn small_sheet(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> El {
     let current = s.current_track.and_then(|id| s.track(id));
-    let album_id = s.current_track.and_then(|id| s.album_for_track(id));
 
     let (title, artist) = match current {
         Some(tr) => (tr.title.clone(), tr.artist.clone()),
@@ -532,21 +469,7 @@ pub fn small_sheet(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> El {
         .w_full()
         .gap(13.0)
         .center_y()
-        .child(now_playing_target(
-            s,
-            k,
-            t,
-            cover(
-                s,
-                album_id,
-                current.and_then(|tr| tr.cover.as_ref()),
-                74.0,
-                2.0,
-                t,
-            ),
-            74.0,
-            layer,
-        ))
+        .child(playing_cover(s, k, t, 74.0, layer))
         .child(meta);
 
     let (frac, shown_pos, dur) = seek_state(s);
@@ -562,7 +485,11 @@ pub fn small_sheet(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> El {
                 .color(t.muted)
                 .w(32.0),
         )
-        .child(seek_slider(frac, 11.0, t))
+        .child(
+            el().grow(1.0)
+                .min_w(48.0)
+                .child(seek_slider(s, frac, SEEK_HEIGHT_SM, t)),
+        )
         .child(
             text(format_duration(dur))
                 .key("np-duration")
@@ -572,7 +499,7 @@ pub fn small_sheet(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> El {
                 .align(Align::End),
         );
 
-    let transport = transport_row(s, t, 34.0, 16.0, 18.0, 15.0, 30.0, 14.0);
+    let transport = transport_row(s, t, 42.0, 18.0, 15.0, 30.0, 12.0);
 
     folded_sheet(
         col()
@@ -661,7 +588,6 @@ fn transport_row(
     s: &State,
     t: &Tokens,
     play_size: f32,
-    play_icon_size: f32,
     skip_icon_size: f32,
     aux_icon_size: f32,
     btn_box: f32,
@@ -678,30 +604,6 @@ fn transport_row(
         Repeat::All => "Repeat: all",
         Repeat::One => "Repeat: one",
     };
-
-    let play_icon = if s.playing {
-        &icons::PAUSE
-    } else {
-        &icons::PLAY
-    };
-    let play_help = if s.playing {
-        "Pause (Space)"
-    } else {
-        "Play (Space)"
-    };
-    let play_btn = el()
-        .key("np-play")
-        .size(play_size, play_size)
-        .radius(play_size * 0.5)
-        .fill(t.accent)
-        .hover_brightness(1.08)
-        .center()
-        .role("button")
-        .label(play_help)
-        .help(play_help)
-        .cursor(Cursor::Pointer)
-        .on_press(|s: &mut State| s.toggle_play())
-        .child(icon(play_icon, play_icon_size).color(t.on_accent));
 
     row()
         .key("np-controls")
@@ -733,7 +635,7 @@ fn transport_row(
             t,
             |s: &mut State| s.prev_track(),
         ))
-        .child(play_btn)
+        .child(play_button(s, play_size, t))
         .child(transport_btn(
             "np-next",
             &icons::NEXT,
@@ -784,45 +686,13 @@ fn transport_btn(
         .child(icon(ic, size).color(color))
 }
 
-fn seek_slider(frac: f32, knob_size: f32, t: &Tokens) -> El {
+/// The song's loudness as pleats, or a plain bar until it has been measured.
+fn seek_slider(s: &State, frac: f32, height: f32, t: &Tokens) -> El {
     let f = frac.clamp(0.0, 1.0);
-    let track = row()
-        .key("seek-track")
-        .pin(Some(0.0), Some(8.0), Some(0.0), None)
-        .h(4.0)
-        .radius(2.0)
-        .clip_rounded(2.0)
-        .child(
-            el().key("seek-fill")
-                .h(4.0)
-                .grow(f.max(0.0001))
-                .fill(t.accent),
-        )
-        .child(
-            el().key("seek-rest")
-                .h(4.0)
-                .grow((1.0 - f).max(0.0001))
-                .fill(t.line),
-        );
-
-    let knob = el()
-        .key("seek-knob")
-        .size(knob_size, knob_size)
-        .radius(knob_size * 0.5)
-        .fill(t.paper)
-        .border(2.0, t.accent);
-    let knob_layer = row()
-        .key("seek-knob-layer")
-        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-        .center_y()
-        .child(el().grow(f.max(0.0001)).h(1.0))
-        .child(knob)
-        .child(el().grow((1.0 - f).max(0.0001)).h(1.0));
-
-    el().key("np-seek")
-        .grow(1.0)
-        .min_w(48.0)
-        .h(20.0)
+    let slider = el()
+        .key("np-seek")
+        .w_full()
+        .h(height)
         .role("slider")
         .label("Seek")
         .cursor(Cursor::Pointer)
@@ -839,9 +709,39 @@ fn seek_slider(frac: f32, knob_size: f32, t: &Tokens) -> El {
                     s.seek_preview = None;
                 }
             }
-        })
-        .child(track)
-        .child(knob_layer)
+        });
+    match s.loudness() {
+        Some(loudness) => paper::pleats(slider, loudness.clone(), f, s.motion.pleat_rise(), t),
+        None => slider.child(
+            row()
+                .key("seek-track")
+                .pin(Some(0.0), Some((height - SEEK_BAR) / 2.0), Some(0.0), None)
+                .h(SEEK_BAR)
+                .radius(SEEK_BAR / 2.0)
+                .clip_rounded(SEEK_BAR / 2.0)
+                .child(el().h(SEEK_BAR).grow(f.max(0.0001)).fill(t.accent))
+                .child(el().h(SEEK_BAR).grow((1.0 - f).max(0.0001)).fill(t.line)),
+        ),
+    }
+}
+
+/// The paper plane, or the two bars it folds into while a song plays.
+fn play_button(s: &State, size: f32, t: &Tokens) -> El {
+    let help = if s.playing {
+        "Pause (Space)"
+    } else {
+        "Play (Space)"
+    };
+    let button = el()
+        .key("np-play")
+        .size(size, size)
+        .hover_brightness(1.08)
+        .role("button")
+        .label(help)
+        .help(help)
+        .cursor(Cursor::Pointer)
+        .on_press(|s: &mut State| s.toggle_play());
+    paper::plane(button, size - PLANE_MARGIN * 2.0, s.motion.plane_fold(), t)
 }
 
 pub fn volume_slider(

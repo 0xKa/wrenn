@@ -463,6 +463,26 @@ pub fn generate() -> DemoLibrary {
     }
 }
 
+/// How loud a made-up song is along the way: a quiet start, two loud parts and an end that fades.
+pub fn loudness() -> Vec<u8> {
+    let mut rng = Rng::new(0x574F_4F44);
+    (0..wrenn_audio::LOUDNESS_PARTS)
+        .map(|i| {
+            let at = i as f32 / wrenn_audio::LOUDNESS_PARTS as f32;
+            let level = match at {
+                _ if at < 0.08 => 0.25 + at * 3.0,
+                _ if at < 0.32 => 0.62,
+                _ if at < 0.50 => 0.90,
+                _ if at < 0.62 => 0.50,
+                _ if at < 0.90 => 0.95,
+                _ => (1.0 - at) * 8.0,
+            };
+            let change = 0.72 + 0.28 * (rng.usize(100) as f32 / 100.0);
+            (level * change * 255.0) as u8
+        })
+        .collect()
+}
+
 /// Deterministic placeholder gradient pair derived from `AlbumId`, matching `desktop.html`.
 pub fn cover_gradient_colors(album_id: AlbumId) -> (Color, Color) {
     let idx = (album_id.0.saturating_sub(1)) as u64;

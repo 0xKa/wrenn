@@ -12,16 +12,16 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use rune::Waker;
-use wrenn_audio::{MpvConfig, MpvPlayer, Player, PlayerEvent};
+use wrenn_audio::{MpvConfig, MpvPlayer, Player, PlayerEvent, measure_loudness};
 use wrenn_core::{
-    Album, AlbumId, Artist, CoverChange, CoverFit, CoverRemoval, CoverRestoration, CoverSource,
-    ImportReport, Library, NewPlaylistEntry, Playlist, PlaylistEntry, PlaylistId, PreviousCover,
-    PreviousCoverId, PreviousCovers, ScanReport, SearchIndex, SongRename, Track, TrackId,
-    delete_all_previous_covers, delete_expired_previous_covers, delete_previous_cover,
-    ensure_previous_cover_thumbnails, export_playlist_file, file_title, fold_for_search,
-    format_duration, import_playlist_file, preview_cover_removal, preview_cover_restoration,
-    remove_track_cover, rename_song, restore_cover, scan_cancellable, set_track_cover,
-    undo_song_rename, unix_now,
+    Album, AlbumId, Artist, CoverChange, CoverColors, CoverFit, CoverId, CoverRemoval,
+    CoverRestoration, CoverSource, ImportReport, Library, NewPlaylistEntry, Playlist,
+    PlaylistEntry, PlaylistId, PreviousCover, PreviousCoverId, PreviousCovers, ScanReport,
+    SearchIndex, SongRename, Track, TrackId, cover_colors, delete_all_previous_covers,
+    delete_expired_previous_covers, delete_previous_cover, ensure_previous_cover_thumbnails,
+    export_playlist_file, file_title, fold_for_search, format_duration, import_playlist_file,
+    preview_cover_removal, preview_cover_restoration, remove_track_cover, rename_song,
+    restore_cover, scan_cancellable, set_track_cover, undo_song_rename, unix_now,
 };
 use wrenn_platform::{Config as MediaControlsConfig, ControlEvent, MediaControls};
 
@@ -278,6 +278,16 @@ pub enum BgEvent {
     PlaylistExported {
         path: PathBuf,
     },
+    /// The colors of a cover. `None` if it is black and white, or can't be read.
+    CoverColors {
+        cover: CoverId,
+        colors: Option<CoverColors>,
+    },
+    /// How loud each part of a song is. `None` if it couldn't be measured.
+    Loudness {
+        track: TrackId,
+        parts: Option<Vec<u8>>,
+    },
     PlayerReady(Box<dyn Player>),
     PlayerInitFailed(String),
     Player(PlayerEvent),
@@ -363,6 +373,10 @@ pub enum LibraryCommand {
     },
     UndoRename(SongRename),
     SaveSetting(SettingChange),
+    SaveLoudness {
+        track: TrackId,
+        parts: Vec<u8>,
+    },
     Shutdown,
 }
 
@@ -395,6 +409,9 @@ pub struct BackendConfig {
 pub struct BackendHandles {
     pub bg_rx: Receiver<BgEvent>,
     pub lib_tx: Sender<LibraryCommand>,
+    paths: DataPaths,
+    /// Stops the measurement that is running.
+    cancel_loudness: Arc<AtomicBool>,
     cancel_scan: Arc<AtomicBool>,
     worker_done_rx: Receiver<()>,
     worker_handle: Option<JoinHandle<()>>,
@@ -449,6 +466,53 @@ impl BackendHandles {
             result: preview_cover_restoration(&previous, &covers_dir)
                 .map_err(|err| err.to_string()),
         });
+    }
+
+    /// Finds the colors of a cover's thumbnail.
+    pub fn read_cover_colors(&self, cover: CoverId) {
+        let path = self.paths.cover_path(&cover);
+        self.spawn_cover_task(move || BgEvent::CoverColors {
+            colors: cover_colors(&path),
+            cover,
+        });
+    }
+
+    /// Looks up how loud a song is along the way, or measures it if it never was. Only one song can
+    /// be measured at a time: wait for its [`BgEvent::Loudness`], also after
+    /// [`Self::cancel_loudness`].
+    pub fn load_loudness(&mut self, track: TrackId, path: PathBuf) {
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.cancel_loudness = Arc::clone(&cancel);
+        let bg_tx = self.bg_tx.clone();
+        let waker = self.waker.clone();
+        let lib_tx = self.lib_tx.clone();
+        let paths = self.paths.clone();
+        let may_measure = self.audio_mode != AudioBackendMode::Disabled;
+        let spawned = thread::Builder::new()
+            .name("wrenn-loudness".to_owned())
+            .spawn(move || {
+                // Not through `wrenn-library`, which may be busy with a long scan.
+                let known = Library::peek(&paths.db_path, |lib| lib.loudness(track))
+                    .and_then(|known| known.ok().flatten());
+                let parts = known.or_else(|| {
+                    let parts = may_measure
+                        .then(|| measure_loudness(&path, &paths.loudness_scratch(), &cancel))
+                        .flatten()?;
+                    let _ = lib_tx.send(LibraryCommand::SaveLoudness {
+                        track,
+                        parts: parts.clone(),
+                    });
+                    Some(parts)
+                });
+                send_event(&bg_tx, &waker, BgEvent::Loudness { track, parts });
+            });
+        if spawned.is_err() {
+            let _ = self.bg_tx.send(BgEvent::Loudness { track, parts: None });
+        }
+    }
+
+    pub fn cancel_loudness(&self) {
+        self.cancel_loudness.store(true, Ordering::Relaxed);
     }
 
     fn spawn_cover_task(&self, task: impl FnOnce() -> BgEvent + Send + 'static) {
@@ -538,6 +602,7 @@ impl BackendHandles {
     /// saves, playlist edits, and exports finish without hanging quit.
     pub fn shutdown_and_join(mut self, timeout: Duration) {
         self.cancel_scan.store(true, Ordering::Relaxed);
+        self.cancel_loudness();
         let _ = self.lib_tx.send(LibraryCommand::Shutdown);
         match self.worker_done_rx.recv_timeout(timeout) {
             Ok(()) | Err(RecvTimeoutError::Disconnected) => {
@@ -579,6 +644,8 @@ pub fn spawn_backend(config: BackendConfig, waker: Waker) -> BackendHandles {
     BackendHandles {
         bg_rx,
         lib_tx,
+        paths: config.paths,
+        cancel_loudness: Arc::new(AtomicBool::new(false)),
         cancel_scan,
         worker_done_rx: done_rx,
         worker_handle,
@@ -889,6 +956,10 @@ fn run_library_worker(
             }
             LibraryCommand::SaveWindow(window) => {
                 let _ = window.save(&mut lib);
+            }
+            LibraryCommand::SaveLoudness { track, parts } => {
+                // If this fails, the song is measured again the next time it plays.
+                let _ = lib.set_loudness(track, &parts);
             }
             LibraryCommand::CreatePlaylist {
                 seq,

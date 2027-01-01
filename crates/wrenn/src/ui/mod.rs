@@ -10,10 +10,12 @@ pub mod folders;
 pub mod library;
 pub mod menu;
 pub mod now_playing;
+pub mod paper;
 pub mod playlists;
 pub mod queue;
 mod rename_dialog;
 pub mod settings;
+pub mod switcher;
 pub mod tracks;
 
 use std::path::PathBuf;
@@ -56,8 +58,9 @@ impl LayoutMode {
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     s.ui_scale.set(cx.env().scale);
     let dark = s.is_dark(cx.system_dark());
-    let t = theme::tokens(dark);
-    let k = theme::kit(dark);
+    s.reduced_motion.set(cx.is_reduced_motion());
+    let look = s.tint.look(dark);
+    let (t, k) = (look.t, &look.k);
     let (win_w, win_h) = cx.window_size();
     let mode = LayoutMode::from_width(win_w);
     s.small_layout.set(mode == LayoutMode::Small);
@@ -105,7 +108,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                 let right_w = if win_w < 1160.0 { 312.0 } else { 336.0 };
                 let avail_h = (win_h - desk::HEIGHT_DESKTOP - 24.0).max(460.0);
                 let queue_min_h = 192.0;
-                let np_chrome_h = 216.0;
+                let np_chrome_h = 250.0;
                 let cover_size = (avail_h - queue_min_h - 18.0 - np_chrome_h)
                     .min(right_w - 40.0)
                     .clamp(148.0, 296.0);
@@ -142,7 +145,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                 let col_gap = 18.0;
                 let lib_w = (win_w - outer_x - right_pad - col_gap - rail_w).max(280.0);
                 let avail_h = (win_h - desk::HEIGHT_NARROW - 20.0).max(380.0);
-                let cover_size = (avail_h - 176.0 - 16.0 - 152.0).clamp(110.0, 168.0);
+                let cover_size = (avail_h - 176.0 - 16.0 - 175.0).clamp(110.0, 168.0);
 
                 let rail_anim = Curve::tween(0.20, Easing::EASE_OUT);
                 let fade_in = Curve::tween(0.14, Easing::EASE_OUT);

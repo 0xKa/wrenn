@@ -6,6 +6,7 @@ use wrenn_core::{DEFAULT_PREVIOUS_COVER_DAYS, Library, MAX_PREVIOUS_COVER_DAYS};
 
 const THEME_KEY: &str = "theme";
 const SONG_VOLUMES_KEY: &str = "song_volumes";
+const COVER_COLORS_KEY: &str = "cover_colors";
 
 /// Which appearance Wrenn uses.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -53,6 +54,8 @@ pub struct Settings {
     pub previous_cover_days: u32,
     /// Whether each song keeps the volume it was given.
     pub song_volumes: bool,
+    /// Whether the window takes its colors from the playing song's cover.
+    pub cover_colors: bool,
 }
 
 impl Default for Settings {
@@ -61,6 +64,7 @@ impl Default for Settings {
             theme: Theme::default(),
             previous_cover_days: DEFAULT_PREVIOUS_COVER_DAYS,
             song_volumes: true,
+            cover_colors: true,
         }
     }
 }
@@ -82,12 +86,21 @@ impl Settings {
             previous_cover_days: lib
                 .previous_cover_days()
                 .unwrap_or(default.previous_cover_days),
-            song_volumes: match lib.get_setting(SONG_VOLUMES_KEY) {
-                Ok(Some(raw)) => raw != "off",
-                _ => default.song_volumes,
-            },
+            song_volumes: load_switch(lib, SONG_VOLUMES_KEY, default.song_volumes),
+            cover_colors: load_switch(lib, COVER_COLORS_KEY, default.cover_colors),
         }
     }
+}
+
+fn load_switch(lib: &Library, key: &str, default: bool) -> bool {
+    match lib.get_setting(key) {
+        Ok(Some(raw)) => raw != "off",
+        _ => default,
+    }
+}
+
+fn save_switch(lib: &mut Library, key: &str, on: bool) -> wrenn_core::Result<()> {
+    lib.set_setting(key, if on { "on" } else { "off" })
 }
 
 /// One changed setting. Settings are saved one by one, so a change made before the library has
@@ -97,6 +110,7 @@ pub enum SettingChange {
     Theme(Theme),
     PreviousCoverDays(u32),
     SongVolumes(bool),
+    CoverColors(bool),
 }
 
 impl SettingChange {
@@ -105,6 +119,7 @@ impl SettingChange {
             Self::Theme(theme) => settings.theme = theme,
             Self::PreviousCoverDays(days) => settings.previous_cover_days = days,
             Self::SongVolumes(on) => settings.song_volumes = on,
+            Self::CoverColors(on) => settings.cover_colors = on,
         }
     }
 
@@ -112,9 +127,8 @@ impl SettingChange {
         match self {
             Self::Theme(theme) => lib.set_setting(THEME_KEY, theme.encode()),
             Self::PreviousCoverDays(days) => lib.set_previous_cover_days(days),
-            Self::SongVolumes(on) => {
-                lib.set_setting(SONG_VOLUMES_KEY, if on { "on" } else { "off" })
-            }
+            Self::SongVolumes(on) => save_switch(lib, SONG_VOLUMES_KEY, on),
+            Self::CoverColors(on) => save_switch(lib, COVER_COLORS_KEY, on),
         }
     }
 }
@@ -146,10 +160,15 @@ mod tests {
             SettingChange::SongVolumes(song_volumes)
                 .save(&mut lib)
                 .unwrap();
+            let cover_colors = theme == Theme::Light;
+            SettingChange::CoverColors(cover_colors)
+                .save(&mut lib)
+                .unwrap();
             let settings = Settings {
                 theme,
                 previous_cover_days: 45,
                 song_volumes,
+                cover_colors,
             };
             assert_eq!(Settings::load(&lib), settings);
         }

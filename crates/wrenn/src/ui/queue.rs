@@ -212,18 +212,31 @@ pub fn small_list(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> El {
     if s.queue.is_empty() {
         return body;
     }
+    let count = upcoming_display_count(s);
     let bar = row()
         .key("queue-small-actions")
         .w_full()
         .px(12.0)
         .pb(4.0)
+        .gap(4.0)
         .center_y()
         .child(
-            text("QUEUE")
+            text("UP NEXT ·")
                 .font(theme::HEADER_LABEL_SM)
-                .color(t.muted)
-                .grow(1.0),
+                .color(t.muted),
         )
+        .child(
+            text(format_count(count))
+                .key("queue-count")
+                .font(theme::MONO_SM)
+                .color(t.muted),
+        )
+        .child(
+            text(if count == 1 { "SONG" } else { "SONGS" })
+                .font(theme::HEADER_LABEL_SM)
+                .color(t.muted),
+        )
+        .child(el().grow(1.0).min_w(0.0))
         .child(save_queue_button(t, false));
     col()
         .key("queue-small-wrap")

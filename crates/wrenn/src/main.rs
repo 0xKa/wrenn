@@ -3,11 +3,14 @@
 mod control;
 mod demo;
 mod icons;
+mod motion;
 mod paths;
 mod persistence;
 mod settings;
+mod song_art;
 mod state;
 mod theme;
+mod tint;
 mod ui;
 mod version;
 mod volume;
@@ -19,8 +22,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use rune::{App, AppSpec, ImageCache, Key, KeyEvent, PointerPress, TextEdit, Tx, WindowGeometry};
 use wrenn_core::{
-    CoverId, CoverRestoration, CoverSource, PlaylistId, PreviousCover, PreviousCoverId,
-    PreviousCovers, Repeat, SongRename, unix_now,
+    CoverColors, CoverId, CoverRestoration, CoverSource, HueChroma, PlaylistId, PreviousCover,
+    PreviousCoverId, PreviousCovers, Repeat, SongRename, unix_now,
 };
 
 use paths::{DataPaths, parse_data_dir_arg, parse_launch_paths};
@@ -47,6 +50,13 @@ pub type Scene = (&'static str, fn(&mut State));
 pub const SCENES: &[Scene] = &[
     ("library", scene_library),
     ("light", scene_light),
+    ("cover-colors", scene_cover_colors),
+    ("cover-colors-light", scene_cover_colors_light),
+    ("cover-one-color", scene_cover_one_color),
+    ("narrow-cover-colors", scene_cover_colors),
+    ("small-cover-colors", scene_cover_colors),
+    ("small-cover-colors-light", scene_cover_colors_light),
+    ("not-measured", scene_not_measured),
     ("search", scene_search),
     ("artists", scene_artists),
     ("artist", scene_artist),
@@ -552,7 +562,63 @@ fn setup_showcase_playback(s: &mut State) {
         s.queue.set_repeat(Repeat::All);
         s.table.select(s.track_keys[4].clone());
         s.pending.clear();
+        s.art.set_loudness(playing_id, Some(demo::loudness()));
     }
+}
+
+/// Plays another demo song, as if `colors` had been read from its cover.
+fn setup_cover_colors(s: &mut State, track: usize, colors: CoverColors) {
+    setup_showcase_playback(s);
+    let Some(song) = s.tracks.get_mut(track) else {
+        return;
+    };
+    let id = song.id;
+    let cover = CoverId(format!("demo-{track}"));
+    song.cover = Some(cover.clone());
+    s.art.set_colors(cover, Some(colors));
+    s.art.set_loudness(id, Some(demo::loudness()));
+    s.play_from_visible(id);
+    s.position_ms = 86_000;
+    s.pending.clear();
+}
+
+/// "Wrenfield Road", whose demo cover is violet and purple.
+fn scene_cover_colors(s: &mut State) {
+    let color = |degrees: f32, chroma| HueChroma {
+        hue: degrees.to_radians(),
+        chroma,
+    };
+    let colors = CoverColors {
+        main: color(285.0, 0.12),
+        second: Some(color(325.0, 0.16)),
+    };
+    setup_cover_colors(s, 5, colors);
+    s.dark_override = Some(true);
+}
+
+fn scene_cover_colors_light(s: &mut State) {
+    scene_cover_colors(s);
+    s.dark_override = Some(false);
+}
+
+/// "Copper Sky", whose demo cover is only blue.
+fn scene_cover_one_color(s: &mut State) {
+    let blue = HueChroma {
+        hue: 260.0_f32.to_radians(),
+        chroma: 0.11,
+    };
+    let colors = CoverColors {
+        main: blue,
+        second: None,
+    };
+    setup_cover_colors(s, 4, colors);
+    s.dark_override = Some(true);
+}
+
+/// A song whose loudness isn't known yet.
+fn scene_not_measured(s: &mut State) {
+    scene_library(s);
+    s.art = song_art::SongArt::default();
 }
 
 fn scene_library(s: &mut State) {
@@ -5688,5 +5754,184 @@ mod tests {
             rt.frame(0.1);
             rt.settle_all();
         }
+    }
+
+    /// Whether the next frame is asked for. The position of a playing song only asks every 100 ms.
+    fn moving(rt: &Runtime<State>) -> bool {
+        rt.next_wake()
+            .is_some_and(|wake| wake < Duration::from_millis(16))
+    }
+
+    /// Steps frames 16 ms apart until nothing moves, and returns how many were drawn.
+    fn frames_until_still(rt: &mut Runtime<State>) -> usize {
+        for count in 1..200 {
+            rt.frame(0.016);
+            if !moving(rt) {
+                return count;
+            }
+        }
+        panic!("the window never comes to rest");
+    }
+
+    fn open_place(rt: &Runtime<State>) -> (motion::Switcher, Option<motion::Place>) {
+        let small = rt.state.small_layout.get();
+        (rt.state.switcher(small), rt.state.open_place(small))
+    }
+
+    #[test]
+    fn switching_views_animates_and_comes_to_rest() {
+        let mut s = State::demo();
+        setup_showcase_playback(&mut s);
+        let mut rt = headless_rt(s);
+        rt.frame(1.0);
+        assert!(!moving(&rt));
+
+        for (tab, view) in [
+            ("tab-playlists", View::Playlists),
+            ("tab-songs", View::Songs),
+        ] {
+            rt.click(tab);
+            rt.frame(0.016);
+            assert_eq!(rt.state.view, view);
+            assert!(moving(&rt), "{tab} doesn't move");
+            let frames = frames_until_still(&mut rt);
+            assert!((30..120).contains(&frames), "{tab} took {frames} frames");
+            let (switcher, place) = open_place(&rt);
+            assert_eq!(switcher, motion::Switcher::resting(place));
+        }
+
+        rt.click("np-play");
+        rt.frame(0.016);
+        assert!(moving(&rt));
+        frames_until_still(&mut rt);
+        assert_eq!(rt.state.motion.plane_fold(), 0.0);
+    }
+
+    #[test]
+    fn nothing_moves_with_reduced_motion() {
+        let mut s = State::demo();
+        setup_showcase_playback(&mut s);
+        let mut rt = headless_rt(s);
+        rt.set_system_reduced_motion(true);
+        rt.invalidate();
+        rt.frame(0.1);
+        rt.frame(0.1);
+
+        rt.click("tab-artists");
+        rt.click("np-play");
+        rt.frame(0.016);
+        let (switcher, place) = open_place(&rt);
+        assert_eq!(switcher, motion::Switcher::resting(place));
+        assert_eq!(rt.state.motion.plane_fold(), 0.0);
+
+        let blue = HueChroma {
+            hue: 4.5,
+            chroma: 0.1,
+        };
+        let colors = CoverColors {
+            main: blue,
+            second: None,
+        };
+        setup_cover_colors(&mut rt.state, 4, colors);
+        rt.state.reduced_motion.set(true);
+        rt.invalidate();
+        rt.frame(0.016);
+        let desk = rt.state.tint.look(true).t.desk;
+        assert_eq!(desk, theme::tinted(true, Some(colors)).desk);
+    }
+
+    #[test]
+    fn the_playing_strip_follows_the_table() {
+        let mut s = State::demo();
+        setup_showcase_playback(&mut s);
+        let id = s.tracks[3].id;
+        s.play_from_visible(id);
+        let row = s.track_keys[3].clone();
+        let mut rt = headless_rt(s);
+        rt.set_wheel_glide(false);
+        rt.frame(0.1);
+        let middles = |rt: &Runtime<State>| {
+            let y = |key: &str| rt.find(key).unwrap_or_else(|| panic!("{key} is missing")).1;
+            (y(&row), y("playing-strip"))
+        };
+        let (before, strip) = middles(&rt);
+        assert_eq!(before, strip);
+        rt.wheel(400.0, 400.0, -33.0);
+        rt.frame(0.016);
+        let (after, strip) = middles(&rt);
+        assert!(after < before);
+        assert_eq!(after, strip);
+    }
+
+    #[test]
+    fn cover_colors_can_be_turned_off() {
+        let mut s = State::demo();
+        scene_cover_colors(&mut s);
+        s.settings_page = Some(SettingsPage::Appearance);
+        let mut rt = headless_rt(s);
+        rt.frame(0.1);
+        let plain = theme::tinted(true, None).accent;
+        let accent = |rt: &Runtime<State>| rt.state.tint.look(true).t.accent;
+        assert_ne!(accent(&rt), plain);
+
+        rt.click("cover-colors-off");
+        rt.frame(0.016);
+        assert!(!rt.state.settings.cover_colors);
+        assert!(moving(&rt), "the colors fade");
+        frames_until_still(&mut rt);
+        assert_eq!(accent(&rt), plain);
+
+        rt.click("cover-colors-on");
+        rt.frame(0.016);
+        frames_until_still(&mut rt);
+        assert_ne!(accent(&rt), plain);
+    }
+
+    #[test]
+    fn a_playing_song_gets_its_colors_and_loudness_from_its_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let music = tmp.path().join("music");
+        fs::create_dir_all(&music).unwrap();
+        fs::copy(wide_image(), music.join("cover.jpg")).unwrap();
+        let tone =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../wrenn-audio/tests/fixtures/tone-3s.ogg");
+        let (mut rt, data) = cover_rt(tmp.path(), &[tone], AudioBackendMode::Null, false);
+        let id = rt.state.tracks[0].id;
+        assert_eq!(rt.state.loudness(), None);
+        rt.state.replace_queue(vec![id], 0);
+        wait_until(&mut rt, Duration::from_secs(10), |s| s.loudness().is_some());
+
+        let paths = DataPaths::from_data_dir(&data);
+        let cover = rt.state.tracks[0]
+            .cover
+            .clone()
+            .expect("cover.jpg is its cover");
+        let colors = wrenn_core::cover_colors(&paths.cover_path(&cover));
+        assert!(colors.is_some(), "the test image has colors");
+        let wanted = theme::tinted(true, colors).accent;
+        wait_until(&mut rt, Duration::from_secs(5), |s| {
+            s.tint.look(true).t.accent == wanted
+        });
+
+        // The next start reads it from the library.
+        let measured = rt.state.loudness().unwrap().to_vec();
+        assert_eq!(measured.len(), wrenn_audio::LOUDNESS_PARTS);
+        rt.state.flush_on_quit();
+        let lib = Library::open(&paths.db_path).unwrap();
+        assert_eq!(lib.loudness(id).unwrap(), Some(measured));
+    }
+
+    #[test]
+    fn an_artist_shows_the_cover_of_one_of_their_songs() {
+        let mut s = State::demo();
+        let name = s.tracks[1].artist.clone();
+        let songs: Vec<usize> = (0..s.tracks.len())
+            .filter(|&i| s.tracks[i].artist == name)
+            .collect();
+        let shown = |s: &State| s.cover_song_of_artist(&name).map(|tr| tr.id);
+        assert_eq!(shown(&s), Some(s.tracks[songs[0]].id));
+        s.tracks[songs[2]].cover = Some(CoverId("abc".to_owned()));
+        assert_eq!(shown(&s), Some(s.tracks[songs[2]].id));
+        assert!(s.cover_song_of_artist("Nobody").is_none());
     }
 }

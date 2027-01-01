@@ -121,6 +121,10 @@ entry in the same commit.
 - **`Dialog` paints with `layer_01`**, which is Wrenn's desk color. Set `metrics.dialog.fill` on the
   `Kit`. *Confirmed at `ebcbdc9`.*
 
+- **A scroll viewport clips all four sides, even with `.clip_y()`.** To let something in a list stick
+  out at the side, make the viewport itself wider and inset its content (`paper::with_strip_room`).
+  *Confirmed at `ebcbdc9`.*
+
 ### Focus and keys
 
 - **`on_press` alone doesn't make an element focusable.** `autofocus` and Tab skip it, and focus
@@ -228,8 +232,9 @@ approach. Add a pattern when it first appears in the code.
   outbox vectors for the audio/scanner integration layer to drain.
 - **Theme tokens and kit mapping (`crates/wrenn/src/theme.rs`):** `tokens(dark)` builds Graphite
   (dark) and Neutral (light) tokens following `cx.system_dark()` with an optional
-  `State::dark_override` for scenes, and the theme chosen in Settings; `kit(dark)` maps those tokens
-  onto `rune_kit::Kit`; `paper_sheet` applies 3 px corners, layered drop shadows, and dark-mode
+  `State::dark_override` for scenes, and the theme chosen in Settings; `tinted(dark, colors)` gives
+  them the colors of a cover; a `Look` is the tokens with the `rune_kit::Kit` made from them, and
+  `Tint` (`tint.rs`) keeps one until the colors change; `paper_sheet` applies 3 px corners, layered drop shadows, and dark-mode
   top-edge highlights.
 - **Bundled fonts:** `BricolageGrotesque[opsz,wdth,wght].ttf` and `SplineSansMono[wght].ttf` live
   in `assets/fonts/`, are embedded with `include_bytes!`, and are wired through `AppSpec::fonts`
@@ -241,6 +246,21 @@ approach. Add a pattern when it first appears in the code.
   scaled to `size * cx.env().scale`) with a 64-entry LRU cache trimmed in `App::on_rest` and
   `App::on_memory_warning`, drawn in their own shape with `SurfaceFit::Fit`, falling back to deterministic 135° `El::linear_gradient` placeholders
   derived from `AlbumId`.
+- **Animations with a shape of their own (`crates/wrenn/src/motion.rs`, `tint.rs`):** Rune's springs move
+  elements and colors, not the points of a `shape_with`. `State::update_looks` runs in `AppSpec::poll`,
+  moves the animated values to poll's time, asks for the next frame with `tx.wake_after(Duration::ZERO)`
+  while something moves, and returns whether the view changed. At rest it asks for nothing. Because it
+  uses poll's time, tests and `--strip` see every step. It checks `Cx::is_reduced_motion()` itself, as
+  Rune only does that for its own springs.
+- **Fading many colors together:** `tx.color_motion(Spring::NONE)` while `Tint` fades. Otherwise Rune
+  springs each fill after the faded value, while shapes show it at once.
+- **Folded paper (`crates/wrenn/src/ui/paper.rs`):** facets that touch go in one `Shape::triangles` call.
+  As separate polygons, each edge is smoothed on its own and the background shows between them.
+- **The strip under the playing song (`ui/tracks.rs`):** it lies under the `Table` and follows its
+  scrolling in the same frame, with `El::on_scroll_offset` setting a `Live` that the strip's
+  `live_offset` reads. `Table` has no method to reach its viewport, so `playing_strip` looks it up in the
+  built element's `children`, which Rune hides from its docs. If an update breaks that, the test
+  `the_playing_strip_follows_the_table` fails.
 - **Virtualized views:** `rune_kit::Table` for track lists, `El::virtual_rows` for Artists and
   Playlists, and `rune_kit::SortableList` with
   `virtual_rows` for both the reorderable Queue sheet and Playlist detail view (using

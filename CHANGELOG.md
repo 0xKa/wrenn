@@ -6,7 +6,26 @@ and Removed. See docs/releasing.md.
 
 ## Unreleased
 
-None.
+### Added
+
+- The window takes its colors from the cover of the song that is playing: the background from the
+  cover's main color, and the buttons, the seek bar and the selection from its second color. Songs
+  without a cover and black-and-white covers keep the grey and amber colors. To always have those, turn
+  off "Colors from the cover" under Appearance in Settings.
+- The seek bar shows how loud the song is along the way. The first time a song plays, Wrenn measures it
+  in the background, and the bar is a plain line until then.
+- The covers of the next three songs lie under the big cover.
+
+### Changed
+
+- This version upgrades your library when it first opens it. Wrenn 1.1.0 and older can't open the
+  library after that.
+- Songs, Artists and Playlists are no longer folder tabs. Each has a folded-paper figure, and a wave
+  along the edge of the sheet runs to the one you open. In small windows, the number of songs in the
+  queue is now at the top of "Up next".
+- The play button is a paper plane that folds into the pause button.
+- The song that is playing stands out in the lists as a strip of paper pulled out of the sheet.
+- Artists show a cover from one of their songs instead of their first letter.
 
 ## 1.1.0 - 2026-12-31
 

@@ -4,8 +4,9 @@
 
 use std::sync::OnceLock;
 
-use rune::{Color, El, Shadow, TextStyle};
+use rune::{Color, El, Shadow, TextStyle, oklch_mapped};
 use rune_kit::{DialogMetrics, Kit, PaletteSeed, ScrollBarStyle};
+use wrenn_core::{CoverColors, HueChroma};
 
 /// Bundled primary UI font (Bricolage Grotesque variable TTF, OFL).
 pub const FONT_BRICOLAGE: &[u8] =
@@ -39,10 +40,10 @@ pub const NP_TITLE: TextStyle = TextStyle::new(19.0, 700.0).tracking(-0.38).lh(2
 pub const NP_TITLE_NARROW: TextStyle = TextStyle::new(16.0, 700.0).tracking(-0.32).lh(19.2);
 pub const NP_TITLE_SMALL: TextStyle = TextStyle::new(17.0, 700.0).tracking(-0.34).lh(20.4);
 pub const VIEW_TITLE: TextStyle = TextStyle::new(18.0, 700.0).tracking(-0.36).lh(22.0);
-pub const TAB: TextStyle = TextStyle::new(13.0, 500.0);
-pub const TAB_ACTIVE: TextStyle = TextStyle::new(13.0, 700.0);
-pub const TAB_SM: TextStyle = TextStyle::new(12.0, 500.0);
-pub const TAB_SM_ACTIVE: TextStyle = TextStyle::new(12.0, 700.0);
+pub const TAB: TextStyle = TextStyle::new(14.0, 500.0);
+pub const TAB_ACTIVE: TextStyle = TextStyle::new(14.0, 700.0);
+pub const TAB_SM: TextStyle = TextStyle::new(13.0, 500.0);
+pub const TAB_SM_ACTIVE: TextStyle = TextStyle::new(13.0, 700.0);
 pub const BODY: TextStyle = TextStyle::new(13.0, 400.0);
 pub const BODY_MEDIUM: TextStyle = TextStyle::new(13.0, 500.0);
 pub const BODY_SEMIBOLD: TextStyle = TextStyle::new(13.0, 600.0);
@@ -79,16 +80,27 @@ pub struct Tokens {
     pub fold: Color,
     /// Neutral row hover highlight.
     pub hover: Color,
-    /// Deep amber accent (`#F59E0B`).
+    /// The accent: the second color of the playing song's cover, or amber (`#F59E0B`).
     pub accent: Color,
-    /// Accent color for small icons/text on paper (`#F59E0B` dark, `#96640E` light).
+    /// The accent in more light, in shade and in deep shade, for the sides of folded paper.
+    pub accent_lit: Color,
+    pub accent_shade: Color,
+    pub accent_deep: Color,
+    /// Accent color for small icons/text on paper (`#F59E0B` dark, `#96640E` light for amber).
     pub accent_text: Color,
-    /// Glyph color on filled amber controls (play button, primary CTA).
+    /// Glyph color on filled accent controls (primary CTA).
     pub on_accent: Color,
     /// Selected row tint (accent mixed into paper).
     pub selected: Color,
     /// Floating menu surface.
     pub menu_bg: Color,
+    /// A strip of paper lifted off the sheet, and its shadow.
+    pub lifted: Color,
+    pub lifted_shadow: Color,
+    /// The view switcher's string where no wave is.
+    pub string: Color,
+    /// The two sides of the seek bar's pleats after the current position.
+    pub pleat: [Color; 2],
     /// Destructive action fill (delete confirmation).
     pub danger: Color,
     /// Ink on destructive filled buttons.
@@ -131,10 +143,17 @@ fn build_tokens(dark: bool) -> Tokens {
             fold: Color::srgb(0x3C3C3C),
             hover: Color::srgb(0x2E2E2E),
             accent: Color::srgb(0xF59E0B),
+            accent_lit: Color::srgb(0xFFC457),
+            accent_shade: Color::srgb(0xD07C05),
+            accent_deep: Color::srgb(0x8F5503),
             accent_text: Color::srgb(0xF59E0B),
             on_accent: Color::srgb(0x131313),
             selected: Color::srgb(0x523F1E),
             menu_bg: Color::srgb(0x2C2C2C),
+            lifted: Color::srgb(0x303030),
+            lifted_shadow: black.alpha(0.50),
+            string: Color::srgb(0x4A4A49),
+            pleat: [Color::srgb(0x3E3E3C), Color::srgb(0x555553)],
             danger: Color::srgb(0xDC2626),
             on_danger: Color::srgb(0xFFFFFF),
             edge_top: ink.alpha(0.07),
@@ -170,10 +189,17 @@ fn build_tokens(dark: bool) -> Tokens {
             fold: Color::srgb(0xD3D3D0),
             hover: Color::srgb(0xF1F1EF),
             accent: Color::srgb(0xF59E0B),
+            accent_lit: Color::srgb(0xFFC457),
+            accent_shade: Color::srgb(0xD07C05),
+            accent_deep: Color::srgb(0x8F5503),
             accent_text: Color::srgb(0x96640E),
             on_accent: Color::srgb(0x131313),
             selected: Color::srgb(0xF9E3BB),
             menu_bg: Color::srgb(0xFBFBF9),
+            lifted: Color::srgb(0xFFFFFF),
+            lifted_shadow: shadow_tint.alpha(0.20),
+            string: Color::srgb(0xCFCFCB),
+            pleat: [Color::srgb(0xC6C6C2), Color::srgb(0xE2E2DE)],
             danger: Color::srgb(0xDC2626),
             on_danger: Color::srgb(0xFFFFFF),
             edge_top: Color::TRANSPARENT,
@@ -195,6 +221,101 @@ fn build_tokens(dark: bool) -> Tokens {
                 color: shadow_tint.alpha(0.10),
                 inset: false,
             },
+        }
+    }
+}
+
+/// The tokens for a song whose cover has these colors: desk and sheets take the main color, and the
+/// accent takes the second one, or the main one if that is the only one.
+///
+/// Every color has a fixed lightness, so text is as readable on any cover as without one.
+pub fn tinted(dark: bool, colors: Option<CoverColors>) -> Tokens {
+    let neutral = tokens(dark);
+    let Some(CoverColors { main, second }) = colors else {
+        return neutral;
+    };
+    // Very bright covers would drown the text in color.
+    let chroma = main.chroma.min(MAX_TINT);
+    let tint = |lightness: f32, k: f32| color(lightness, chroma * k, main);
+    let second = second.unwrap_or(main);
+    let accent_chroma = (second.chroma * 1.45).clamp(0.10, 0.155);
+    let accent = |lightness: f32, k: f32| color(lightness, accent_chroma * k, second);
+    if dark {
+        Tokens {
+            desk: tint(0.20, 0.45),
+            tab: tint(0.245, 0.45),
+            paper: tint(0.27, 0.34),
+            menu_bg: tint(0.30, 0.34),
+            hover: tint(0.31, 0.34),
+            lifted: tint(0.32, 0.34),
+            fold: tint(0.36, 0.34),
+            line: tint(0.37, 0.34),
+            string: tint(0.41, 0.34),
+            pleat: [tint(0.38, 0.34), tint(0.46, 0.34)],
+            muted: Color::srgb(0xA9A9A6),
+            accent: accent(0.77, 1.0),
+            accent_lit: accent(0.86, 0.75),
+            accent_shade: accent(0.62, 1.0),
+            accent_deep: accent(0.42, 0.7),
+            accent_text: accent(0.79, 1.0),
+            selected: accent(0.38, 0.38),
+            ..neutral
+        }
+    } else {
+        Tokens {
+            desk: tint(0.90, 0.40),
+            tab: tint(0.94, 0.30),
+            paper: tint(0.975, 0.13),
+            menu_bg: tint(0.985, 0.08),
+            hover: tint(0.95, 0.18),
+            lifted: tint(0.992, 0.05),
+            fold: tint(0.86, 0.30),
+            line: tint(0.90, 0.20),
+            string: tint(0.85, 0.25),
+            pleat: [tint(0.82, 0.25), tint(0.90, 0.20)],
+            muted: Color::srgb(0x5F5F5D),
+            accent: accent(0.66, 1.0),
+            accent_lit: accent(0.76, 0.85),
+            accent_shade: accent(0.54, 1.0),
+            accent_deep: accent(0.36, 0.7),
+            accent_text: accent(0.48, 1.0),
+            selected: accent(0.91, 0.40),
+            ..neutral
+        }
+    }
+}
+
+/// The most chroma of a cover's main color that is used.
+const MAX_TINT: f32 = 0.13;
+
+fn color(lightness: f32, chroma: f32, hue: HueChroma) -> Color {
+    oklch_mapped(lightness, chroma, hue.hue.to_degrees())
+}
+
+impl Tokens {
+    /// `t` of the way from these tokens to `to`, for the same appearance. Shadows and the colors
+    /// that never follow the cover are taken from `to`.
+    pub fn mix(&self, to: &Tokens, t: f32) -> Tokens {
+        let m = |a: Color, b: Color| a.mix(b, t);
+        Tokens {
+            desk: m(self.desk, to.desk),
+            paper: m(self.paper, to.paper),
+            muted: m(self.muted, to.muted),
+            tab: m(self.tab, to.tab),
+            line: m(self.line, to.line),
+            fold: m(self.fold, to.fold),
+            hover: m(self.hover, to.hover),
+            accent: m(self.accent, to.accent),
+            accent_lit: m(self.accent_lit, to.accent_lit),
+            accent_shade: m(self.accent_shade, to.accent_shade),
+            accent_deep: m(self.accent_deep, to.accent_deep),
+            accent_text: m(self.accent_text, to.accent_text),
+            selected: m(self.selected, to.selected),
+            menu_bg: m(self.menu_bg, to.menu_bg),
+            lifted: m(self.lifted, to.lifted),
+            string: m(self.string, to.string),
+            pleat: [m(self.pleat[0], to.pleat[0]), m(self.pleat[1], to.pleat[1])],
+            ..*to
         }
     }
 }
@@ -233,22 +354,28 @@ pub fn paper_sheet_corners(el: El, t: &Tokens, corners: [f32; 4]) -> El {
     e
 }
 
-/// Returns the cached `rune-kit` `Kit` whose semantic palette matches Wrenn's Graphite/Neutral
-/// tokens, avoiding rebuilding the palette and OKLab color ramps on every frame.
-pub fn kit(dark: bool) -> &'static Kit {
-    static DARK: OnceLock<Kit> = OnceLock::new();
-    static LIGHT: OnceLock<Kit> = OnceLock::new();
-    if dark {
-        DARK.get_or_init(|| build_kit(true))
-    } else {
-        LIGHT.get_or_init(|| build_kit(false))
+/// The tokens, and the `rune-kit` `Kit` with the same colors. Building the kit's color ramps takes a
+/// while, so [`crate::tint::Tint`] keeps a `Look` for as long as its colors stay.
+pub struct Look {
+    pub t: Tokens,
+    pub k: Kit,
+}
+
+impl Look {
+    pub fn new(t: Tokens) -> Self {
+        Self {
+            k: build_kit(&t),
+            t,
+        }
     }
 }
 
 /// The scroll bar of every list: a faint line while there is more to see, which grows as soon as the
 /// pointer is within 14 points of the sheet's edge, which is `gap` points right of the viewport.
 pub fn scroll_bar(t: &Tokens, gap: f32) -> ScrollBarStyle {
-    ScrollBarStyle::from_kit(kit(t.dark))
+    // Every color of the bar is set below, so the kit it starts from needs no cover colors.
+    static BASE: OnceLock<ScrollBarStyle> = OnceLock::new();
+    BASE.get_or_init(|| ScrollBarStyle::from_kit(&build_kit(&tokens(true))))
         .always_visible()
         .track_offset(0.0, -gap)
         .width(3.0)
@@ -259,8 +386,7 @@ pub fn scroll_bar(t: &Tokens, gap: f32) -> ScrollBarStyle {
         .thumb_press(t.ink.alpha(0.6))
 }
 
-fn build_kit(dark: bool) -> Kit {
-    let t = tokens(dark);
+fn build_kit(t: &Tokens) -> Kit {
     let mut k = Kit::from_palette(PaletteSeed {
         bg: t.paper,
         fg: t.ink,

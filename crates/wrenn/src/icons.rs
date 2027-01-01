@@ -31,12 +31,6 @@ pub static PLAY: Icon = Icon {
     body: r#"<polygon points="7,4.5 20,12 7,19.5" fill="currentColor"/>"#,
 };
 
-pub static PAUSE: Icon = Icon {
-    name: "pause",
-    view: 24.0,
-    body: r#"<rect x="6" y="4.5" width="4.2" height="15" fill="currentColor"/><rect x="13.8" y="4.5" width="4.2" height="15" fill="currentColor"/>"#,
-};
-
 pub static PREV: Icon = Icon {
     name: "prev",
     view: 24.0,

@@ -10,15 +10,15 @@ designing or styling any UI, and update it when a decision changes.
 | Overall look | Wrenn's own look, not native Breeze. It follows the system light or dark setting, unless the user picks one in Settings. | One identity on Linux, macOS and Windows, while still respecting the user's theme choice. |
 | App icon | The isometric white paper wren. See `docs/icon.md`. | |
 | Main layout | **Paper sheets** (below). | It carries the origami icon into the whole UI, while keeping a familiar library-plus-player structure. |
-| Color scheme | **Graphite** (dark) and **Neutral** (light), with **deep amber** (`#F59E0B`) at medium loudness (below). | Two quiet neutrals let the sheets and cover art breathe, while one loud amber marks playback and selection cleanly. |
+| Color scheme | **Graphite** (dark) and **Neutral** (light), with **deep amber** (`#F59E0B`) at medium loudness (below). While a song with a colored cover plays, the cover's colors take their place. | Two quiet neutrals let the sheets and cover art breathe, while one loud accent marks playback and selection cleanly. |
 | Typography | **Bricolage Grotesque** (UI & titles) + **Spline Sans Mono** (numbers & times), both bundled OFL. | Expressive, distinctive character that stays consistent across Linux, macOS and Windows; monospace keeps track numbers and durations aligned. |
 | Density | **Compact:** 13 px body, 32 px track rows. | Fits large local libraries cleanly without wasting vertical space. |
 | Narrow windows | **Push-docked side rail ↔ 88 px peeking strip** (680–1080 px). | Keeps the two-column paper-sheets mental model with zero overlays or scrims, while letting the track table reclaim full 5-column width whenever the rail is tucked. |
 | Small windows | **Stacked sheets** (< 680 px, down to ~380 px). | Rotates the same two-sheet paper model from side-by-side into top-to-bottom with zero overlays or scrims. |
-| View switcher | **Folded figures on a string** (below). Decided on 2027-01-01, **not built yet**: the app still has folder tabs. | The user found the folder tabs plain. This carries the origami icon and the music into the switcher, and every view gets its own picture. |
-| Now playing and the playing song | **Pleated seek bar, paper-plane play button, pile of covers, pulled strip** (below). Decided on 2027-01-01, **not built yet**. | The user wants the paper idea to reach the parts that move with the music. Up next and the volume slider stay as they are. |
-| Background color | **From the cover:** the desk and the sheets take a tint from the cover of the song that's playing. Decided on 2027-01-01, **not built yet**. Wrenn sets the brightness itself, so text stays readable. Black-and-white covers and songs without one keep the neutral colors. | The user wants the window to change with the music. Whether the accent follows too is still open. |
-| Artist tiles | **One cover:** a small square cover from one of the artist's songs, in place of the letter tile. Decided on 2027-01-01, **not built yet**. | Simple, and it shows the user's own music. |
+| View switcher | **Folded figures on a string** (below). | The user found the folder tabs it used to have plain. This carries the origami icon and the music into the switcher, and every view gets its own picture. |
+| Now playing and the playing song | **Pleated seek bar, paper-plane play button, pile of covers, pulled strip** (below). | The user wants the paper idea to reach the parts that move with the music. Up next and the volume slider stay as they are. |
+| Colors from the cover | **The background takes the cover's main color, and the accent its second color** (below). Settings can turn it off. | The user wants the window to change with the music. The second color keeps the accent apart from the background. |
+| Artist tiles | **One cover:** a small square cover from one of the artist's songs, not a letter. | Simple, and it shows the user's own music. |
 | Covers that aren't square | **Natural shape:** centred in the square slot with the usual rounded corners, and no bars, border or background. | Shows the picture as it is, without frames that look like part of it. |
 | Changing a cover | **A preview dialog, then Save cover** (below). | The image is written into the user's file, so nothing happens on a menu click or a drop alone. |
 | Undoing a cover change | **Undo in the toast, and Restore previous cover…** for 30 days (below). | A wrong picture or a wrong song is noticed right away or much later, and both should be fixable. |
@@ -35,8 +35,8 @@ Every panel is a sheet of paper resting on a desk. At the default 1280×800 wind
 ```
 ┌───────────────────────────────────────────────────────────────────────┐
 │ Desk: wren + "Wrenn"                                    search field  │
-│ ┌Songs┐ Artists  Playlists                        ┌─────────────────◸ │
-│ ┌──────────────────────────────────────────────┐  │ Now playing     │ │
+│ ♪ Songs  ♟ Artists  ≣ Playlists                   ┌─────────────────◸ │
+│ ∿∿∿∿∿∿∿──────────────────────────────────────┐  │ Now playing     │ │
 │ │ Library sheet                                │  │ big cover       │ │
 │ │  track table, artist list or                 │  │ title · artist  │ │
 │ │  playlist, depending on the tab              │  │ seek, controls  │ │
@@ -51,8 +51,8 @@ Every panel is a sheet of paper resting on a desk. At the default 1280×800 wind
   maximized if it was. It never reopens in full screen.
 - **Desk:** the window background. It holds the wordmark, the Settings and Music folders buttons, and
   the search field.
-- **Library sheet:** the largest sheet, on the left. Folder-style tabs on its top edge switch
-  between Songs, Artists and Playlists. The active tab is joined to the sheet.
+- **Library sheet:** the largest sheet, on the left. The view switcher on its top edge
+  opens Songs, Artists and Playlists.
 - **Now-playing sheet:** top right, with the big cover, title, artist, seek bar, transport
   controls, and a compact volume bar (mute toggle, slider, and mono percentage) below a hairline
   divider. Its top-right corner is folded. On desktop widths between 1080 and 1160 px, the right
@@ -64,8 +64,8 @@ Every panel is a sheet of paper resting on a desk. At the default 1280×800 wind
 
 - **Scroll bars:** every list that is longer than its sheet has one, always visible: a 3 px line in
   see-through ink at the right edge. It grows to 7 px and gets stronger when the pointer is within
-  14 px of the edge, and can be dragged or clicked above and below. It is never amber, which marks
-  what is playing. Buttons at the end of a row stay clear of it.
+  14 px of the edge, and can be dragged or clicked above and below. It never has the accent color,
+  which marks what is playing, and it doesn't take the cover's colors. Buttons at the end of a row stay clear of it.
 
 Rules for the paper look:
 
@@ -83,8 +83,8 @@ toggleable via the chevron on the rail, clicking the peeking cover/queue, or `Ct
 with a 200 ms ease-out width animation and sequential content fade):
 
 - **Tucked (88 px peeking sheets, default below 1080 px):** the right sheets narrow to a pair of
-  peeking edges flush against the right side of the window (amber left edge on Now Playing, cover
-  thumbnail, progress bar and timestamps, play/pause + prev/next; upcoming cover stack on Queue).
+  peeking edges flush against the right side of the window (accent left edge on Now Playing, cover
+  thumbnail, seek bar and timestamps, play/pause + prev/next; upcoming cover stack on Queue).
   The library sheet expands into the freed width.
 - **Expanded (264 px tightened rail):** the right sheets widen into a compact two-sheet stack
   (up to 168 px cover, full title/artist, full seek bar and shuffle/repeat controls, 3-item
@@ -104,41 +104,38 @@ Below 680 px wide, the two sheets stack vertically with no overlays or scrims (w
 - **Top sheet (Now playing):** folded top-right corner (`22 px`), compact horizontal header
   (`74 px` cover beside title and clickable artist, full seek bar, and all five transport
   controls underneath).
-- **Bottom sheet (Queue / Library):** folder tabs along its top edge switch between `Up next`
-  (queue with count), `Songs`, `Artists`, and `Playlists`, using compact
-  two-line rows (`42 px` height: title + artist, right-aligned mono duration).
-- **No fifth tab in small windows:** it would overflow a 380 px window once queue counts reach four
-  or five digits.
+- **Bottom sheet (Queue / Library):** the view switcher along its top edge opens `Up next`, `Songs`,
+  `Artists`, and `Playlists`, using compact two-line rows (`42 px` height: title + artist,
+  right-aligned mono duration). The number of songs in the queue is at the top of `Up next`.
+- **No fifth view in small windows:** the four fill a 380 px window.
 
 ## View switcher: folded figures on a string
 
-Decided, not built yet. It replaces the folder tabs in the same place, on the top edge of the library
-sheet (and of the bottom sheet in small windows). Until it is built, the layout sections above describe
-the app as it is.
+It is on the top edge of the library sheet, and of the bottom sheet in small windows.
 
 - **Each view has a folded-paper figure and its name:** a note for Songs, a person for Artists, a stack
   of sheets for Playlists and, in small windows, a play arrow for Up next. There are no tab shapes.
 - **The open view:** its name is bold and its figure is in color, in the wren's cream shades in dark
-  mode and ink shades in light mode, with one amber facet. The other figures are grey.
-- **The top edge of the sheet is a string.** Under the open view it is an amber wave. The rest is a
-  plain line.
+  mode and ink shades in light mode, with one facet in the accent color. The other figures are grey.
+- **The top edge of the sheet is a string.** Under the open view it is a wave in the accent
+  color. The rest is a plain line, and all of it is while Settings is open.
 - **Switching:** the wave runs along the string to the new view while its figure folds up from a flat
-  square. Then everything holds still. With reduced motion, the switch is instant.
+  square. After 0.9 s everything holds still. With reduced motion, the switch is instant.
 - **Up next has no count** in the small-window switcher, to save space. The count goes at the top of the
   queue instead.
 
 ## Now playing and the playing song
 
-Decided, not built yet. Until it is built, the sections above describe the app as it is.
-
-- **Seek bar:** the song's loudness as folded strips of paper, amber up to the current position and grey
-  after it. Wrenn has to measure each song's loudness for this, which it doesn't do yet.
-- **Play button:** no circle. Play is a faceted amber paper plane pointing right, which folds into the two
+- **Seek bar:** the song's loudness as folded strips of paper, in the accent color up to the current
+  position and grey after it. Wrenn measures each song once, in the background. Until then, the bar is a
+  plain line in the same space, and the strips rise when they're ready.
+- **Play button:** no circle. Play is a faceted paper plane in the accent color pointing right, which folds into the two
   pause bars while the song plays. With reduced motion, it changes at once.
-- **Cover:** the covers of the next three songs lie underneath, darker and a little crooked. The cover is
-  a bit smaller than before to make room.
+- **Cover:** the covers of the next three songs lie underneath, darker and a little crooked. The cover
+  takes 90% of its space to make room. Without next songs it lies alone.
 - **Playing song in a list:** a strip of paper, lifted off the sheet and pulled a little way past its
-  left edge, with an amber end, the speaker icon and a bold name.
+  left edge, with an end in the accent color, the speaker icon and a bold name. It follows the list when
+  it scrolls. The queue marks its current row with a filled row and an accent edge instead.
 
 ## Changing a song's cover
 
@@ -176,8 +173,8 @@ Decided, not built yet. Until it is built, the sections above describe the app a
 ## Settings
 
 A gear on the desk, left of the folders button, opens Settings in place of the library sheet's
-content. While it is open, the gear is amber on a tab-colored fill and no folder tab is active. The
-back button, `Esc`, the gear or any tab closes it.
+content. While it is open, the gear is in the accent color on a tab-colored fill and no view is open in
+the switcher. The back button, `Esc`, the gear or any view closes it.
 
 - **Layout:** a header with a back button, a 150 px section list on the left, and the section's
   settings on the right. In small windows the list is a page of its own.
@@ -185,7 +182,8 @@ back button, `Esc`, the gear or any tab closes it.
   controls go below the text when there's no room beside it. Rows are divided by hairlines.
 - **Changes apply at once.** There is no Save button. A typed number counts when the user is done
   typing, and an invalid one goes back to the last valid one.
-- **Appearance:** Theme, **System | Light | Dark**.
+- **Appearance:** Theme, **System | Light | Dark**, and Colors from the cover, **On | Off**, on by
+  default.
 - **Playback:** Remember volume for each song, **On | Off**, on by default. While it is on, *Volume for
   other songs* (1 to 100) sets the songs the user hasn't changed. It starts at 75, so a quiet song can
   still be turned up. The slider in the now-playing sheet always shows what the current song plays at.
@@ -206,30 +204,47 @@ and tint values will be fine-tuned once rendered in Rune):
 | Role | Dark (Graphite) | Light (Neutral) | Notes |
 |---|---|---|---|
 | Desk | `#131313` | `#E8E8E5` | Window background behind the sheets. |
-| Paper | `#242424` | `#FBFBF9` | Sheet surface and active folder tab. |
+| Paper | `#242424` | `#FBFBF9` | Sheet surface. |
 | Ink | `#EDEDEA` | `#131313` | Primary text and icons. |
-| Muted ink | `#979795` | `#80807F` | Secondary text, column headers, timestamps, inactive tabs. |
+| Muted ink | `#979795` | `#80807F` | Secondary text, column headers, timestamps, views that aren't open. |
 | Inactive tab / search | `#1C1C1C` | `#F1F1EE` | Sits between desk and paper. |
 | Hairline / divider | `#383838` | `#E6E6E4` | Table header rule and seek track background. |
 | Folded corner | `#3C3C3C` | `#D3D3D0` | The folded triangle on the now-playing sheet. |
 | Row hover | `#2E2E2E` | `#F1F1EF` | Subtle neutral highlight on hovered rows. |
 | Accent | `#F59E0B` | `#F59E0B` | Deep amber. |
 | Accent icon / text | `#F59E0B` | `#96640E` | Darkened in light mode for small icons on paper. |
-| On-accent ink | `#131313` | `#131313` | Icon/glyph color on filled amber controls (play button). |
+| On-accent ink | `#131313` | `#131313` | Text and icons on buttons filled with the accent. |
 | Row selection | `#523F1E` | `#F9E3BB` | Accent mixed into paper (22% dark, 26% light). |
 
 Rules for using amber and elevation:
 
-- **Medium loudness.** Deep amber marks the play/pause button, the active folder tab's top stripe
-  (3 px), the seek bar, active transport toggles (such as repeat), the playing row's left edge bar,
-  and the selected-row tint. The now-playing sheet stays paper rather than solid amber.
+- **Medium loudness.** Deep amber marks the play/pause button, the wave and one facet in the view
+  switcher, the seek bar, active transport toggles (such as repeat), the end of the playing strip, and
+  the selected-row tint. The now-playing sheet stays paper rather than solid amber.
 - **No amber body text in light mode.** Raw `#F59E0B` on `#FBFBF9` has too little contrast. In
-  light mode, the playing row uses bold primary ink (`#131313`) with the amber left edge bar, and
+  light mode, the playing row uses bold primary ink (`#131313`) with the amber end of its strip, and
   small accent icons use the darkened amber (`#96640E`). In dark mode, `#F59E0B` reads cleanly on
   `#242424`.
 - **Dark-mode elevation.** To keep dark sheets reading as layered paper instead of flat cards,
   Graphite pairs a clear desk-to-paper step (`#131313` to `#242424`) with heavier drop shadows and
   a faint light edge along each sheet (`#EDEDEA` at ~7% along the top, ~3.5% inner border).
+
+## Colors from the cover
+
+While a song plays or is paused, the window takes its colors from that song's cover:
+
+- **Main color:** a tint on the desk, the sheets, the hairlines and the hovered rows.
+- **Second color:** everything that is amber otherwise. It is the strongest color on the cover that is
+  clearly different from the main one (at least 45° away in hue). A cover with only one color gives
+  both.
+- **Black-and-white covers and songs without one** keep the neutral colors and amber.
+- **Brightness is fixed.** Only the hue and the strength come from the cover, in OKLCH. Every color has
+  the same lightness on every cover, so text and icons stay as readable as in the neutral palettes.
+- **Red buttons that delete stay red.**
+- **Fading:** new colors fade in over 0.7 s. While the next cover is being read, the last colors stay.
+  With reduced motion, they change at once.
+
+`theme::tinted` holds the lightness and strength of each color.
 
 ## Typography and density
 
@@ -246,7 +261,7 @@ Starting scale and density (compact):
 |---|---|---|---|---|
 | Wordmark | Bricolage Grotesque | 16 px | 700 | Tight tracking (`-0.02 em`). |
 | Now-playing title | Bricolage Grotesque | 19 px | 700 | Tight tracking (`-0.02 em`), 1.2 line height. |
-| Folder tabs | Bricolage Grotesque | 13 px | 500 / 700 | 700 on the active tab. |
+| View switcher | Bricolage Grotesque | 14 px, 13 px in small windows | 500 / 700 | 700 on the open view. |
 | Body / table cells | Bricolage Grotesque | 13 px | 400 / 700 | 700 on the playing track title; 32 px row height. |
 | Section & column headers | Bricolage Grotesque | 11 px | 600 | Uppercase, `+0.05 em` tracking, muted ink. |
 | Secondary metadata | Bricolage Grotesque | 11.5–13 px | 400 | Artist subtitles, muted ink. |
@@ -279,7 +294,6 @@ layout needs works:
 |---|---|---|
 | Sheets placed freely, overlapping | `El::absolute(x, y)`; later children paint on top | Works |
 | Soft paper shadows, several layers | `El::box_shadow(Shadow { x, y, blur, spread, .. })`, repeated | Works; `blur` is the CSS blur radius |
-| Folder tabs joined to a sheet | `El::corners([tl, tr, br, bl])`, the active tab drawn after the sheet | Works |
 | Folded corner | `El::shape_with` drawing the sheet as a polygon with the corner cut, plus the fold triangle | Works, with clean anti-aliased edges |
 | A shadow that follows the cut corner | `El::drop_shadow(x, y, blur, color)`, cast from the drawn shape | Works |
 | A slightly turned sheet under the queue | `El::rotate(radians)`; layout keeps the upright box | Works, smooth edges |

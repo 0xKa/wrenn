@@ -9,7 +9,9 @@ real desktop.
 ## The tools
 
 Debug builds always include Rune's headless flags. Release builds include them only with the
-`tooling` feature (`cargo build --release -p wrenn --features tooling`). Note that `--help`/`-h`
+`tooling` feature (`cargo build --release -p wrenn --features tooling`). **Without that feature, a
+release build ignores `--snap` and the other flags, opens a real window and uses the real library.**
+Check the binary's date before running it, as an older one may have been built without it. Note that `--help`/`-h`
 print Wrenn's terminal CLI help (see `docs/cli.md`), and passing `--json` before `--` (such as
 `wrenn --list-scenes --json`) dispatches to the CLI and exits `2`—use `--list-scenes` without
 `--json`. Rune's headless tooling flags are documented below.
@@ -48,6 +50,13 @@ Current scenes in `SCENES`:
 |---|---|
 | `library` | Default Graphite dark theme, Songs tab, "Paper Boats" playing at 1:26 with Repeat All |
 | `light` | Neutral light theme, same playing state as `library` |
+| `cover-colors` | `library` playing a song with violet and purple read from its cover |
+| `cover-colors-light` | `cover-colors` in the light theme |
+| `cover-one-color` | The same with a cover that only has one color, blue |
+| `narrow-cover-colors` | `cover-colors` in a narrow window (`900×600`) |
+| `small-cover-colors` | `cover-colors` in a small window (`420×620`) |
+| `small-cover-colors-light` | `small-cover-colors` in the light theme |
+| `not-measured` | `library` before the song's loudness is known: the plain seek bar |
 | `search` | Songs tab filtered by `"harbor"` |
 | `artists` | Artists tab |
 | `artist` | Artist drill-down ("The Lanterns") |
@@ -129,6 +138,8 @@ Current scripts:
 - `crates/wrenn/scripts/search-and-play.json`: focuses search with `/`, types `"harbor"`, selects a
   matching track, and presses `Enter` to play it.
 - `crates/wrenn/scripts/queue-reorder.json`: drags a queue row in the Queue sheet to reorder it.
+- `crates/wrenn/scripts/switch-view.json`: opens Playlists and then pauses, in `library`. Film it with
+  `--frames 110 --every 5 --strip` to see the switcher's wave and figure and the play button fold.
 - `crates/wrenn/scripts/narrow-rail-toggle.json`: triggers `Ctrl+E` (`cmd: true, name: "e"`) in the
   `narrow` scene to verify the rail width animation with `--frames 12 --every 2 --strip`.
 

@@ -314,13 +314,32 @@ fn appearance(s: &State, k: &Kit, t: &Tokens, stacked: bool) -> El {
         .segment_key(2, "theme-dark")
         .label("Theme")
         .on_pick(|s: &mut State, i, _tx: &mut Tx| s.set_theme(Theme::ALL[i]));
-    col().w_full().child(setting(
-        "Theme",
-        description("System follows your desktop's light or dark setting.", t),
-        Some(segments(control, stacked).build(k)),
-        stacked,
-        t,
-    ))
+    let cover_colors =
+        SegmentedControl::new(&["On", "Off"], Some(usize::from(!s.settings.cover_colors)))
+            .key("settings-cover-colors")
+            .segment_key(0, "cover-colors-on")
+            .segment_key(1, "cover-colors-off")
+            .label("Colors from the cover")
+            .on_pick(|s: &mut State, i, _tx: &mut Tx| s.set_cover_colors(i == 0));
+    col()
+        .w_full()
+        .child(setting(
+            "Theme",
+            description("System follows your desktop's light or dark setting.", t),
+            Some(segments(control, stacked).build(k)),
+            stacked,
+            t,
+        ))
+        .child(setting(
+            "Colors from the cover",
+            description(
+                "The window takes its colors from the cover of the song that is playing.",
+                t,
+            ),
+            Some(segments(cover_colors, stacked).build(k)),
+            stacked,
+            t,
+        ))
 }
 
 // ---- Playback ------------------------------------------------------------------------------
