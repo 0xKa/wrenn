@@ -164,13 +164,7 @@ pub fn decode_cli_path_arg(raw: &str, cwd: Option<&Path>) -> Option<PathBuf> {
         return None;
     }
     if let Some(rest) = strip_ascii_prefix_ignore_case(raw, "file://") {
-        let path_part =
-            if let Some(after_localhost) = strip_ascii_prefix_ignore_case(rest, "localhost/") {
-                format!("/{after_localhost}")
-            } else {
-                rest.to_owned()
-            };
-        let decoded = percent_decode(&path_part);
+        let decoded = decode_file_url(rest, cfg!(windows));
         if decoded.is_empty() {
             return None;
         }
@@ -181,6 +175,28 @@ pub fn decode_cli_path_arg(raw: &str, cwd: Option<&Path>) -> Option<PathBuf> {
         return None;
     }
     Some(resolve_absolute_path(Path::new(raw), cwd))
+}
+
+/// Turns what follows `file://` in a URL into a path. On Windows the path in `file:///C:/Music`
+/// starts at the drive, not at the slash before it.
+pub(crate) fn decode_file_url(rest: &str, windows: bool) -> String {
+    let decoded = match strip_ascii_prefix_ignore_case(rest, "localhost/") {
+        Some(after_localhost) => percent_decode(&format!("/{after_localhost}")),
+        None => percent_decode(rest),
+    };
+    match decoded.strip_prefix('/') {
+        Some(path) if windows && looks_like_windows_drive(path) => path.to_owned(),
+        _ => decoded,
+    }
+}
+
+/// Whether `s` starts with a drive, such as `C:\` or `C:/`.
+pub(crate) fn looks_like_windows_drive(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes[2] == b'\\' || bytes[2] == b'/')
 }
 
 fn strip_ascii_prefix_ignore_case<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
@@ -466,6 +482,16 @@ mod tests {
         let fallback = DataPaths::windows_default(None, Some("home".into()));
         let local = Path::new("home").join("AppData").join("Local");
         assert_eq!(fallback.db_path, local.join("wrenn").join("library.db"));
+    }
+
+    #[test]
+    fn file_urls_on_windows_start_at_the_drive() {
+        let decode = |rest| decode_file_url(rest, true);
+        assert_eq!(decode("/C:/My%20Music/a.mp3"), "C:/My Music/a.mp3");
+        assert_eq!(decode("/C%3A/a.mp3"), "C:/a.mp3");
+        assert_eq!(decode("localhost/D:/a.mp3"), "D:/a.mp3");
+        assert_eq!(decode("/music/a.mp3"), "/music/a.mp3");
+        assert_eq!(decode_file_url("/C:/a.mp3", false), "/C:/a.mp3");
     }
 
     #[test]

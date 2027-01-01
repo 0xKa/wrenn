@@ -9,6 +9,7 @@ Support for Windows 11 on x64 is in progress. Wrenn is built with the MSVC toolc
 |---|---|
 | Data | `%LOCALAPPDATA%\wrenn`, with the thumbnails in its `cache\covers` (`DataPaths::user_default`). `--data-dir` works as on Linux. |
 | Console | Release builds use the `windows` subsystem, so no console opens. Messages are lost unless stderr is redirected, which `wrenn-with-log.bat` does. Debug builds keep the console. |
+| `file://` URLs | `file:///C:/Music` means `C:/Music`, without the slash before the drive (`decode_file_url`). |
 | Media controls | Off. `souvlaki` panics without a window handle, so `MediaControls::new` returns `Error::Unsupported`. |
 | Single instance and CLI control | Missing. Both use the Unix control socket, so a second launch opens a second window. |
 

@@ -14,6 +14,7 @@ use crate::model::{
     NewPlaylistEntry, Playlist, PlaylistEntry, PlaylistId, Track, TrackId, UNKNOWN_ARTIST,
     file_title,
 };
+use crate::paths::{decode_file_url, looks_like_windows_drive};
 use crate::search::fold_for_search;
 
 /// Format identifier written to every `.wrenn` playlist file.
@@ -1165,13 +1166,7 @@ fn parse_extinf(rest: &str) -> (u64, String, String) {
 
 fn resolve_m3u_path(raw: &str, base_dir: Option<&Path>) -> (PathBuf, Option<String>) {
     if let Some(url_rest) = strip_ascii_prefix_ignore_case(raw, "file://") {
-        let path_part =
-            if let Some(after_localhost) = strip_ascii_prefix_ignore_case(url_rest, "localhost/") {
-                format!("/{after_localhost}")
-            } else {
-                url_rest.to_owned()
-            };
-        let decoded = percent_decode(&path_part);
+        let decoded = decode_file_url(url_rest, cfg!(windows));
         return (clean_path(Path::new(&decoded)), None);
     }
 
@@ -1192,42 +1187,6 @@ fn resolve_m3u_path(raw: &str, base_dir: Option<&Path>) -> (PathBuf, Option<Stri
             None => clean_path(p),
         };
         (resolved, Some(candidate))
-    }
-}
-
-fn looks_like_windows_drive(s: &str) -> bool {
-    let bytes = s.as_bytes();
-    bytes.len() >= 3
-        && bytes[0].is_ascii_alphabetic()
-        && bytes[1] == b':'
-        && (bytes[2] == b'\\' || bytes[2] == b'/')
-}
-
-fn percent_decode(input: &str) -> String {
-    let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%'
-            && i + 2 < bytes.len()
-            && let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2]))
-        {
-            out.push((hi << 4) | lo);
-            i += 3;
-            continue;
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-fn hex_val(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
-        _ => None,
     }
 }
 
