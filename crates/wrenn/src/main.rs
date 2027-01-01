@@ -4437,12 +4437,14 @@ mod tests {
         // 1. Open an idle client that never sends anything.
         let idle = UnixStream::connect(&sock_path).unwrap();
 
-        // 2. Open a trickling client sending 1 byte every 300 ms without a newline.
+        // 2. Open a trickling client sending 1 byte every 300 ms without a newline. It stops just
+        // before the deadline: Windows drops a reply when the client sends more after it.
         let trickle_sock = sock_path.clone();
         let trickle_thread = std::thread::spawn(move || {
             let mut s = UnixStream::connect(&trickle_sock).unwrap();
             let _ = s.set_read_timeout(Some(Duration::from_secs(4)));
-            for _ in 0..10 {
+            let started = Instant::now();
+            for _ in 0..6 {
                 if s.write_all(b"{").is_err() {
                     break;
                 }
@@ -4450,7 +4452,7 @@ mod tests {
             }
             let mut line = String::new();
             let _ = BufReader::new(s).read_line(&mut line);
-            line
+            (line, started.elapsed())
         });
 
         // 3. Normal `status` request completes immediately despite both slow clients.
@@ -4468,7 +4470,11 @@ mod tests {
         );
 
         // 4. The trickling client hits the 2 s absolute deadline with the timeout error message.
-        let trickle_reply = trickle_thread.join().unwrap();
+        let (trickle_reply, waited) = trickle_thread.join().unwrap();
+        assert!(
+            waited < Duration::from_millis(3200),
+            "each byte must not restart the 2 s: {waited:?}"
+        );
         let trickle_json: serde_json::Value = serde_json::from_str(&trickle_reply)
             .unwrap_or_else(|e| panic!("expected JSON timeout reply, got {trickle_reply:?}: {e}"));
         assert_eq!(trickle_json["ok"], false);
