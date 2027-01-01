@@ -6,6 +6,10 @@ and Removed. See docs/releasing.md.
 
 ## Unreleased
 
+None.
+
+## 1.2.0 - 2027-01-01
+
 ### Added
 
 - The window takes its colors from the cover of the song that is playing: the background from the
