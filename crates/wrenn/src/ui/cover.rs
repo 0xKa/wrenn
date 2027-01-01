@@ -124,7 +124,7 @@ fn pile_shadow(t: &Tokens) -> Shadow {
     }
 }
 
-/// The side of a song's print in a list, with its white edge, and of the playing song's.
+/// The side of a song's print in a list, with its edge, and of the playing song's.
 pub const PRINT: f32 = 28.0;
 pub const PLAYING_PRINT: f32 = 38.0;
 const PRINT_EDGE: f32 = 2.0;
@@ -132,7 +132,7 @@ const PRINT_RADIUS: f32 = 1.0;
 /// How many degrees the prints are turned.
 const PRINT_TURNS: [f32; 8] = [-4.0, 3.0, -2.0, 5.0, -3.0, 2.0, -5.0, 4.0];
 
-/// A song's cover as a small printed photo with a white edge, laid down a little crooked. The playing
+/// A song's cover as a small printed photo with a pale edge, laid down a little crooked. The playing
 /// song's is larger and straight. Without a song, such as for a missing one in a playlist, it is blank.
 pub fn print(s: &State, track: Option<&Track>, playing: bool, t: &Tokens) -> El {
     let (size, turn) = if playing {
@@ -149,7 +149,8 @@ pub fn print(s: &State, track: Option<&Track>, playing: bool, t: &Tokens) -> El 
         .size(w + 2.0 * PRINT_EDGE, h + 2.0 * PRINT_EDGE)
         .rotate(turn.to_radians())
         .radius(PRINT_RADIUS)
-        .fill(Color::srgb(0xF4F2EC))
+        // White would glare on dark sheets.
+        .fill(Color::srgb(if t.dark { 0x97948C } else { 0xF4F2EC }))
         .box_shadow(Shadow {
             x: 0.0,
             y: 1.0,
