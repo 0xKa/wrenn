@@ -1,0 +1,9 @@
+libmpv-2.dll is mpv (https://mpv.io) built as a library, together with FFmpeg and the other
+libraries it uses. This build is licensed under the GNU Lesser General Public License, version 2.1
+or later. Its text is in libmpv-LGPL.txt.
+
+Wrenn uses it unchanged, as a separate file. You can replace it with your own build of libmpv-2.dll.
+
+Source code:    https://github.com/mpv-player/mpv/tree/d24e7fb002
+Build scripts:  https://github.com/zhongfly/mpv-winbuild
+Built package:  https://github.com/zhongfly/mpv-winbuild/releases/tag/2027-01-01-d24e7fb002

@@ -36,7 +36,7 @@ Global options are accepted before or after the command (anywhere before `--`):
 | Option | Effect |
 |---|---|
 | `--json` | Emit one JSON document on stdout, and format errors on stderr as `{"error": "..."}`. |
-| `--data-dir <dir>` / `--data-dir=<dir>` | Store `library.db`, `previous-covers/`, `covers/`, and `control.sock` directly under `<dir>` (same as the desktop app). Otherwise uses `$XDG_DATA_HOME/wrenn/library.db`, `$XDG_DATA_HOME/wrenn/previous-covers/`, `$XDG_CACHE_HOME/wrenn/covers/`, and `$XDG_RUNTIME_DIR/wrenn/control.sock`. |
+| `--data-dir <dir>` / `--data-dir=<dir>` | Store `library.db`, `previous-covers/`, `covers/`, and `control.sock` directly under `<dir>` (same as the desktop app). Otherwise uses `$XDG_DATA_HOME/wrenn/library.db`, `$XDG_DATA_HOME/wrenn/previous-covers/`, `$XDG_CACHE_HOME/wrenn/covers/`, and `$XDG_RUNTIME_DIR/wrenn/control.sock`, or `%LOCALAPPDATA%\wrenn` on Windows. |
 | `-h`, `--help` | Print help for the CLI or the specified command/subcommand and exit `0`. |
 | `--` | Stop option parsing; remaining arguments are treated as positional values (useful for names or queries beginning with `-`). |
 
@@ -51,11 +51,12 @@ Global options are accepted before or after the command (anywhere before `--`):
 
 ## Control socket and open-window behavior
 
-Each non-headless Wrenn desktop window listens on a Unix domain control socket (Unix only; on other
-platforms control commands report unsupported):
+Each non-headless Wrenn desktop window listens on a Unix domain control socket (on Windows too, see
+`docs/windows.md`):
 
 - With `--data-dir <dir>`: `<dir>/control.sock` (socket mode `0600`, coordinated by `<dir>/control.lock`).
-- Without `--data-dir`: `$XDG_RUNTIME_DIR/wrenn/control.sock` (creating `$XDG_RUNTIME_DIR/wrenn`
+- Without `--data-dir`: `%LOCALAPPDATA%\wrenn\control.sock` on Windows, otherwise
+  `$XDG_RUNTIME_DIR/wrenn/control.sock` (creating `$XDG_RUNTIME_DIR/wrenn`
   with mode `0700`), or `/tmp/wrenn-<uid>/control.sock` (mode `0700` dir, refused if it exists as a
   symlink or is owned by another user) when `XDG_RUNTIME_DIR` is unset.
 - Paths exceeding the OS Unix socket `sun_path` limit (107 bytes on Linux) are rejected with a clear

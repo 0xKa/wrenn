@@ -1,0 +1,31 @@
+WRENN FOR WINDOWS - TEST VERSION
+
+Read README.txt first. Use a folder with COPIES of a few songs: Wrenn can rename songs and change
+their covers, and it hasn't been tried much on Windows.
+
+Please try
+  [ ] The window opens, and looks sharp
+  [ ] Adding a folder, with the button and by dropping it on the window
+  [ ] Playing, pausing, skipping, seeking and changing the volume
+  [ ] Songs that follow each other without a gap
+  [ ] Songs and folders with accents or other alphabets in their names
+  [ ] Searching
+  [ ] Making a playlist, exporting it and importing it again
+  [ ] Right-click a song: rename it, change its cover, Show in file manager
+  [ ] Resizing and maximizing the window, and moving it to another screen
+  [ ] Closing Wrenn and opening it again: your songs and the queue are still there
+
+  [ ] Play/pause and skip with the media keys of your keyboard, also while using another program
+  [ ] The media panel (click the sound icon in the taskbar): title, artist, cover and buttons
+  [ ] Opening Wrenn while it is open: the open window comes to the front, and no second one opens
+  [ ] Dragging a song from File Explorer onto wrenn.exe: it plays in the open window
+  [ ] In a terminal in this folder: .\wrenn status   .\wrenn next   .\wrenn help
+
+With the installer
+  [ ] Installing, and opening Wrenn from the Start menu
+  [ ] The icon in the Start menu, the taskbar and the title bar
+  [ ] The media panel shows the name Wrenn and its icon
+  [ ] Uninstalling from Settings > Apps
+
+If something goes wrong, README.txt says how to make a log. Send it with a screenshot and what you
+did.

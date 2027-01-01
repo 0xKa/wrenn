@@ -1,7 +1,7 @@
 name: Release
 
 # Pushing a v<version> tag (see docs/releasing.md) checks, builds, packages and publishes a GitHub
-# release. Pushes to main run everything except publishing, to keep a warm build cache on main: a
+# release, with the Windows files that windows.yml makes. Pushes to main run everything except publishing, to keep a warm build cache on main: a
 # tag run can only restore caches saved on its own ref or on main. Pull requests that touch the
 # release tooling also run everything except publishing, and upload the tarball as an artifact.
 on:
@@ -13,6 +13,7 @@ on:
       - .github/workflows/release.yml
       - scripts/release
       - scripts/install-desktop
+      - .github/workflows/windows.yml
       - packaging/**
       - crates/wrenn/build.rs
       - crates/wrenn/src/version.rs
@@ -26,10 +27,14 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  windows:
+    if: github.ref_type == 'tag'
+    uses: ./.github/workflows/windows.yml
+
   release:
     runs-on: ubuntu-latest
     permissions:
-      contents: write
+      contents: read
     steps:
       - uses: actions/checkout@v7
         with:
@@ -95,20 +100,16 @@ jobs:
         run: cargo build --release --locked -p wrenn
 
       - name: Package
-        id: package
         run: |
           dev_flag=()
           [[ "${{ steps.version.outputs.dev }}" == "true" ]] && dev_flag=(--dev)
           scripts/release package "${{ steps.version.outputs.version }}" dist "${dev_flag[@]}"
-          echo "sha256=$(cut -d' ' -f1 dist/*.tar.gz.sha256)" >> "$GITHUB_OUTPUT"
 
       - name: Release notes
+        if: github.ref_type != 'tag'
         run: |
-          if [[ "${{ steps.version.outputs.dev }}" == "true" ]]; then
-            scripts/release notes --unreleased --sha256 "${{ steps.package.outputs.sha256 }}" > dist/notes.md
-          else
-            scripts/release notes "${{ steps.version.outputs.version }}" --sha256 "${{ steps.package.outputs.sha256 }}" > dist/notes.md
-          fi
+          scripts/release notes --unreleased --dist dist > notes.md
+          mv notes.md dist/
           cat dist/notes.md >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload the package (pull requests)
@@ -118,23 +119,47 @@ jobs:
           name: wrenn-${{ steps.version.outputs.version }}-dry-run
           path: dist/
 
-      - name: Publish the GitHub release
+      - name: Hand over the package (tags)
         if: github.ref_type == 'tag'
+        uses: actions/upload-artifact@v7
+        with:
+          name: wrenn-linux-release
+          path: dist/
+
+  publish:
+    if: github.ref_type == 'tag'
+    needs: [windows, release]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: wrenn-*-release
+          merge-multiple: true
+          path: dist
+
+      - name: Publish the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ steps.version.outputs.version }}
         run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          (cd dist && sha256sum -c -- *.sha256)
+          scripts/release notes "$VERSION" --dist dist > notes.md
+          cat notes.md >> "$GITHUB_STEP_SUMMARY"
+
           # 0.x releases are pre-releases. From 1.0.0 on they are full releases.
           prerelease=()
           [[ "$VERSION" == 0.* ]] && prerelease=(--prerelease)
-          gh release create "v$VERSION" dist/*.tar.gz dist/*.tar.gz.sha256 \
+          gh release create "v$VERSION" dist/* \
             --verify-tag \
             --title "Wrenn $VERSION" \
-            --notes-file dist/notes.md \
+            --notes-file notes.md \
             "${prerelease[@]}"
 
-          # Check that the uploaded tarball is the one that was built.
-          mkdir -p check
-          gh release download "v$VERSION" --pattern '*.tar.gz' --dir check
-          (cd check && echo "${{ steps.package.outputs.sha256 }}  $(ls *.tar.gz)" | sha256sum -c -)
+          # Check that the uploaded files are the ones that were built.
+          gh release download "v$VERSION" --dir check
+          (cd check && sha256sum -c -- "$GITHUB_WORKSPACE"/dist/*.sha256)
           gh release view "v$VERSION" --json url --jq .url >> "$GITHUB_STEP_SUMMARY"

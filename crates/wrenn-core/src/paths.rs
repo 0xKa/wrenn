@@ -1,6 +1,8 @@
 //! Data and cache path resolution (`--data-dir` and XDG defaults) and lexical path helpers.
 
-use std::ffi::{OsStr, OsString};
+#[cfg(unix)]
+use std::ffi::OsStr;
+use std::ffi::OsString;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
@@ -29,11 +31,39 @@ impl DataPaths {
         }
     }
 
+    /// The user's own data and cache locations: `%LOCALAPPDATA%\wrenn` on Windows, the XDG
+    /// directories everywhere else.
+    pub fn user_default() -> Self {
+        if cfg!(windows) {
+            Self::windows_default(non_empty_env("LOCALAPPDATA"), home_dir())
+        } else {
+            Self::xdg_default()
+        }
+    }
+
+    /// Stores everything under `wrenn` in the local app data folder, which Windows doesn't sync
+    /// between computers. The thumbnails are in a `cache` folder of their own.
+    fn windows_default(local_app_data: Option<OsString>, home: Option<PathBuf>) -> Self {
+        let root = local_app_data
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                home.unwrap_or_else(|| PathBuf::from("."))
+                    .join("AppData")
+                    .join("Local")
+            })
+            .join("wrenn");
+        Self {
+            db_path: root.join("library.db"),
+            covers_dir: root.join("cache").join("covers"),
+            previous_covers_dir: root.join("previous-covers"),
+        }
+    }
+
     /// Resolves XDG data and cache locations:
     /// - `$XDG_DATA_HOME/wrenn/library.db` (default `~/.local/share/wrenn/library.db`), with
     ///   `previous-covers/` beside it
     /// - `$XDG_CACHE_HOME/wrenn/covers/` (default `~/.cache/wrenn/covers/`)
-    pub fn xdg_default() -> Self {
+    fn xdg_default() -> Self {
         let home = home_dir().unwrap_or_else(|| PathBuf::from("."));
         let data_home = non_empty_env("XDG_DATA_HOME")
             .map(PathBuf::from)
@@ -59,12 +89,12 @@ impl DataPaths {
         self.covers_dir.with_file_name("loudness.pcm")
     }
 
-    /// Resolves data paths from CLI arguments, falling back to XDG defaults when `--data-dir`
-    /// is not provided.
+    /// Resolves data paths from CLI arguments, falling back to [`Self::user_default`] when
+    /// `--data-dir` is not provided.
     pub fn resolve(extra_args: &[String]) -> Self {
         match parse_data_dir_arg(extra_args) {
             Some(dir) => Self::from_data_dir(dir),
-            None => Self::xdg_default(),
+            None => Self::user_default(),
         }
     }
 }
@@ -133,13 +163,7 @@ pub fn decode_cli_path_arg(raw: &str, cwd: Option<&Path>) -> Option<PathBuf> {
         return None;
     }
     if let Some(rest) = strip_ascii_prefix_ignore_case(raw, "file://") {
-        let path_part =
-            if let Some(after_localhost) = strip_ascii_prefix_ignore_case(rest, "localhost/") {
-                format!("/{after_localhost}")
-            } else {
-                rest.to_owned()
-            };
-        let decoded = percent_decode(&path_part);
+        let decoded = decode_file_url(rest, cfg!(windows));
         if decoded.is_empty() {
             return None;
         }
@@ -150,6 +174,28 @@ pub fn decode_cli_path_arg(raw: &str, cwd: Option<&Path>) -> Option<PathBuf> {
         return None;
     }
     Some(resolve_absolute_path(Path::new(raw), cwd))
+}
+
+/// Turns what follows `file://` in a URL into a path. On Windows the path in `file:///C:/Music`
+/// starts at the drive, not at the slash before it.
+pub(crate) fn decode_file_url(rest: &str, windows: bool) -> String {
+    let decoded = match strip_ascii_prefix_ignore_case(rest, "localhost/") {
+        Some(after_localhost) => percent_decode(&format!("/{after_localhost}")),
+        None => percent_decode(rest),
+    };
+    match decoded.strip_prefix('/') {
+        Some(path) if windows && looks_like_windows_drive(path) => path.to_owned(),
+        _ => decoded,
+    }
+}
+
+/// Whether `s` starts with a drive, such as `C:\` or `C:/`.
+pub(crate) fn looks_like_windows_drive(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes[2] == b'\\' || bytes[2] == b'/')
 }
 
 fn strip_ascii_prefix_ignore_case<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
@@ -190,16 +236,16 @@ fn hex_val(b: u8) -> Option<u8> {
 }
 
 /// Maximum Unix domain socket path length in bytes (`sun_path` minus the NUL terminator:
-/// 107 bytes on Linux, 103 bytes on BSD/macOS).
-#[cfg(unix)]
-pub const MAX_UNIX_SOCKET_PATH_BYTES: usize = if cfg!(target_os = "linux") { 107 } else { 103 };
+/// 107 bytes on Linux and Windows, 103 bytes on BSD/macOS).
+pub const MAX_UNIX_SOCKET_PATH_BYTES: usize = if cfg!(any(target_os = "linux", windows)) {
+    107
+} else {
+    103
+};
 
 /// Validates that `path` fits within the OS Unix domain socket `sun_path` byte limit.
-#[cfg(unix)]
 pub fn validate_unix_socket_path_len(path: &Path) -> io::Result<()> {
-    use std::os::unix::ffi::OsStrExt;
-
-    let len = path.as_os_str().as_bytes().len();
+    let len = path.as_os_str().len();
     if len > MAX_UNIX_SOCKET_PATH_BYTES {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -213,7 +259,6 @@ pub fn validate_unix_socket_path_len(path: &Path) -> io::Result<()> {
 }
 
 /// Resolved Unix domain control socket path and ownership policy.
-#[cfg(unix)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ControlSocketPath {
     /// Full path to `control.sock`.
@@ -223,12 +268,28 @@ pub struct ControlSocketPath {
     pub private_dir: bool,
 }
 
-#[cfg(unix)]
 impl ControlSocketPath {
     /// Resolves the control socket location:
     /// - `<data-dir>/control.sock` when `--data-dir` is set,
     /// - `$XDG_RUNTIME_DIR/wrenn/control.sock` otherwise, or
     /// - `/tmp/wrenn-<uid>/control.sock` if `XDG_RUNTIME_DIR` is unset or empty.
+    ///
+    /// On Windows it is next to the library instead, in a folder only the user can open.
+    #[cfg(windows)]
+    pub fn resolve(data_dir: Option<&Path>) -> io::Result<Self> {
+        let path = match data_dir {
+            Some(dir) => dir.join("control.sock"),
+            None => DataPaths::user_default()
+                .db_path
+                .with_file_name("control.sock"),
+        };
+        Ok(Self {
+            path,
+            private_dir: false,
+        })
+    }
+
+    #[cfg(unix)]
     pub fn resolve(data_dir: Option<&Path>) -> io::Result<Self> {
         let runtime_dir = non_empty_env("XDG_RUNTIME_DIR");
         let uid = if data_dir.is_none() && runtime_dir.is_none() {
@@ -239,6 +300,7 @@ impl ControlSocketPath {
         Ok(Self::resolve_with(data_dir, runtime_dir.as_deref(), uid))
     }
 
+    #[cfg(unix)]
     fn resolve_with(data_dir: Option<&Path>, xdg_runtime_dir: Option<&OsStr>, uid: u32) -> Self {
         if let Some(dir) = data_dir {
             return Self {
@@ -279,12 +341,11 @@ impl ControlSocketPath {
         let Some(parent) = self.path.parent().filter(|p| !p.as_os_str().is_empty()) else {
             return Ok(());
         };
+        #[cfg(unix)]
         if self.private_dir {
-            let uid = current_uid()?;
-            ensure_private_socket_dir(parent, uid, true)
-        } else {
-            std::fs::create_dir_all(parent)
+            return ensure_private_socket_dir(parent, current_uid()?, true);
         }
+        std::fs::create_dir_all(parent)
     }
 
     /// Validates the socket's parent directory before connecting from a client.
@@ -293,14 +354,13 @@ impl ControlSocketPath {
     /// client treats as "not running"), and `io::ErrorKind::PermissionDenied` if it exists as a
     /// symlink or is owned by another user.
     pub fn validate_dir_for_client(&self) -> io::Result<()> {
-        if !self.private_dir {
-            return Ok(());
+        #[cfg(unix)]
+        if self.private_dir
+            && let Some(parent) = self.path.parent().filter(|p| !p.as_os_str().is_empty())
+        {
+            return ensure_private_socket_dir(parent, current_uid()?, false);
         }
-        let Some(parent) = self.path.parent().filter(|p| !p.as_os_str().is_empty()) else {
-            return Ok(());
-        };
-        let uid = current_uid()?;
-        ensure_private_socket_dir(parent, uid, false)
+        Ok(())
     }
 }
 
@@ -373,9 +433,11 @@ fn ensure_private_socket_dir(dir: &Path, expected_uid: u32, create: bool) -> io:
     }
 }
 
-/// Returns the user's home directory from `$HOME`, if set and non-empty.
+/// Returns the user's home directory from `$HOME` (`%USERPROFILE%` on Windows), if set and
+/// non-empty.
 pub fn home_dir() -> Option<PathBuf> {
-    non_empty_env("HOME").map(PathBuf::from)
+    let name = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    non_empty_env(name).map(PathBuf::from)
 }
 
 fn non_empty_env(name: &str) -> Option<OsString> {
@@ -416,6 +478,33 @@ mod tests {
             paths.previous_covers_dir,
             PathBuf::from("/tmp/wrenn-run/previous-covers")
         );
+    }
+
+    #[test]
+    fn windows_keeps_everything_in_local_app_data() {
+        let root = Path::new("local").join("wrenn");
+        let paths = DataPaths::windows_default(Some("local".into()), None);
+        assert_eq!(paths.db_path, root.join("library.db"));
+        assert_eq!(paths.previous_covers_dir, root.join("previous-covers"));
+        assert_eq!(paths.covers_dir, root.join("cache").join("covers"));
+        assert_eq!(
+            paths.loudness_scratch(),
+            root.join("cache").join("loudness.pcm")
+        );
+
+        let fallback = DataPaths::windows_default(None, Some("home".into()));
+        let local = Path::new("home").join("AppData").join("Local");
+        assert_eq!(fallback.db_path, local.join("wrenn").join("library.db"));
+    }
+
+    #[test]
+    fn file_urls_on_windows_start_at_the_drive() {
+        let decode = |rest| decode_file_url(rest, true);
+        assert_eq!(decode("/C:/My%20Music/a.mp3"), "C:/My Music/a.mp3");
+        assert_eq!(decode("/C%3A/a.mp3"), "C:/a.mp3");
+        assert_eq!(decode("localhost/D:/a.mp3"), "D:/a.mp3");
+        assert_eq!(decode("/music/a.mp3"), "/music/a.mp3");
+        assert_eq!(decode_file_url("/C:/a.mp3", false), "/C:/a.mp3");
     }
 
     #[test]

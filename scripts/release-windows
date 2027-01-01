@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# Makes the files of a Windows release from the folder scripts/package-windows made: an installer, a
+# zip, and a .sha256 for each. Runs in Git Bash on Windows with Inno Setup 6 and 7-Zip. See
+# docs/windows.md.
+#
+#   scripts/release-windows PACKAGE_DIR OUT_DIR [--dev]   (--dev: the build doesn't have to be tagged)
+set -euo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+fail() { echo "release-windows: $*" >&2; exit 1; }
+[[ $# -eq 2 || ( $# -eq 3 && "$3" == "--dev" ) ]] || { echo "usage: scripts/release-windows PACKAGE_DIR OUT_DIR [--dev]" >&2; exit 2; }
+package="$(cd "$1" && pwd)"
+mkdir -p "$2"
+out="$(cd "$2" && pwd)"
+
+version="$(sed -n '/^\[workspace\.package\]/,/^\[/ s/^version = "\(.*\)"$/\1/p' "$root/Cargo.toml")"
+reported="$("$package/wrenn.com" --version | tr -d '\r')"
+[[ "$reported" == "wrenn $version" || ( "${3:-}" == "--dev" && "$reported" == "wrenn $version ("* ) ]] ||
+  fail "the package reports '$reported', expected 'wrenn $version'"
+
+iscc="$(command -v iscc || true)"
+[[ -n "$iscc" ]] || iscc="/c/Program Files (x86)/Inno Setup 6/ISCC.exe"
+[[ -f "$iscc" ]] || fail "Inno Setup 6 is missing"
+
+name="wrenn-$version-windows-x86_64"
+# Git Bash would turn the switches into paths.
+MSYS2_ARG_CONV_EXCL='*' "$iscc" /Qp "/DVersion=$version" "/DName=$name-setup" \
+  "/DPackage=$(cygpath -w "$package")" "/DOut=$(cygpath -w "$out")" \
+  "$(cygpath -w "$root/packaging/windows/wrenn.iss")"
+
+# The zip has one folder, named like itself.
+staging="$(mktemp -d)"
+trap 'rm -rf "$staging"' EXIT
+cp -r "$package" "$staging/$name"
+rm -f "$out/$name.zip"
+(cd "$staging" && 7z a -bso0 -bsp0 -tzip -mx=9 "$(cygpath -w "$out")\\$name.zip" "$name")
+
+for file in "$name-setup.exe" "$name.zip"; do
+  (cd "$out" && sha256sum --text "$file" >"$file.sha256")
+  echo "$out/$file"
+done

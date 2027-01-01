@@ -25,6 +25,7 @@ use wrenn_core::{
 };
 use wrenn_platform::{Config as MediaControlsConfig, ControlEvent, MediaControls};
 
+use crate::APP_ICON_PNG;
 use crate::paths::DataPaths;
 use crate::persistence::{PersistedPlayback, load_playback_state, save_playback_state};
 use crate::settings::{SettingChange, Settings};
@@ -584,12 +585,14 @@ impl BackendHandles {
     }
 
     /// Lazily spawns `wrenn-media-init` (MPRIS / OS media controls) off the UI thread on the first
-    /// `AppSpec::poll` after frame 1.
-    pub fn ensure_media_controls_started(&mut self) {
-        if self.media_started || !self.media_controls {
+    /// `AppSpec::poll` after frame 1. On Windows, `window` is the handle of the window, and nothing
+    /// starts before there is one.
+    pub fn ensure_media_controls_started(&mut self, window: Option<isize>) {
+        if self.media_started || !self.media_controls || (cfg!(windows) && window.is_none()) {
             return;
         }
         self.media_started = true;
+        let icon = self.paths.covers_dir.with_file_name("media-icon.png");
         let media_bg_tx = self.bg_tx.clone();
         let media_waker = self.waker.clone();
         let _ = thread::Builder::new()
@@ -597,7 +600,17 @@ impl BackendHandles {
             .spawn(move || {
                 let event_tx = media_bg_tx.clone();
                 let event_waker = media_waker.clone();
-                match MediaControls::new(MediaControlsConfig::default(), move |ev| {
+                let fallback_cover = cfg!(windows).then_some(icon).filter(|icon| {
+                    icon.parent()
+                        .is_some_and(|dir| std::fs::create_dir_all(dir).is_ok())
+                        && std::fs::write(icon, APP_ICON_PNG).is_ok()
+                });
+                let config = MediaControlsConfig {
+                    window,
+                    fallback_cover,
+                    ..MediaControlsConfig::default()
+                };
+                match MediaControls::new(config, move |ev| {
                     let _ = event_tx.send(BgEvent::MediaControl(ev));
                     event_waker();
                 }) {

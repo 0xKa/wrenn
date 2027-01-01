@@ -939,7 +939,6 @@ fn mistyped_commands_negative_positions_and_repeated_data_dir() {
     assert_eq!(res.json().as_array().unwrap().len(), 4);
 }
 
-#[cfg(unix)]
 #[test]
 fn control_commands_exit_3_when_wrenn_is_not_running() {
     let tmp = tempfile::tempdir().unwrap();

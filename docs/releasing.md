@@ -1,8 +1,8 @@
 # Releasing
 
-Every release is a GitHub release with a Linux tarball. The `0.x` releases were pre-releases. From
-`1.0.0` on they are full releases. A license, a final app ID, AppStream metadata and Flatpak are
-still to come.
+Every release is a GitHub release with a Linux tarball, and an installer and zip for Windows. The
+`0.x` releases were pre-releases. From `1.0.0` on they are full releases. A license, a final app ID,
+AppStream metadata and Flatpak are still to come.
 
 ## Versions
 
@@ -60,17 +60,20 @@ Never move or delete a tag after it is pushed. Fix forward with the next patch v
 
 ## The release workflow
 
-`.github/workflows/release.yml` runs on `v*` tags:
+`.github/workflows/release.yml` runs on `v*` tags. The `release` job makes the Linux files, `windows`
+runs `windows.yml` for the Windows files (`docs/windows.md`), and `publish` starts when both have
+passed, so a release never has only half of its files.
 
 1. `scripts/release verify-tag <version>`: the tag is annotated and on the checked-out commit,
    and `Cargo.toml` and `CHANGELOG.md` match it.
 2. The same checks as CI, then `cargo build --release --locked -p wrenn`.
 3. `scripts/release package <version> dist`: checks that the binary reports exactly
    `wrenn <version>`, then builds `wrenn-<version>-linux-x86_64.tar.gz` and its `.sha256`.
-4. `scripts/release notes <version> --sha256 <digest>` writes the body: the changelog section, an
-   Install section, and the SHA-256. The Install section calls `0.x` versions development builds.
+4. `publish`: `scripts/release notes <version> --dist dist` writes the body: the changelog section, an
+   Install section for Linux and Windows, and the SHA-256 of every file. The Install section calls
+   `0.x` versions development builds.
 5. `gh release create` titled `Wrenn <version>`, marked pre-release for every `0.x` version. It
-   then downloads the uploaded tarball and checks its SHA-256.
+   then downloads the uploaded files and checks their SHA-256.
 
 Pushes to `main` run the same workflow without publishing. Their only job is to keep a warm build
 cache on `main`: GitHub lets a tag run restore caches saved on its own ref or on `main`, never on a

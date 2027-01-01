@@ -2,12 +2,17 @@
 //!
 //! Outside a git checkout, such as a source tarball, nothing is recorded and the version is the
 //! `Cargo.toml` version alone.
+//!
+//! On Windows, it also puts the app icon in `wrenn.exe`, and the name that Task Manager shows.
 
 use std::path::Path;
 use std::process::Command;
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+
+    #[cfg(windows)]
+    add_windows_resources();
 
     // Rerun when HEAD moves (a commit or a checkout) or tags change. Only existing paths are
     // watched: Cargo reruns a build script on every build when a watched path is missing.
@@ -30,6 +35,19 @@ fn main() {
     if let Some(describe) = git(&["describe", "--tags", "--match", "v[0-9]*", "--always"]) {
         println!("cargo:rustc-env=WRENN_GIT_DESCRIBE={describe}");
     }
+}
+
+#[cfg(windows)]
+fn add_windows_resources() {
+    const ICON: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/icons/wrenn.ico");
+    println!("cargo:rerun-if-changed={ICON}");
+    winresource::WindowsResource::new()
+        // `src/main.rs` asks for the icon by this number.
+        .set_icon_with_id(ICON, "1")
+        .set("ProductName", "Wrenn")
+        .set("FileDescription", "Wrenn")
+        .compile()
+        .expect("add the icon to wrenn.exe");
 }
 
 fn git(args: &[&str]) -> Option<String> {

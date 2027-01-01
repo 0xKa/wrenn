@@ -1,0 +1,130 @@
+name: Windows
+
+# Builds and checks Wrenn on Windows, and uploads what people can try. The release workflow calls it
+# for the files of a release. See docs/windows.md.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call:
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # Without crt-static, wrenn.exe needs the Visual C++ runtime, which not every computer has.
+  RUSTFLAGS: -C target-feature=+crt-static -L native=${{ github.workspace }}/tmp/windows-libs
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  package:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # `wrenn --version` needs the tags.
+          fetch-depth: 0
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          # A cache saved on a tag can't be restored by any later run.
+          save-if: ${{ github.ref_type != 'tag' }}
+
+      - name: Cache the Windows libraries
+        uses: actions/cache@v6
+        with:
+          path: tmp/windows-libs
+          key: windows-libs-${{ hashFiles('scripts/windows-libs') }}
+
+      - name: Windows libraries
+        run: scripts/windows-libs
+
+      - name: Release build
+        run: cargo build --release --locked -p wrenn -p wrenn-cli
+
+      - name: Package
+        run: |
+          scripts/package-windows tmp/Wrenn
+          tmp/Wrenn/wrenn.exe --version | tee tmp/version.txt
+          grep -q '^wrenn ' tmp/version.txt
+
+      - name: Installer and zip
+        run: |
+          dev_flag=()
+          [[ "$GITHUB_REF_TYPE" == "tag" ]] || dev_flag=(--dev)
+          scripts/release-windows tmp/Wrenn tmp/release "${dev_flag[@]}"
+          # Only for testers, so after the release files.
+          sed 's/\r*$/\r/' packaging/windows/TESTING.txt > tmp/Wrenn/TESTING.txt
+
+      - name: Upload the package
+        uses: actions/upload-artifact@v7
+        with:
+          name: wrenn-windows-x64
+          path: tmp/Wrenn/
+
+      - name: Upload the installer and zip
+        uses: actions/upload-artifact@v7
+        with:
+          name: wrenn-windows-release
+          path: tmp/release/
+
+      - name: Try the package
+        shell: pwsh
+        run: scripts/windows-smoke.ps1 -Package tmp/Wrenn -Music crates/wrenn-core/tests/fixtures -Out tmp/smoke
+
+      - name: Try the installer
+        if: success() || failure()
+        shell: pwsh
+        run: scripts/windows-installer-test.ps1 -Setup (Get-Item tmp/release/*-setup.exe)
+
+      - name: Upload the screenshot
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-smoke
+          path: tmp/smoke/
+          if-no-files-found: ignore
+
+  check:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          # A cache saved on a tag can't be restored by any later run.
+          save-if: ${{ github.ref_type != 'tag' }}
+
+      - name: Cache the Windows libraries
+        uses: actions/cache@v6
+        with:
+          path: tmp/windows-libs
+          key: windows-libs-${{ hashFiles('scripts/windows-libs') }}
+
+      - name: Windows libraries
+        run: |
+          scripts/windows-libs
+          cygpath -w "$PWD/tmp/windows-libs" >> "$GITHUB_PATH"
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Tests
+        if: always()
+        run: cargo test --workspace --no-fail-fast

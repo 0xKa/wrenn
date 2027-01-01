@@ -1,4 +1,6 @@
 #![forbid(unsafe_code)]
+// Without this, Windows opens a console next to the app. Debug builds keep it for their messages.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod control;
 mod demo;
@@ -21,7 +23,9 @@ mod volume;
 mod window;
 mod worker;
 
+use std::cell::Cell;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use rune::{
@@ -44,12 +48,12 @@ use window::WindowState;
 use worker::{AudioBackendMode, BackendConfig, LoadedCover, Undo};
 
 /// Provisional application ID reported to Wayland/X11 so KDE Plasma groups Wrenn's window and
-/// matches its `.desktop` entry.
+/// matches its `.desktop` entry, and to Windows, which matches its Start menu entry.
 pub const APP_ID: &str = "dev.wrenn.Wrenn";
 
 /// 256×256 PNG window icon passed to `rune::set_app_icon` (Wayland `xdg-toplevel-icon-v1`,
-/// X11 `_NET_WM_ICON`, Windows/macOS window icon).
-const APP_ICON_PNG: &[u8] = include_bytes!("../../../assets/icons/png/wrenn-256.png");
+/// X11 `_NET_WM_ICON`, macOS). Windows uses the icon in `wrenn.exe`, and this one in its media panel.
+pub(crate) const APP_ICON_PNG: &[u8] = include_bytes!("../../../assets/icons/png/wrenn-256.png");
 
 /// A named starting state for headless snapshots, scripts and tests. See docs/ui-verification.md.
 pub type Scene = (&'static str, fn(&mut State));
@@ -297,7 +301,6 @@ fn is_hot_reload_with(hot_feature: bool, rune_hot_env: Option<&std::ffi::OsStr>)
     hot_feature || rune_hot_env.is_some_and(|v| v == "1")
 }
 
-#[cfg(unix)]
 enum SingleInstanceOutcome {
     Primary(Option<control::BoundControlSocket>),
     Forwarded,
@@ -306,13 +309,10 @@ enum SingleInstanceOutcome {
 
 /// Maximum time a second instance retries connecting while the lock holder finishes binding its
 /// control socket.
-#[cfg(unix)]
 const SINGLE_INSTANCE_RETRY_WINDOW: std::time::Duration = std::time::Duration::from_millis(1200);
 
-#[cfg(unix)]
 const SINGLE_INSTANCE_RETRY_STEP: std::time::Duration = std::time::Duration::from_millis(25);
 
-#[cfg(unix)]
 fn send_with_startup_retry(
     socket_path: &std::path::Path,
     cmd: &wrenn_cli::control::ControlCommand,
@@ -334,7 +334,6 @@ fn send_with_startup_retry(
     }
 }
 
-#[cfg(unix)]
 fn acquire_or_forward_single_instance(
     explicit_data_dir: Option<&std::path::Path>,
     launch_paths: &[PathBuf],
@@ -353,6 +352,8 @@ fn acquire_or_forward_single_instance(
     match control::BoundControlSocket::bind(&location) {
         Ok(bound) => SingleInstanceOutcome::Primary(Some(bound)),
         Err(control::BindError::AlreadyRunning) => {
+            // Windows only lets a window come to the front if the program in use allows it.
+            rune::allow_foreground(None);
             let deadline = std::time::Instant::now() + SINGLE_INSTANCE_RETRY_WINDOW;
             if !launch_paths.is_empty() {
                 let open_cmd = ControlCommand::Open {
@@ -430,10 +431,8 @@ fn main() {
     let launch_paths = parse_launch_paths(extra);
     let headless = rune::is_headless();
     let is_tooling = headless || has_tooling_flags(&raw_args);
-    let skip_control_socket = is_tooling || is_hot_reload_run();
 
-    #[cfg(unix)]
-    let bound_control = if skip_control_socket {
+    let bound_control = if is_tooling || is_hot_reload_run() {
         None
     } else {
         match acquire_or_forward_single_instance(explicit_data_dir.as_deref(), &launch_paths) {
@@ -442,9 +441,16 @@ fn main() {
             SingleInstanceOutcome::ForwardFailed => std::process::exit(1),
         }
     };
-    #[cfg(not(unix))]
-    let bound_control: Option<control::BoundControlSocket> = None;
 
+    // The Start menu entry has the same ID, which is how Windows knows Wrenn's name and icon.
+    #[cfg(windows)]
+    if let Err(err) = rune_notify::adopt(&rune_notify::Identity::new(APP_ID, "Wrenn")) {
+        eprintln!("wrenn: failed to set the app ID: {err}");
+    }
+    // The number `build.rs` gives the icon in `wrenn.exe`. It has every size drawn for itself.
+    #[cfg(windows)]
+    rune::set_app_icon_resource(1);
+    #[cfg(not(windows))]
     if !headless && let Err(err) = rune::set_app_icon(APP_ICON_PNG) {
         eprintln!("wrenn: failed to set app icon: {err}");
     }
@@ -458,7 +464,7 @@ fn main() {
         // Headless runs without `--data-dir` stay on deterministic demo data and never touch the
         // user's real data directory, audio device, or session bus.
         None if headless => None,
-        None => Some(DataPaths::xdg_default()),
+        None => Some(DataPaths::user_default()),
     };
     // Tooling runs choose their own window size, and must not change the one the user had.
     let window = match &paths {
@@ -470,6 +476,8 @@ fn main() {
         spec.size = (w as f32, h as f32);
     }
 
+    let native_window = Rc::new(Cell::new(None));
+    let window_of_state = Rc::clone(&native_window);
     let mut app = App::new_with(spec, move || {
         let Some(paths) = paths else {
             return State::demo();
@@ -486,7 +494,9 @@ fn main() {
         .with_window(window.unwrap_or_default())
         .with_launch_paths(launch_paths)
         .with_optional_control_socket(bound_control)
-    });
+        .with_native_window(window_of_state)
+    })
+    .on_window(move |window| native_window.set(win32_handle(window)));
     if let Some(window) = window {
         app = app
             .maximized(window.maximized)
@@ -515,6 +525,19 @@ fn main() {
         })
         .on_quit(|s, _| s.flush_on_quit())
         .run();
+}
+
+/// The handle media controls need on Windows. `None` on other systems.
+fn win32_handle(window: &rune::WindowHandle) -> Option<isize> {
+    use rune::raw_window_handle::RawWindowHandle;
+
+    window
+        .with_raw_handle(|handle| match handle.as_raw() {
+            RawWindowHandle::Win32(handle) => Some(handle.hwnd.get()),
+            _ => None,
+        })
+        .ok()
+        .flatten()
 }
 
 /// Hears the window's size and whether it's maximized. Never called in headless runs.
@@ -1356,6 +1379,11 @@ mod tests {
                 fs::copy(&src_path, &dst_path).unwrap();
             }
         }
+    }
+
+    /// A path as a JSON string, with the backslashes of Windows escaped.
+    fn json_path(path: &Path) -> String {
+        serde_json::Value::from(path.to_str().unwrap()).to_string()
     }
 
     /// Pumps headless frames until `pred` holds or `timeout` elapses, for background worker tests.
@@ -2673,7 +2701,7 @@ mod tests {
                     "updated": "2026-12-13T01:00:00Z",
                     "tracks": [
                         {{
-                            "path": "{}",
+                            "path": {},
                             "title": "Sunrise",
                             "artist": "The Wrens",
                             "album": "Morning Songs",
@@ -2688,7 +2716,7 @@ mod tests {
                         }}
                     ]
                 }}"#,
-                sunrise.path.display(),
+                json_path(&sunrise.path),
                 sunrise.duration_ms
             );
             fs::write(&drop_path, drop_json).unwrap();
@@ -2887,14 +2915,14 @@ mod tests {
                 "name": "Morning Mix",
                 "tracks": [
                     {{
-                        "path": "{}",
+                        "path": {},
                         "title": "Sunrise",
                         "artist": "The Wrens",
                         "album": "Morning Songs",
                         "duration_ms": 1000
                     }},
                     {{
-                        "path": "{}",
+                        "path": {},
                         "title": "Café",
                         "artist": "The Wrens",
                         "album": "Morning Songs",
@@ -2902,8 +2930,8 @@ mod tests {
                     }}
                 ]
             }}"#,
-            sunrise_dst.display(),
-            cafe_dst.display()
+            json_path(&sunrise_dst),
+            json_path(&cafe_dst)
         );
         fs::write(&wrenn_path, wrenn_json).unwrap();
 
@@ -3593,7 +3621,7 @@ mod tests {
                 "name": "Launch Mix",
                 "tracks": [
                     {{
-                        "path": "{}",
+                        "path": {},
                         "title": "Sunrise",
                         "artist": "The Wrens",
                         "album": "Morning Songs",
@@ -3601,7 +3629,7 @@ mod tests {
                     }}
                 ]
             }}"#,
-            sunrise_path.display()
+            json_path(&sunrise_path)
         );
         fs::write(&wrenn_path, wrenn_json).unwrap();
 
@@ -3882,7 +3910,6 @@ mod tests {
         assert!(wrenn_cli::should_dispatch_cli(&cli_args));
     }
 
-    #[cfg(unix)]
     fn drive_cli(rt: &mut Runtime<State>, data_dir: &Path, args: &[&str]) -> (i32, String, String) {
         let mut full: Vec<String> = Vec::with_capacity(args.len() + 2);
         full.push("--data-dir".to_owned());
@@ -3912,20 +3939,21 @@ mod tests {
         handle.join().expect("CLI client thread panicked")
     }
 
-    #[cfg(unix)]
     #[test]
     fn control_socket_end_to_end_drives_playback_queue_and_rejects_bad_requests() {
         use std::io::{BufRead, BufReader, Write};
-        use std::os::unix::fs::PermissionsExt;
-        use std::os::unix::net::UnixStream;
+        use wrenn_cli::control::UnixStream;
 
         let tmp = tempfile::tempdir().unwrap();
         let sock_path = tmp.path().join("control.sock");
         let bound = control::BoundControlSocket::bind_path(&sock_path).unwrap();
 
-        // Socket mode must be 0600.
-        let mode = fs::metadata(&sock_path).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&sock_path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "only the user may connect");
+        }
 
         let mut state = State::demo().with_control_socket(bound);
         let t1 = state.tracks[0].id.0;
@@ -4145,10 +4173,9 @@ mod tests {
         assert!(!sock_path.exists());
     }
 
-    #[cfg(unix)]
     #[test]
     fn stale_control_socket_is_removed_and_rebound() {
-        use std::os::unix::net::UnixListener;
+        use wrenn_cli::control::UnixListener;
 
         let tmp = tempfile::tempdir().unwrap();
         let sock_path = tmp.path().join("control.sock");
@@ -4163,7 +4190,6 @@ mod tests {
         let _ = fs::remove_file(&sock_path);
     }
 
-    #[cfg(unix)]
     #[test]
     fn forwarded_folder_scan_and_library_changed_sync_live_backend_state() {
         let tmp = tempfile::tempdir().unwrap();
@@ -4326,7 +4352,6 @@ mod tests {
         assert!(!is_hot_reload_with(false, None));
     }
 
-    #[cfg(unix)]
     #[test]
     fn single_instance_forwards_launch_paths_and_show_to_running_instance() {
         let tmp = tempfile::tempdir().unwrap();
@@ -4361,11 +4386,10 @@ mod tests {
         assert!(!sock_path.exists());
     }
 
-    #[cfg(unix)]
     #[test]
     fn parallel_bind_after_stale_socket_allows_only_one_winner() {
-        use std::os::unix::net::{UnixListener, UnixStream};
         use std::sync::Barrier;
+        use wrenn_cli::control::{UnixListener, UnixStream};
 
         let tmp = tempfile::tempdir().unwrap();
         let sock_path = tmp.path().join("control.sock");
@@ -4409,11 +4433,10 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
     #[test]
     fn slow_idle_and_trickling_clients_do_not_block_status_or_quit() {
         use std::io::{BufRead, BufReader, Write};
-        use std::os::unix::net::UnixStream;
+        use wrenn_cli::control::UnixStream;
 
         let tmp = tempfile::tempdir().unwrap();
         let sock_path = tmp.path().join("control.sock");
@@ -4423,12 +4446,14 @@ mod tests {
         // 1. Open an idle client that never sends anything.
         let idle = UnixStream::connect(&sock_path).unwrap();
 
-        // 2. Open a trickling client sending 1 byte every 300 ms without a newline.
+        // 2. Open a trickling client sending 1 byte every 300 ms without a newline. It stops just
+        // before the deadline: Windows drops a reply when the client sends more after it.
         let trickle_sock = sock_path.clone();
         let trickle_thread = std::thread::spawn(move || {
             let mut s = UnixStream::connect(&trickle_sock).unwrap();
             let _ = s.set_read_timeout(Some(Duration::from_secs(4)));
-            for _ in 0..10 {
+            let started = Instant::now();
+            for _ in 0..6 {
                 if s.write_all(b"{").is_err() {
                     break;
                 }
@@ -4436,7 +4461,7 @@ mod tests {
             }
             let mut line = String::new();
             let _ = BufReader::new(s).read_line(&mut line);
-            line
+            (line, started.elapsed())
         });
 
         // 3. Normal `status` request completes immediately despite both slow clients.
@@ -4454,7 +4479,11 @@ mod tests {
         );
 
         // 4. The trickling client hits the 2 s absolute deadline with the timeout error message.
-        let trickle_reply = trickle_thread.join().unwrap();
+        let (trickle_reply, waited) = trickle_thread.join().unwrap();
+        assert!(
+            waited < Duration::from_millis(3200),
+            "each byte must not restart the 2 s: {waited:?}"
+        );
         let trickle_json: serde_json::Value = serde_json::from_str(&trickle_reply)
             .unwrap_or_else(|e| panic!("expected JSON timeout reply, got {trickle_reply:?}: {e}"));
         assert_eq!(trickle_json["ok"], false);
@@ -4473,7 +4502,6 @@ mod tests {
         drop(idle);
     }
 
-    #[cfg(unix)]
     #[test]
     fn library_changed_during_scan_replies_immediately_and_queues_reload() {
         let tmp = tempfile::tempdir().unwrap();
@@ -4540,10 +4568,9 @@ mod tests {
         rt.state.flush_on_quit();
     }
 
-    #[cfg(unix)]
     #[test]
     fn hung_primary_returns_forward_failed_and_long_socket_path_errors_clearly() {
-        use std::os::unix::net::UnixListener;
+        use wrenn_cli::control::UnixListener;
 
         let tmp = tempfile::tempdir().unwrap();
         let sock_path = tmp.path().join("control.sock");
@@ -4616,16 +4643,17 @@ mod tests {
         )
         .unwrap();
         drop(lib);
-        let mut state = State::for_backend(BackendConfig {
+        let state = State::for_backend(BackendConfig {
             paths,
             audio,
             media_controls: false,
         });
-        if socket {
+        let state = if socket {
             let path = data.join("control.sock");
-            state =
-                state.with_control_socket(control::BoundControlSocket::bind_path(&path).unwrap());
-        }
+            state.with_control_socket(control::BoundControlSocket::bind_path(&path).unwrap())
+        } else {
+            state
+        };
         let mut rt = headless_rt(state);
         let count = songs.len();
         wait_until(&mut rt, Duration::from_secs(5), move |s| {
@@ -4959,7 +4987,6 @@ mod tests {
         assert!(rt.find("np-cover").is_none());
     }
 
-    #[cfg(unix)]
     #[test]
     fn cli_cover_commands_show_up_in_the_open_window() {
         let tmp = tempfile::tempdir().unwrap();
@@ -6282,12 +6309,12 @@ mod tests {
         right_click(&mut rt, &row);
         rt.click("ctx-rename");
         assert!(rt.state.menu.is_none());
-        type_name(&mut rt, "Hello, Wörld?");
+        type_name(&mut rt, "Hello, Wörld!");
         rt.key(key(Key::Enter));
-        wait_until(&mut rt, SOON, |s| toast(s) == "Renamed to Hello, Wörld?");
+        wait_until(&mut rt, SOON, |s| toast(s) == "Renamed to Hello, Wörld!");
         assert!(rt.state.rename_dialog.is_none());
-        assert_eq!(rt.state.tracks[0].title, "Hello, Wörld?");
-        assert_eq!(song_files(&tmp), ["Hello, Wörld?.flac"]);
+        assert_eq!(rt.state.tracks[0].title, "Hello, Wörld!");
+        assert_eq!(song_files(&tmp), ["Hello, Wörld!.flac"]);
 
         rt.settle_all();
         rt.click("toast-undo");

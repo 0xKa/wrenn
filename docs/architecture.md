@@ -28,8 +28,8 @@ Five long-lived threads (plus short-lived `wrenn-audio-init` and `wrenn-media-in
 threads) communicate over `std::sync::mpsc` channels and Rune's `Waker`:
 
 - **The UI thread** runs Rune (`dev.wrenn.Wrenn`, with the embedded 256 px PNG window icon set via
-  `rune::set_app_icon`). Before creating a window (in non-headless, non-tooling, non-hot-reload runs
-  on Unix), `main()` acquires an exclusive non-blocking lock on `control.lock` and binds the
+  `rune::set_app_icon`). Before creating a window (in non-headless, non-tooling, non-hot-reload runs),
+  `main()` acquires an exclusive non-blocking lock on `control.lock` and binds the
   per-data-dir control socket (`<data-dir>/control.sock`, `$XDG_RUNTIME_DIR/wrenn/control.sock`, or
   `/tmp/wrenn-<uid>/control.sock`): if another instance holds the lock or owns the socket, it
   retries briefly during startup, forwards any launch paths/URLs via `open` followed by `show`, and

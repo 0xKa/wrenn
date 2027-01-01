@@ -6,12 +6,17 @@
 //! - Request: `{"v":1,"cmd":"<name>", ...args}\n` (at most [`MAX_REQUEST_BYTES`] bytes).
 //! - Reply: `{"ok":true,"result":...}\n` or `{"ok":false,"error":"..."}\n`.
 
+#[cfg(unix)]
+pub use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::time::Duration;
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+/// Windows has Unix sockets too, but not yet in the standard library.
+#[cfg(windows)]
+pub use uds_windows::{UnixListener, UnixStream};
 
 use crate::output::TrackJson;
 
@@ -566,8 +571,6 @@ pub fn parse_reply_line(raw: &[u8]) -> Result<ControlReply, String> {
 pub enum ClientError {
     /// No running Wrenn instance is listening on the socket.
     NotRunning,
-    /// Control commands are not supported on this platform.
-    Unsupported,
     /// The running Wrenn instance returned `{"ok":false,"error":...}`.
     Remote(String),
     /// Socket permission, I/O, timeout, or malformed protocol response error.
@@ -578,7 +581,6 @@ impl std::fmt::Display for ClientError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::NotRunning => f.write_str(NOT_RUNNING_MESSAGE),
-            Self::Unsupported => f.write_str("control commands are only supported on Unix"),
             Self::Remote(msg) | Self::Protocol(msg) => f.write_str(msg),
         }
     }
@@ -587,35 +589,25 @@ impl std::fmt::Display for ClientError {
 /// Sends `cmd` to the running Wrenn instance for `data_dir` (or the default runtime socket when
 /// `data_dir` is `None`).
 pub fn send_command(data_dir: Option<&Path>, cmd: &ControlCommand) -> Result<Value, ClientError> {
-    #[cfg(unix)]
-    {
-        let socket = wrenn_core::ControlSocketPath::resolve(data_dir)
-            .map_err(|err| ClientError::Protocol(err.to_string()))?;
-        match socket.validate_dir_for_client() {
-            Ok(()) => {}
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                return Err(ClientError::NotRunning);
-            }
-            Err(err) => return Err(ClientError::Protocol(err.to_string())),
+    let socket = wrenn_core::ControlSocketPath::resolve(data_dir)
+        .map_err(|err| ClientError::Protocol(err.to_string()))?;
+    match socket.validate_dir_for_client() {
+        Ok(()) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Err(ClientError::NotRunning);
         }
-        send_command_to_path(&socket.path, cmd)
+        Err(err) => return Err(ClientError::Protocol(err.to_string())),
     }
-    #[cfg(not(unix))]
-    {
-        let _ = (data_dir, cmd);
-        Err(ClientError::Unsupported)
-    }
+    send_command_to_path(&socket.path, cmd)
 }
 
 /// Sends `cmd` directly to a specific Unix domain socket path (used by tests and single-instance
 /// forwarding).
-#[cfg(unix)]
 pub fn send_command_to_path(
     socket_path: &Path,
     cmd: &ControlCommand,
 ) -> Result<Value, ClientError> {
     use std::io::{self, BufRead, BufReader, Read, Write};
-    use std::os::unix::net::UnixStream;
 
     wrenn_core::validate_unix_socket_path_len(socket_path)
         .map_err(|err| ClientError::Protocol(err.to_string()))?;
@@ -630,6 +622,8 @@ pub fn send_command_to_path(
         {
             return Err(ClientError::NotRunning);
         }
+        // Without the folder of the socket, Windows says the network is down.
+        Err(_) if is_missing(socket_path) => return Err(ClientError::NotRunning),
         Err(err) => return Err(ClientError::Protocol(format!("failed to connect: {err}"))),
     };
 
@@ -671,6 +665,10 @@ pub fn send_command_to_path(
     }
 }
 
+fn is_missing(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound)
+}
+
 /// Sends `cmd` and deserializes the `result` JSON into `T`.
 pub fn send_typed<T: DeserializeOwned>(
     data_dir: Option<&Path>,
@@ -682,7 +680,6 @@ pub fn send_typed<T: DeserializeOwned>(
 }
 
 /// Sends `cmd` to `socket_path` and deserializes the `result` JSON into `T`.
-#[cfg(unix)]
 pub fn send_typed_to_path<T: DeserializeOwned>(
     socket_path: &Path,
     cmd: &ControlCommand,
@@ -883,12 +880,14 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
     #[test]
     fn client_returns_not_running_for_missing_socket() {
         let tmp = tempfile::tempdir().unwrap();
         let sock = tmp.path().join("control.sock");
         let err = send_command_to_path(&sock, &ControlCommand::Status).unwrap_err();
+        assert_eq!(err, ClientError::NotRunning);
+        let no_folder = tmp.path().join("missing").join("control.sock");
+        let err = send_command_to_path(&no_folder, &ControlCommand::Status).unwrap_err();
         assert_eq!(err, ClientError::NotRunning);
 
         let long_sock = Path::new("/tmp").join("a".repeat(120)).join("control.sock");
